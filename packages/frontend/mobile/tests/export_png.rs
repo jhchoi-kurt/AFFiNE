@@ -680,3 +680,99 @@ fn mobile_png_export_fails_closed_on_empty_canvas_oversize_drag_and_host_errors(
         Some(strings.export_share_failed)
     );
 }
+
+#[test]
+fn mobile_native_export_png_matches_rgba_capture_and_ignores_stale_generation() {
+    for mode in [DocMode::Page, DocMode::Edgeless] {
+        let mut state = page_state_with_doc("doc-parity-png", "Parity Check", mode, |page| {
+            page.add_block(
+                "note",
+                BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                2,
+            )
+            .unwrap();
+            page.add_block(
+                "p-0",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Streaming PNG export matches RGBA capture.".into(),
+                },
+                Some("note"),
+                None,
+                3,
+            )
+            .unwrap();
+            page.add_block("surface", BlockSpec::Surface, Some("root"), None, 4)
+                .unwrap();
+            page.add_surface_element(
+                "surface",
+                "parity-shape",
+                "a0",
+                SurfaceElementSpec::Shape {
+                    shape_type: "rect".into(),
+                    xywh: "[40,40,160,96]".into(),
+                    seed: 9,
+                    filled: true,
+                    text: None,
+                },
+                5,
+            )
+            .unwrap();
+        });
+        state.settings.enable_mobile_edgeless_editing = true;
+        let app = ExportTestApp::new(390, 844, state);
+        app.open_export_sheet(true);
+
+        // Cancelling the sheet before the spawned export runs must drop the stale generation.
+        app.app
+            .update(|cx| {
+                app.window.update(cx, |shell, _, cx| {
+                    assert!(shell.perform_a11y_action(
+                        "mobile.sheet.export.png",
+                        MobileA11yAction::Activate,
+                        cx,
+                    ));
+                    assert!(shell.native_export_is_current(1));
+                    shell.state.close_sheet(10.0);
+                    assert!(!shell.native_export_is_current(1));
+                    cx.notify();
+                })
+            })
+            .unwrap();
+        app.platform.run_until_parked();
+        app.frame();
+        assert!(app.update_shell(|shell, _| {
+            !shell.native_export_is_current(1) && shell.take_native_export().is_none()
+        }));
+
+        // Re-opening and exporting starts generation 2 and matches RGBA pixel-for-pixel.
+        app.open_export_sheet(true);
+        assert!(app.update_shell(|shell, cx| {
+            shell.perform_a11y_action("mobile.sheet.export.png", MobileA11yAction::Activate, cx)
+        }));
+        let payload = app
+            .update_shell(|shell, _| shell.take_native_export())
+            .expect("PNG payload for generation 2");
+        assert_eq!(payload.generation, 2);
+        assert_eq!(payload.format, ExportFormat::Png);
+
+        let decoded = image::load_from_memory_with_format(&payload.bytes, image::ImageFormat::Png)
+            .expect("decode PNG")
+            .to_rgba8();
+        assert!(decoded.width() > 0 && decoded.height() > 0);
+        let editor = app.update_shell(|shell, _| shell.page_editor().unwrap().clone());
+        let rgba = app
+            .app
+            .update(|cx| {
+                cx.update_window(app.window.into(), |_, window, cx| {
+                    playground::PlaygroundView::capture_full_document_rgba(&editor, window, cx)
+                })
+            })
+            .unwrap()
+            .expect("RGBA capture");
+        assert_eq!(decoded.dimensions(), rgba.rgba().dimensions());
+        assert_eq!(decoded.as_raw(), rgba.rgba().as_raw());
+    }
+}

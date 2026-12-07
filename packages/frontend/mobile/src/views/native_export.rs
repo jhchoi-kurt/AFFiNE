@@ -139,25 +139,17 @@ impl MobileShellView {
                 return;
             }
             let result = if format == ExportFormat::Png {
-                let capture = source_window
+                source_window
                     .ok_or(ExportError::CaptureUnavailable)
                     .and_then(|window| {
                         cx.update_window(window, |_, window, app| {
-                            playground::PlaygroundView::capture_full_document_rgba(
+                            playground::PlaygroundView::capture_full_document_png(
                                 &editor, window, app,
                             )
                         })
                         .map_err(|_| ExportError::CaptureUnavailable)?
                         .map_err(ExportError::from)
-                    });
-                match capture {
-                    Ok(capture) => {
-                        background
-                            .spawn(async move { capture.encode_png().map_err(ExportError::from) })
-                            .await
-                    }
-                    Err(error) => Err(error),
-                }
+                    })
             } else {
                 background
                     .spawn(async move {
@@ -246,7 +238,10 @@ pub(super) fn render_sheet(
         content = content.child(
             div()
                 .id("mobile.sheet.export.status")
-                .snapshot("mobile.sheet.export.status", Some("mobile.sheet.panel"))
+                .snapshot(
+                    ui::snap_id!("mobile.sheet.export.status"),
+                    Some("mobile.sheet.panel"),
+                )
                 .relative()
                 .w_full()
                 .px(px(4.0))

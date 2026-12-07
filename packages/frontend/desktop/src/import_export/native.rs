@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
-use playground::{DocumentCapture, PlaygroundView};
+use playground::PlaygroundView;
 use ui::{App, Entity, PathPromptOptions, Window};
 
 use super::{
@@ -115,43 +115,59 @@ pub(crate) fn deliver_visual(
         if !can_export(cx) {
             return;
         }
-        let capture = match PlaygroundView::capture_full_document_rgba(&editor, window, cx) {
-            Ok(capture) => capture,
-            Err(error) => return show_error(failed_title, error.into(), window, cx),
-        };
-        let executor = cx.background_executor().clone();
-        window
-            .spawn(cx, async move |cx| {
-                let result = executor
-                    .spawn(async move { encode_visual(format, capture) })
-                    .await;
-                let _ = cx.update(|window, cx| {
-                    if !can_export(cx) {
-                        return;
-                    }
-                    match result {
-                        Ok(bytes) => save(
-                            format,
-                            ExportFile { name, bytes },
-                            can_export,
-                            failed_title,
-                            window,
-                            cx,
-                        ),
-                        Err(error) => show_error(failed_title, error, window, cx),
-                    }
-                });
-            })
-            .detach();
+        match format {
+            ExportFormat::Png => {
+                match PlaygroundView::capture_full_document_png(&editor, window, cx) {
+                    Ok(bytes) => save(
+                        format,
+                        ExportFile { name, bytes },
+                        can_export,
+                        failed_title,
+                        window,
+                        cx,
+                    ),
+                    Err(error) => show_error(failed_title, error.into(), window, cx),
+                }
+            }
+            ExportFormat::Pdf => {
+                let capture = match PlaygroundView::capture_full_document_rgba(&editor, window, cx)
+                {
+                    Ok(capture) => capture,
+                    Err(error) => return show_error(failed_title, error.into(), window, cx),
+                };
+                let executor = cx.background_executor().clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = executor
+                            .spawn(async move { pdf::encode(capture.rgba()) })
+                            .await;
+                        let _ = cx.update(|window, cx| {
+                            if !can_export(cx) {
+                                return;
+                            }
+                            match result {
+                                Ok(bytes) => save(
+                                    format,
+                                    ExportFile { name, bytes },
+                                    can_export,
+                                    failed_title,
+                                    window,
+                                    cx,
+                                ),
+                                Err(error) => show_error(failed_title, error, window, cx),
+                            }
+                        });
+                    })
+                    .detach();
+            }
+            _ => show_error(
+                failed_title,
+                anyhow::anyhow!("Select PNG or PDF to export the document image."),
+                window,
+                cx,
+            ),
+        }
     });
-}
-
-fn encode_visual(format: ExportFormat, capture: DocumentCapture) -> Result<Vec<u8>> {
-    match format {
-        ExportFormat::Png => Ok(capture.encode_png()?),
-        ExportFormat::Pdf => pdf::encode(capture.rgba()),
-        _ => anyhow::bail!("Select PNG or PDF to export the document image."),
-    }
 }
 
 fn save(
@@ -394,7 +410,7 @@ mod tests {
             } else {
                 assert!(before.3.contains("offscreen-marker"));
             }
-            let capture = || {
+            let capture_rgba = || {
                 app.update(|app| {
                     app.update_window(handle.into(), |_, window, app| {
                         assert_eq!(window.scale_factor(), 1.25);
@@ -402,9 +418,17 @@ mod tests {
                     })
                 })
             };
-            let png = encode_visual(ExportFormat::Png, capture()??)?;
+            let png = app.update(|app| {
+                app.update_window(handle.into(), |_, window, app| {
+                    assert_eq!(window.scale_factor(), 1.25);
+                    PlaygroundView::capture_full_document_png(&editor, window, app)
+                })
+            })??;
             assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
             let pixels = image::load_from_memory(&png)?.to_rgba8();
+            let rgba = capture_rgba()??;
+            assert_eq!(pixels.dimensions(), rgba.rgba().dimensions());
+            assert_eq!(pixels.as_raw(), rgba.rgba().as_raw());
             let bg = pixels.get_pixel(0, 0);
             if mode == DocViewMode::Page {
                 assert!(pixels.height() > 800);
@@ -419,7 +443,7 @@ mod tests {
                     x > pixels.width() - 160 && y > pixels.height() - 105 && pixel != bg
                 }));
             }
-            let pdf = encode_visual(ExportFormat::Pdf, capture()??)?;
+            let pdf = pdf::encode(rgba.rgba())?;
             assert!(pdf.starts_with(b"%PDF-1.4\n") && pdf.ends_with(b"%%EOF\n"));
             let rows_per_page = (842 * pixels.width() / 595).max(1);
             let pages = pixels.height().div_ceil(rows_per_page);
@@ -432,6 +456,21 @@ mod tests {
                     .count(),
                 pages as usize
             );
+            assert_eq!(app.update(|app| editor_state(app)), before);
+            app.update(|app| {
+                app.update_window(handle.into(), |_, window, app| {
+                    deliver_visual(
+                        ExportFormat::Png,
+                        "Cancelled export",
+                        editor.clone(),
+                        |_| false,
+                        "Export failed",
+                        window,
+                        app,
+                    );
+                })
+            })?;
+            platform.run_until_parked();
             assert_eq!(app.update(|app| editor_state(app)), before);
             if mode == DocViewMode::Edgeless {
                 app.update(|app| {
@@ -452,9 +491,20 @@ mod tests {
                         })
                     })
                 })?;
-                let error = capture()?.expect_err("Reject an oversized canvas");
+                let error = capture_rgba()?.expect_err("Reject an oversized canvas");
                 assert!(matches!(
                     error,
+                    playground::CaptureError::CaptureLimitExceeded
+                ));
+                let png_error = app
+                    .update(|app| {
+                        app.update_window(handle.into(), |_, window, app| {
+                            PlaygroundView::capture_full_document_png(&editor, window, app)
+                        })
+                    })?
+                    .expect_err("Reject an oversized canvas for PNG");
+                assert!(matches!(
+                    png_error,
                     playground::CaptureError::CaptureLimitExceeded
                 ));
             }
