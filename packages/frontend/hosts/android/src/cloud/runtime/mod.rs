@@ -575,7 +575,7 @@ impl Worker {
         Ok(())
     }
 
-    /// Keep the flow of `origin`, or start a new one, and give the adapter a fresh nonce.
+    /// Keep the flow of `origin`, or start a new one.
     fn ensure_flow(&mut self, origin: CanonicalOrigin) {
         if self
             .flow
@@ -584,8 +584,6 @@ impl Worker {
         {
             self.flow = Some(SignInFlow::new(origin, false));
         }
-        self.adapter
-            .set_login_nonce(uuid::Uuid::new_v4().as_hyphenated().to_string());
     }
 
     async fn start_oauth(

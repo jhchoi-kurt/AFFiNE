@@ -100,11 +100,6 @@ macro_rules! forward {
             ) -> RemoteFuture<'a, $ret> {
                 let scope = forward!(@scope $first, $first);
                 self.prepare(scope);
-                if matches!(stringify!($name), "start_oauth" | "send_verification_code") {
-                    // A native code or OAuth request carries a fresh client nonce.
-                    self.adapter
-                        .set_login_nonce(uuid::Uuid::new_v4().as_hyphenated().to_string());
-                }
                 let result = self.adapter.$name($first, $($arg),*);
                 let notices = self.notices.clone();
                 Box::pin(async move {

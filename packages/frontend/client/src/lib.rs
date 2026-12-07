@@ -83,6 +83,7 @@ pub use history::{
 };
 pub use host::{BuildChannel, HostBridge, HostKind, MemoryHostBridge, PlatformKind, WsHandle};
 pub use i18n::{I18nCatalog, LanguageMeta, SUPPORTED_LANGUAGES, resolve_fallback_chain};
+pub use ids::random_uuid_v4;
 pub use links::{BacklinkCompleteness, BacklinkItem, BacklinksResult, CloudBacklinkHit, LinkGraph};
 pub use nav::{
     BreadcrumbAction, BreadcrumbCrumb, BreadcrumbDerivation, ContextState, DirectKind,

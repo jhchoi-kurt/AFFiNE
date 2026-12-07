@@ -5,6 +5,7 @@ Host composition roots select this crate. Core crates do not depend on it.
 
 - Keep `#![forbid(unsafe_code)]` at the crate root.
 - Pass time and transport input explicitly. Keep OS, network, and storage I/O in the host.
+- The adapter makes the client nonce of each OAuth start and each native code request from the system random source (`affine_client::random_uuid_v4`). The OAuth callback and the code exchange send the same nonce. Hosts supply no nonce.
 - Keep every Rust file at or below 800 non-test lines. Do not use `super::super::`.
 - Run the crate tests from `packages/frontend/` with `CARGO_ENCODED_RUSTFLAGS=""`.
 

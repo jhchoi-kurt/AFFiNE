@@ -25,7 +25,6 @@ use crate::{
 
 #[derive(Default)]
 pub(crate) struct SessionFlow {
-    nonce: Option<String>,
     otp: Option<(CanonicalOrigin, String, Option<String>)>,
     oauth: Option<PendingOAuth>,
     password_proof: Option<(CanonicalOrigin, String, CaptchaProof)>,
@@ -74,11 +73,6 @@ struct WireSession {
 }
 
 impl<T> CompatV027Adapter<T> {
-    /// Supply a new nonce from the host before OAuth or native code requests.
-    pub fn set_login_nonce(&mut self, nonce: String) {
-        self.session_flow.nonce = Some(nonce);
-    }
-
     /// Supply a fresh proof before a password exchange if the server requires one.
     pub fn set_password_proof(
         &mut self,
@@ -87,14 +81,6 @@ impl<T> CompatV027Adapter<T> {
         proof: CaptchaProof,
     ) {
         self.session_flow.password_proof = Some((origin, login, proof));
-    }
-
-    fn take_nonce(&mut self) -> RemoteResult<String> {
-        self.session_flow
-            .nonce
-            .take()
-            .filter(|value| !value.is_empty() && value.encode_utf16().count() <= 512)
-            .ok_or_else(|| protocol("Missing client nonce"))
     }
 }
 
@@ -286,7 +272,7 @@ impl<T: RawHttpTransport> SessionPort for CompatV027Adapter<T> {
     ) -> RemoteFuture<'a, String> {
         Box::pin(async move {
             let nonce = if matches!(self.client, HttpClient::Native(_)) {
-                Some(self.take_nonce()?)
+                Some(client_nonce()?)
             } else {
                 None
             };
@@ -319,7 +305,7 @@ impl<T: RawHttpTransport> SessionPort for CompatV027Adapter<T> {
         redirect_uri: &'a str,
     ) -> RemoteFuture<'a, OAuthStart> {
         Box::pin(async move {
-            let nonce = self.take_nonce()?;
+            let nonce = client_nonce()?;
             let provider = oauth_provider(provider)?;
             let client = match self.client {
                 HttpClient::Web { .. } => "web",
@@ -596,6 +582,13 @@ impl<T: RawHttpTransport> SessionPort for CompatV027Adapter<T> {
                 .collect()
         })
     }
+}
+
+/// Make the client nonce of one OAuth start or native code request.
+/// The server accepts the callback or code only with the same nonce.
+fn client_nonce() -> RemoteResult<String> {
+    affine_client::random_uuid_v4()
+        .map_err(|err| protocol(&format!("Cannot make a client nonce: {err}")))
 }
 
 fn oauth_provider(provider: &str) -> RemoteResult<&'static str> {

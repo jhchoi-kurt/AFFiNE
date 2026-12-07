@@ -59,6 +59,10 @@ fn token_pair() -> Value {
     })
 }
 
+fn is_uuid_v4(value: &str) -> bool {
+    value.len() == 36 && value.as_bytes()[14] == b'4' && value == value.to_ascii_lowercase()
+}
+
 fn scope() -> AccountScope {
     AccountScope {
         origin: ORIGIN.parse().unwrap(),
@@ -215,7 +219,7 @@ async fn cookie_preflight_password_otp_magic_link_oauth_and_sign_out() {
         )
         .await
         .unwrap();
-    adapter.set_login_nonce("oauth-nonce".into());
+    // The Web host supplies no nonce: the adapter makes it.
     let start = adapter
         .start_oauth(&scope.origin, "google", "/")
         .await
@@ -273,13 +277,15 @@ async fn cookie_preflight_password_otp_magic_link_oauth_and_sign_out() {
     assert_eq!(json_body(&req[4]), json!({"email":MAIL,"token":"123456"}));
     assert_eq!(json_body(&req[6])["client_nonce"], "mail-nonce");
     assert_eq!(json_body(&req[7])["client_nonce"], "mail-nonce");
+    let nonce = json_body(&req[9])["client_nonce"].clone();
+    assert!(nonce.as_str().is_some_and(is_uuid_v4), "{nonce}");
     assert_eq!(
         json_body(&req[9]),
-        json!({"provider":"Google","client":"web","client_nonce":"oauth-nonce","redirect_uri":"/"})
+        json!({"provider":"Google","client":"web","client_nonce":nonce,"redirect_uri":"/"})
     );
     assert_eq!(
         json_body(&req[10]),
-        json!({"code":"oauth-code","state":"state-1","client_nonce":"oauth-nonce"})
+        json!({"code":"oauth-code","state":"state-1","client_nonce":nonce})
     );
     assert!(req[12].url.ends_with("/api/auth/session"));
     assert!(req[14].url.ends_with("/api/auth/sign-out?user_id=alice"));
@@ -608,7 +614,6 @@ async fn native_apple_exchanges_the_inner_callback_state_for_a_session() {
             reply(json!({"user":{"id":"alice","email":MAIL}})),
         ],
     );
-    adapter.set_login_nonce("apple-nonce".into());
     let start = adapter
         .start_oauth(&scope.origin, "Apple", "/")
         .await
@@ -636,12 +641,111 @@ async fn native_apple_exchanges_the_inner_callback_state_for_a_session() {
     let tape = adapter.into_transport();
     assert!(tape.replies.is_empty());
     assert!(tape.requests[1].url.ends_with("/api/oauth/callback"));
+    let nonce = json_body(&tape.requests[0])["client_nonce"].clone();
+    assert!(nonce.as_str().is_some_and(is_uuid_v4), "{nonce}");
     assert_eq!(
         json_body(&tape.requests[1]),
-        json!({"code":"apple-code","state":ID,"client_nonce":"apple-nonce"}),
+        json!({"code":"apple-code","state":ID,"client_nonce":nonce}),
     );
     assert_eq!(
         json_body(&tape.requests[2]),
         json!({"code":"apple-exchange","installationId":ID,"platform":"ios","deviceName":"Test phone"}),
+    );
+}
+
+#[tokio::test]
+async fn oauth_starts_without_a_host_nonce_and_the_callback_sends_the_same_nonce() {
+    let scope = scope();
+    let profile = json!({"user":{"id":"alice","email":MAIL}});
+    for (is_native, provider) in [
+        (false, "Google"),
+        (false, "GitHub"),
+        (true, "Google"),
+        (true, "GitHub"),
+    ] {
+        let start = |state: &str| {
+            reply(json!({"url":format!("https://accounts.example.com/oauth?state={state}")}))
+        };
+        let grant = if is_native {
+            vec![
+                reply(json!({"id":"alice","exchangeCode":"exchange"})),
+                reply(token_pair()),
+            ]
+        } else {
+            vec![reply(json!({"id":"alice"}))]
+        };
+        let replies = [start("state-1"), start("state-2")]
+            .into_iter()
+            .chain(grant)
+            .chain([reply(profile.clone())]);
+        let mut adapter = if is_native {
+            native(replies)
+        } else {
+            web(replies)
+        };
+        for state in ["state-1", "state-2"] {
+            let started = adapter
+                .start_oauth(&scope.origin, provider, "")
+                .await
+                .unwrap();
+            assert_eq!(started.state, state, "{provider} native={is_native}");
+        }
+        let grant = adapter
+            .exchange(
+                &scope.origin,
+                LoginExchange::OAuth {
+                    provider: provider.into(),
+                    code: "oauth-code".into(),
+                    state: "state-2".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(grant.scope, scope);
+        let req = adapter.into_transport().requests;
+        let nonces: Vec<_> = req[..3]
+            .iter()
+            .map(|request| json_body(request)["client_nonce"].clone())
+            .collect();
+        assert!(
+            nonces[0].as_str().is_some_and(is_uuid_v4),
+            "{provider} native={is_native}: {nonces:?}"
+        );
+        // Each start makes a new nonce, and the callback sends the nonce of the last start.
+        assert_ne!(nonces[0], nonces[1], "{provider} native={is_native}");
+        assert_eq!(nonces[1], nonces[2], "{provider} native={is_native}");
+        assert!(req[2].url.ends_with("/api/oauth/callback"));
+    }
+}
+
+#[tokio::test]
+async fn native_code_request_and_exchange_send_the_same_adapter_nonce() {
+    let scope = scope();
+    let mut adapter = native([
+        reply(json!({"email":MAIL})),
+        reply(json!({"id":"alice","exchangeCode":"exchange"})),
+        reply(token_pair()),
+        reply(json!({"user":{"id":"alice","email":MAIL}})),
+    ]);
+    let attempt_id = adapter
+        .send_verification_code(&scope.origin, MAIL, None)
+        .await
+        .unwrap();
+    adapter
+        .exchange(
+            &scope.origin,
+            LoginExchange::VerificationCode {
+                attempt_id,
+                code: "123456".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let req = adapter.into_transport().requests;
+    let nonce = json_body(&req[0])["client_nonce"].clone();
+    assert!(nonce.as_str().is_some_and(is_uuid_v4), "{nonce}");
+    assert_eq!(
+        json_body(&req[1]),
+        json!({"email":MAIL,"token":"123456","client_nonce":nonce})
     );
 }

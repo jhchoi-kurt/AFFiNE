@@ -15,7 +15,7 @@ pub(crate) fn format_uuid_v4(mut bytes: [u8; 16]) -> String {
 }
 
 /// A new random version 4 UUID from the system random source.
-pub(crate) fn random_uuid_v4() -> Result<String, String> {
+pub fn random_uuid_v4() -> Result<String, String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|err| err.to_string())?;
     Ok(format_uuid_v4(bytes))
