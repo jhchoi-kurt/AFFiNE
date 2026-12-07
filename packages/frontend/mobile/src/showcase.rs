@@ -438,6 +438,7 @@ pub fn seed_showcase_state(
         search_preedit: None,
         search_scroll: Default::default(),
         search_engine: WeightedSearchEngine::default(),
+        block_search: Default::default(),
         settings,
         system_dark: matches!(theme, ThemeMode::Dark),
         font_scale: 1.0,

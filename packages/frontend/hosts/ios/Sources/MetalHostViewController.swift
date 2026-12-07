@@ -2808,6 +2808,7 @@ final class MetalHostViewController:
     timerWakeWorkItem = nil
     displayLink?.isPaused = true
     flushShellWorkspace()
+    releaseShellMemory()
     bootstrapCoordinator.checkpointAllPassive()
   }
 
@@ -2850,6 +2851,19 @@ final class MetalHostViewController:
     }
     affine_ios_host_set_dark_theme(handle, traitCollection.userInterfaceStyle == .dark)
     wakeDisplayLink()
+  }
+
+  override func didReceiveMemoryWarning() {
+    super.didReceiveMemoryWarning()
+    releaseShellMemory()
+  }
+
+  /// Frees the block search index of the shown workspace. The next search builds it again.
+  private func releaseShellMemory() {
+    guard root == .shell, shellWorkspaceMounted, let handle = hostHandle else {
+      return
+    }
+    _ = affine_ios_host_shell_release_memory(handle)
   }
 
   /// Commits the shell's local changes to its SQLite workspace.

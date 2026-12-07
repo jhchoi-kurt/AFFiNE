@@ -172,6 +172,17 @@ pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellFlushWorkspac
     with_editor_mut(handle, AndroidEditorRuntime::flush_shell_workspace).unwrap_or(-1)
 }
 
+/// Frees the block search index of the shown workspace when the system trims the memory of the
+/// app. The next block search builds it again. Returns `false` when no workspace is mounted.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeShellReleaseMemory(
+    _env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+) -> JBoolean {
+    u8::from(with_editor_mut(handle, AndroidEditorRuntime::release_shell_memory).unwrap_or(false))
+}
+
 /// Follows the system dark mode: the shell resolves its `System` theme preference with it.
 /// Returns `false` when the host root is not the shell.
 #[unsafe(no_mangle)]

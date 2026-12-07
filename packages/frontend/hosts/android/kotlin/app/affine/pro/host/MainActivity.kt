@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -420,6 +421,7 @@ object NativeBridge {
   ): Boolean
   external fun nativeShellOpenUrl(handle: Long, url: String): Boolean
   external fun nativeShellFlushWorkspace(handle: Long): Long
+  external fun nativeShellReleaseMemory(handle: Long): Boolean
   external fun nativeShellSetSystemDark(handle: Long, dark: Boolean): Boolean
   external fun nativeTakePendingOpenUrl(handle: Long): String?
   external fun nativeOnKeyEvent(
@@ -3573,6 +3575,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
       retry = { retryBootstrapIfNeeded(manual = false) },
       drainShares = ::drainPendingShareIntentIfReady,
     )
+  }
+
+  /** Frees the block search index of the shown workspace once the app is hidden or the system
+   * runs low on memory. The next search builds it again. */
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    if (nativeHandle != 0L && bootstrap.workspaceMounted &&
+      level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+    ) {
+      NativeBridge.nativeShellReleaseMemory(nativeHandle)
+    }
   }
 
   override fun onResume() {

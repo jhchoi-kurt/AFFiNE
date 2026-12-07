@@ -4,6 +4,7 @@
 
 use affine_client::{NavTarget, Origin};
 use affine_store::directory::DocMode;
+use playground::PlaygroundView;
 use ui_tokens::IconDef;
 
 use super::{MobileAppState, MobileDocRecord, MobileRoute, MobileSheet, MobileTab};
@@ -22,6 +23,24 @@ pub struct TocEntry {
 
 impl TocEntry {
     pub(crate) const ROW_H: f32 = 44.0;
+}
+
+/// A place in the page that the editor scrolls to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum PageReveal {
+    /// An outline heading, or the title for `None`.
+    Heading(Option<String>),
+    /// A block hit of `Search`, which the editor also selects.
+    Block { doc_id: String, block_id: String },
+}
+
+impl PageReveal {
+    pub(crate) fn apply(self, editor: &mut PlaygroundView, cx: &mut ui::Context<PlaygroundView>) {
+        match self {
+            Self::Heading(heading) => editor.reveal_outline_heading(heading, cx),
+            Self::Block { block_id, .. } => editor.reveal_linked_block(block_id, cx),
+        }
+    }
 }
 
 /// One row of the `DocActions` sheet, in the order of the `0.27.5` mobile page menu.
@@ -116,8 +135,8 @@ pub struct PageSession {
     /// Outline of the open page, refreshed from the editor while the `Toc` sheet is open.
     pub toc: Vec<TocEntry>,
     pub(crate) toc_key: Option<(String, u64)>,
-    /// Outline entry to reveal: `Some(None)` scrolls to the title.
-    pending_reveal: Option<Option<String>>,
+    /// What the editor shows once it shows its document.
+    pending_reveal: Option<PageReveal>,
     /// Journal whose conflict operations the `JournalConflictOps` sheet shows.
     conflict_target: Option<String>,
     /// `(doc, date)`: a date of the week the journal strip of the doc shows, when the strip
@@ -445,11 +464,45 @@ impl MobileAppState {
 
     /// Close the outline and scroll the editor to `heading` (`None` is the title).
     pub fn reveal_toc_entry(&mut self, heading: Option<String>, now_ms: f64) {
-        self.page_session.pending_reveal = Some(heading);
+        self.page_session.pending_reveal = Some(PageReveal::Heading(heading));
         self.close_sheet(now_ms);
     }
 
-    pub(crate) fn take_toc_reveal(&mut self) -> Option<Option<String>> {
+    /// Open document `doc_id` in Page mode and select block `block_id` in it once the editor shows
+    /// it. The primary mode of the document stays.
+    pub fn open_doc_block(&mut self, doc_id: &str, block_id: &str, origin: Origin) {
+        self.open_doc(doc_id, origin);
+        self.page_session.view_mode = Some((doc_id.to_owned(), DocMode::Page));
+        self.page_session.pending_reveal = Some(PageReveal::Block {
+            doc_id: doc_id.to_owned(),
+            block_id: block_id.to_owned(),
+        });
+    }
+
+    /// After a route change: a reveal leaves with its page, and `Search` sends its query again
+    /// when it shows next, because the documents can change meanwhile.
+    pub(super) fn settle_route_change(&mut self) {
+        if self.route != MobileRoute::Search {
+            self.block_search.sent = None;
+        }
+        if self.page_doc_id().is_none() {
+            self.page_session.pending_reveal = None;
+        }
+    }
+
+    /// The reveal for the editor of `doc_id`. A block reveal waits until the content of a
+    /// stored page loaded, and a block reveal of another document leaves.
+    pub(crate) fn take_page_reveal(&mut self, doc_id: &str) -> Option<PageReveal> {
+        if let Some(PageReveal::Block { doc_id: target, .. }) = &self.page_session.pending_reveal {
+            if target != doc_id {
+                self.page_session.pending_reveal = None;
+                return None;
+            }
+            let ws = self.active_workspace();
+            if ws.store_backed && ws.doc_crdt_revision(doc_id).is_none() {
+                return None;
+            }
+        }
         self.page_session.pending_reveal.take()
     }
 
@@ -589,6 +642,57 @@ mod tests {
 
     use super::*;
     use crate::{MobileLocale, showcase::seed_showcase_state};
+
+    #[test]
+    fn a_block_reveal_opens_page_mode_waits_for_stored_content_and_leaves_with_its_page() {
+        let block = |doc: &str| PageReveal::Block {
+            doc_id: doc.into(),
+            block_id: "b1".into(),
+        };
+        let mut s = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        let search = Origin::Direct(DirectKind::Search);
+        s.open_doc_block("doc-arch", "b1", search.clone());
+        assert_eq!(s.route, MobileRoute::Page("doc-arch".into()));
+        // An editor of another document drops the reveal.
+        assert_eq!(s.take_page_reveal("doc-sync"), None);
+        assert_eq!(s.take_page_reveal("doc-arch"), None);
+
+        // A store-backed page reveals only once its content loaded; the reveal is taken once.
+        s.active_workspace_mut().store_backed = true;
+        s.open_doc_block("doc-arch", "b1", search);
+        assert_eq!(s.take_page_reveal("doc-arch"), None);
+        s.active_workspace_mut()
+            .set_doc_crdt_update("doc-arch", vec![0, 0]);
+        assert_eq!(s.take_page_reveal("doc-arch"), Some(block("doc-arch")));
+        assert_eq!(s.take_page_reveal("doc-arch"), None);
+
+        // A block opens in Page mode, and the primary mode stays.
+        s.active_workspace_mut()
+            .doc_mut("doc-arch")
+            .unwrap()
+            .primary_mode = DocMode::Edgeless;
+        s.page_session.view_mode = None;
+        assert_eq!(s.page_view_mode("doc-arch"), DocMode::Edgeless);
+        let search = Origin::Direct(DirectKind::Search);
+        s.open_doc_block("doc-arch", "b1", search.clone());
+        assert_eq!(s.page_view_mode("doc-arch"), DocMode::Page);
+        assert_eq!(
+            s.doc_by_id("doc-arch").unwrap().primary_mode,
+            DocMode::Edgeless
+        );
+
+        // A reveal that no editor took leaves with the page.
+        s.switch_tab(MobileTab::Home, 0.0);
+        s.open_doc("doc-arch", search);
+        assert_eq!(s.take_page_reveal("doc-arch"), None);
+
+        // An outline reveal goes to the editor that shows the page.
+        s.reveal_toc_entry(Some("h1".into()), 0.0);
+        assert_eq!(
+            s.take_page_reveal("doc-arch"),
+            Some(PageReveal::Heading(Some("h1".into())))
+        );
+    }
 
     #[test]
     fn view_mode_primary_mode_and_readonly_toggle_follow_the_open_doc_and_edgeless_flag() {

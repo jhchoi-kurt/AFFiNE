@@ -11,6 +11,8 @@
 //!
 //! The host supplies the async runtime that runs SQLite through [`StoreRuntime`].
 
+#[cfg(feature = "block-search")]
+mod block_search;
 mod deep_link;
 mod links;
 mod restore;
@@ -187,6 +189,8 @@ pub struct HostSyncBridge {
     pending_doc: Option<(WorkspaceKey, String, Option<DocMode>)>,
     /// Sync ticks that finished without an error.
     ticks: Arc<Mutex<u64>>,
+    #[cfg(feature = "block-search")]
+    search: block_search::MountSearch,
 }
 
 impl HostSyncBridge {
@@ -202,6 +206,8 @@ impl HostSyncBridge {
             restore: restore::read(base_dir),
             pending_doc: None,
             ticks: Arc::default(),
+            #[cfg(feature = "block-search")]
+            search: block_search::MountSearch::default(),
         }
     }
 
@@ -220,6 +226,19 @@ impl HostSyncBridge {
         self.mounted
             .as_ref()
             .map(|m| PathBuf::from(m.store.storage().path()))
+    }
+
+    /// Free the block index of the mounted workspace, for a memory warning of the system. The
+    /// next block search builds it again from its file and the database.
+    #[cfg(feature = "block-search")]
+    pub fn release_block_search_memory(&self) {
+        self.search.unload();
+    }
+
+    /// Whether the block index of the mounted workspace is in memory.
+    #[cfg(feature = "block-search")]
+    pub fn block_search_loaded(&self) -> bool {
+        self.search.is_loaded()
     }
 
     /// Sync ticks of mounted workspaces that finished without an error.
@@ -583,6 +602,11 @@ impl HostSyncBridge {
         let Some(mounted) = self.mounted.take() else {
             return Ok(());
         };
+        #[cfg(feature = "block-search")]
+        {
+            self.search.release();
+            shell.state.block_search.set_source(None);
+        }
         // A cloud move can still read the store; it closes when that move drops it.
         let sole_owner = Arc::strong_count(&mounted.store) <= 2;
         let _ = mounted.sync.save_local_with(|runtime, store| {
@@ -699,6 +723,12 @@ impl HostSyncBridge {
             restore::write(&self.base_dir, &key);
         }
         opening.store = None;
+        #[cfg(feature = "block-search")]
+        if let Ok(runtime) = sync.save_local_with(|runtime, _| Ok(runtime.clone())) {
+            let db = PathBuf::from(store.storage().path());
+            let source = self.search.attach(db, &key.space_id, runtime);
+            shell.state.block_search.set_source(Some(source));
+        }
         self.mounted = Some(Mounted {
             key,
             store,

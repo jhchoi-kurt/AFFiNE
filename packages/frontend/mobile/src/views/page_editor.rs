@@ -432,7 +432,7 @@ impl EmbeddedPageEditor {
             DocMode::Page => PlaygroundMode::Page,
             DocMode::Edgeless => PlaygroundMode::Edgeless,
         };
-        let reveal = state.take_toc_reveal();
+        let reveal = state.take_page_reveal(doc_id);
         let ws = state.active_workspace();
         let (ws_id, docs_rev, bulk_rev, locale) = (
             ws.scope.workspace_id.as_str(),
@@ -603,8 +603,8 @@ impl EmbeddedPageEditor {
                 // Run a layout pass. Block fingerprints reuse bodies whose links did not change.
                 pv.edit_document(cx, |_| ());
             }
-            if let Some(heading) = reveal {
-                pv.reveal_outline_heading(heading, cx);
+            if let Some(reveal) = reveal {
+                reveal.apply(pv, cx);
             }
             let doc_rev = pv.doc_rev();
             // The state vector only changes together with the document revision.

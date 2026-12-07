@@ -12,6 +12,8 @@ workspace = true
 [features]
 default = []
 harness = ["ui/harness", "ui-kit/harness"]
+# Block search of the mounted workspace for the native hosts: an index thread for each mount.
+block-search = ["affine-client/block-search", "dep:tokio"]
 
 [[bin]]
 name = "mobile-harness"
@@ -33,6 +35,7 @@ unicode-segmentation.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 image.workspace = true
+tokio = { workspace = true, optional = true, features = ["sync"] }
 
 [dev-dependencies]
 ui = { path = "../../ui/ui", features = ["harness"] }

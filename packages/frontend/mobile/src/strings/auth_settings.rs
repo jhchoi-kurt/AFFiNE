@@ -32,6 +32,8 @@ pub struct AuthSettingsStrings {
     pub search_group_docs: &'static str,
     pub search_group_collections: &'static str,
     pub search_group_tags: &'static str,
+    /// Group of the block hits of `Search`: text inside documents.
+    pub search_group_blocks: &'static str,
     pub search_create_doc_prefix: &'static str,
 }
 
@@ -103,6 +105,7 @@ const EN_AUTH_SETTINGS: AuthSettingsStrings = AuthSettingsStrings {
     search_group_docs: "Docs",
     search_group_collections: "Collections",
     search_group_tags: "Tags",
+    search_group_blocks: "In Docs",
     search_create_doc_prefix: "Create doc",
 };
 
@@ -134,6 +137,7 @@ const ZH_AUTH_SETTINGS: AuthSettingsStrings = AuthSettingsStrings {
     search_group_docs: "文档",
     search_group_collections: "集合",
     search_group_tags: "标签",
+    search_group_blocks: "文档内容",
     search_create_doc_prefix: "新建文档",
 };
 
@@ -165,5 +169,6 @@ const AR_AUTH_SETTINGS: AuthSettingsStrings = AuthSettingsStrings {
     search_group_docs: "المستندات",
     search_group_collections: "المجموعات",
     search_group_tags: "الوسوم",
+    search_group_blocks: "داخل المستندات",
     search_create_doc_prefix: "إنشاء مستند",
 };

@@ -19,7 +19,7 @@ affine-client = { path = "../../client" }
 affine-compat-v027 = { path = "../../compat-v027" }
 affine-legacy-import = { path = "../../legacy-import" }
 affine-mobile-cloud = { path = "../mobile-cloud" }
-affine-mobile = { path = "../../mobile" }
+affine-mobile = { path = "../../mobile", features = ["block-search"] }
 affine-store = { path = "../../../common/store" }
 anyhow.workspace = true
 blocksuite-playground-doc = { path = "../../../../blocksuite/crates/doc", default-features = false }

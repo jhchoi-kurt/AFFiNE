@@ -5,6 +5,7 @@
 //! - Document switch before (`doc-arch`) and after (`doc-sync`) via `open_document`
 //! - Inserted `affine:image` and `affine:attachment` blocks with upload badges
 //! - Settings, Doc Info, All Docs, and the journal calendar
+//! - `Search` with title hits and the block hits of the host's block search
 //!
 //! `--only <pattern>` renders the shots whose file name contains the pattern, `--jobs <n>`
 //! sets the thread count (default: the available cores, at most 4; the phone and the tablet
@@ -13,7 +14,10 @@
 
 use std::path::PathBuf;
 
-use affine_client::{BlobUploadState, DirectKind, Origin, WorkspaceSyncStatus};
+use affine_client::{
+    BlobUploadState, DirectKind, Origin, WorkspaceSyncStatus,
+    search::{BlockSearchHit, SnippetPart},
+};
 use affine_mobile::{
     ExperimentalFlag, MobileAppState, MobileDocBlock, MobileLocale, MobileSheet, MobileTab,
     SettingsGroupId, seed_showcase_state,
@@ -90,6 +94,47 @@ fn attach_sample_media_blocks(state: &mut MobileAppState) {
             upload_state: BlobUploadState::Queued,
         });
     }
+}
+
+/// `Search` for `mobile`: the title hits and the block hits that a host source answered.
+fn open_search_blocks(state: &mut MobileAppState) {
+    state.switch_tab(MobileTab::Search, 0.0);
+    state.search_query = "mobile".into();
+    let hit = |doc: &str, block: &str, parts: &[(&str, bool)]| BlockSearchHit {
+        doc_id: doc.into(),
+        block_id: block.into(),
+        snippet: parts
+            .iter()
+            .map(|(text, matched)| SnippetPart {
+                text: (*text).into(),
+                matched: *matched,
+            })
+            .collect(),
+    };
+    let hits = vec![
+        hit(
+            "doc-arch",
+            "b-arch-1",
+            &[
+                ("Pure Rust ", false),
+                ("mobile", true),
+                (" shell with logical RTL", false),
+            ],
+        ),
+        hit(
+            "doc-sync",
+            "b-sync-1",
+            &[
+                ("SpaceSync engine for zero-loss ", false),
+                ("mobile", true),
+                (" upgrades.", false),
+            ],
+        ),
+    ];
+    let workspace = state.active_workspace().scope.workspace_id.clone();
+    state
+        .block_search
+        .apply_answer(workspace, "mobile".into(), hits);
 }
 
 /// One shell gallery shot: its file, its logical window size, and the state it shows.
@@ -398,6 +443,27 @@ static SHELL_SHOTS: &[ShellShot] = &[
         size: PHONE,
         theme: ThemeMode::Dark,
         setup: open_cloud_workspace_selector,
+    },
+    ShellShot {
+        filename: "mobile-phone-search-blocks-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: open_search_blocks,
+    },
+    ShellShot {
+        filename: "mobile-phone-search-blocks-dark.png",
+        size: PHONE,
+        theme: ThemeMode::Dark,
+        setup: open_search_blocks,
+    },
+    ShellShot {
+        filename: "mobile-phone-search-blocks-rtl-light.png",
+        size: PHONE,
+        theme: ThemeMode::Light,
+        setup: |s| {
+            s.settings.locale = MobileLocale::Ar;
+            open_search_blocks(s);
+        },
     },
 ];
 

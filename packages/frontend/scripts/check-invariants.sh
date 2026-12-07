@@ -846,13 +846,15 @@ reject_in_tree "$INDEX_PACKAGES" "${WASM_TREE[@]}" -p playground
 reject_in_tree 'memory-indexer' "${WASM_TREE[@]}" -p affine-desktop
 reject_in_tree 'memory-indexer' "${WASM_TREE[@]}" -p affine-web-desktop-host
 reject_in_tree 'memory-indexer' -p affine-client
-reject_in_tree 'memory-indexer' --target all -p affine-ios-host
-reject_in_tree 'memory-indexer' --target all -p affine-android-host
+reject_in_tree 'memory-indexer' -p affine-mobile
+reject_in_tree 'memory-indexer' "${WASM_TREE[@]}" -p affine-mobile
 C_TOOLCHAIN_PACKAGES='jieba-rs|zstd-sys|include-flate'
 reject_in_tree "$C_TOOLCHAIN_PACKAGES" -p affine-block-search --features index
-reject_in_tree "$C_TOOLCHAIN_PACKAGES" -p affine-desktop-host
-[[ -n "$(tree_matches 'memory-indexer' -p affine-desktop-host)" ]] \
-  || fail "affine-desktop-host must have memory-indexer for block search"
+for host in affine-desktop-host affine-ios-host affine-android-host; do
+  reject_in_tree "$C_TOOLCHAIN_PACKAGES" -p "$host"
+  [[ -n "$(tree_matches 'memory-indexer' -p "$host")" ]] \
+    || fail "$host must have memory-indexer for block search"
+done
 # The Web Desktop search worker is the only Wasm build with the index. It has no UI, no shell,
 # and no C toolchain package. CI keeps its optimized gzip-9 size at or below 720 KiB.
 reject_in_tree "ui|ui-kit|playground|affine-desktop|affine-client|affine-store|wgpu|$C_TOOLCHAIN_PACKAGES" \

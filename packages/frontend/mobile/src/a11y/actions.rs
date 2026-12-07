@@ -549,6 +549,17 @@ pub(crate) fn perform_a11y_action_with_layout(
             state.open_doc(doc_id, Origin::Direct(DirectKind::Search));
             true
         }
+        _ if node_id.starts_with("mobile.search.block.") => {
+            let untitled = state.locale().strings().untitled_doc;
+            let rows = state.search_block_rows(untitled);
+            rows.into_iter()
+                .find(|row| row.id == node_id)
+                .is_some_and(|row| {
+                    let origin = Origin::Direct(DirectKind::Search);
+                    state.open_doc_block(&row.doc_id, &row.block_id, origin);
+                    true
+                })
+        }
         _ if node_id.starts_with("mobile.search.collection.") => {
             let col_id = node_id["mobile.search.collection.".len()..].to_string();
             state.navigate_target(

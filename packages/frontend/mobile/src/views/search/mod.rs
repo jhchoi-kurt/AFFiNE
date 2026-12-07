@@ -1,7 +1,9 @@
 //! Mobile `Search` tab screen with top-bar `Cancel` return button, UTF-16 highlight span
-//! rendering (with Arabic cursive ligature protection), grouped `Docs` / `Collections` / `Tags`
-//! results, and quick `"Create doc"` action when no exact title matches.
+//! rendering (with Arabic cursive ligature protection), grouped `Docs` / `In Docs` (block hits
+//! from the host's block search) / `Collections` / `Tags` results, and quick `"Create doc"`
+//! action when no exact title matches.
 
+mod blocks;
 mod highlight;
 
 use affine_client::{DirectKind, NavTarget, Origin};
@@ -23,7 +25,10 @@ use super::{
     row_dir, utf16_to_byte,
 };
 
-use self::highlight::{render_highlighted_line, snippet_window_utf16};
+use self::{
+    blocks::{BLOCK_ROW_H, query_search_blocks, render_block_list},
+    highlight::{render_highlighted_line, snippet_window_utf16},
+};
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::views) fn render_search(
@@ -40,7 +45,9 @@ pub(in crate::views) fn render_search(
 ) -> impl IntoElement {
     let locale = state.locale();
     let auth_strings = AuthSettingsStrings::for_locale(locale);
+    query_search_blocks(state, cx);
     let hits = state.search_route_hits();
+    let block_rows = state.search_block_rows(strings.untitled_doc);
     let trimmed_query = state.search_query.trim().to_string();
     let query_lower = trimmed_query.to_lowercase();
 
@@ -237,8 +244,10 @@ pub(in crate::views) fn render_search(
         .overflow_hidden()
         .child(top_bar);
 
-    let any_results =
-        !hits.is_empty() || !matched_collections.is_empty() || !matched_tags.is_empty();
+    let any_results = !hits.is_empty()
+        || !block_rows.is_empty()
+        || !matched_collections.is_empty()
+        || !matched_tags.is_empty();
 
     if any_results {
         let avail_h = (viewport_h - 64.0 - 32.0 - 46.0 - 12.0).max(60.0);
@@ -246,6 +255,11 @@ pub(in crate::views) fn render_search(
             0.0
         } else {
             26.0 + (hits.len() as f32) * 76.0 + 12.0
+        };
+        let blocks_h = if block_rows.is_empty() {
+            0.0
+        } else {
+            26.0 + (block_rows.len() as f32) * BLOCK_ROW_H + 12.0
         };
         let cols_h = if matched_collections.is_empty() {
             0.0
@@ -258,7 +272,7 @@ pub(in crate::views) fn render_search(
             26.0 + (matched_tags.len() as f32) * 44.0 + 12.0
         };
         let create_h = if show_create_doc { 56.0 } else { 0.0 };
-        let content_h = docs_h + cols_h + tags_h + create_h + 8.0;
+        let content_h = docs_h + blocks_h + cols_h + tags_h + create_h + 8.0;
         let max_scroll = (content_h - avail_h).max(0.0);
         state.search_scroll_y = state.search_scroll_y.clamp(0.0, max_scroll);
         let scroll_y = state.search_scroll_y;
@@ -377,6 +391,28 @@ pub(in crate::views) fn render_search(
                 list,
             ));
             cursor_y += 14.0;
+        }
+
+        if !block_rows.is_empty() {
+            cursor_y += 26.0;
+            let count = block_rows.len();
+            let list = render_block_list(
+                block_rows,
+                cursor_y,
+                scroll_y,
+                avail_h,
+                palette,
+                dir,
+                a11y_bounds,
+                cx,
+            );
+            cursor_y += (count as f32) * BLOCK_ROW_H + 14.0;
+            results_col = results_col.child(search_section(
+                auth_strings.search_group_blocks,
+                palette,
+                dir,
+                list,
+            ));
         }
 
         if !matched_collections.is_empty() {

@@ -408,6 +408,13 @@ impl IosEditorRuntime {
             .map_or(-1, |n| n.min(i64::MAX as usize) as i64)
     }
 
+    /// Free the block search index of the shown workspace. Returns `false` when no workspace
+    /// is mounted.
+    pub(crate) fn release_shell_memory(&mut self) -> bool {
+        self.with_shell_sync(|sync, _, _, _| sync.release_block_search_memory())
+            .is_some()
+    }
+
     /// Write one share inbox item to the shown local workspace `space_id` while its store is
     /// detached, then mount the workspace again so the shell shows the shared page. The shell's
     /// edits commit first if the shell shows `space_id`.

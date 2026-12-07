@@ -231,6 +231,10 @@ jobs:
         working-directory: packages/frontend
         run: cargo test --locked -p affine-mobile --all-targets
 
+      - name: Mobile block search tests
+        working-directory: packages/frontend
+        run: cargo test --locked -p affine-mobile --features block-search --lib --test block_search_mount block_search
+
       - name: Mobile harness audit matrix
         working-directory: packages/frontend
         run: cargo run --locked -p affine-mobile --features harness --bin mobile-harness -- audit-matrix

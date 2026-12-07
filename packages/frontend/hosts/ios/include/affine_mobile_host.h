@@ -245,6 +245,8 @@ bool affine_ios_host_shell_mount_workspaces(
 
 int64_t affine_ios_host_shell_flush_workspace(AffineIosHost *host);
 
+bool affine_ios_host_shell_release_memory(AffineIosHost *host);
+
 char *affine_ios_host_shell_ingest_share(
     AffineIosHost *host,
     const char *space_id,

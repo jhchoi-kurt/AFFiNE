@@ -62,6 +62,25 @@ pub unsafe extern "C" fn affine_ios_host_shell_flush_workspace(host: *mut Affine
         .map_or(-1, IosEditorRuntime::flush_shell_workspace)
 }
 
+/// Frees the block search index of the shown workspace after a memory warning of the system.
+/// The next block search builds it again. Returns `false` when no workspace is mounted or the
+/// host is in use.
+///
+/// # Safety
+/// `host` must be null or a live pointer returned by `affine_ios_host_create_shell`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn affine_ios_host_shell_release_memory(host: *mut AffineIosHost) -> bool {
+    let Some(host) = (unsafe { host.as_mut() }) else {
+        return false;
+    };
+    // UIKit can send the warning from a nested run loop while the host is in use.
+    host.editor.try_borrow_mut().is_ok_and(|mut editor| {
+        editor
+            .as_mut()
+            .is_some_and(IosEditorRuntime::release_shell_memory)
+    })
+}
+
 /// Writes one share inbox item (`request_json`, a `ShareIngestRequest`) to the local workspace
 /// `space_id` while the shell shows it: the shell commits its edits, detaches the store, writes
 /// the item, and mounts the workspace again. Returns the outcome as JSON, `{"error": ...}` when

@@ -403,6 +403,13 @@ impl AndroidEditorRuntime {
             .map_or(-1, |n| n.min(i64::MAX as usize) as i64)
     }
 
+    /// Free the block search index of the shown workspace. Returns `false` when no workspace
+    /// is mounted.
+    pub(crate) fn release_shell_memory(&mut self) -> bool {
+        self.with_shell_sync(|sync, _, _, _| sync.release_block_search_memory())
+            .is_some()
+    }
+
     /// ID of the mounted local workspace.
     pub(crate) fn shell_local_workspace_id(&self) -> Option<String> {
         let key = self.shell.as_ref()?.sync.as_ref()?.mounted()?;

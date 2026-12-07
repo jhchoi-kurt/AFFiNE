@@ -1,6 +1,7 @@
 //! Deterministic mobile shell application state, isolated multi-workspace data slices,
 //! 10-group settings, and `MobileBackCoordinator`.
 
+mod block_search;
 mod cloud;
 mod cloud_accounts;
 mod cloud_migration;
@@ -71,6 +72,8 @@ pub use workspace::{
 };
 
 use crate::strings::{MobileLocale, MobileStrings};
+pub(crate) use block_search::BlockRow;
+pub use block_search::{BLOCK_HIT_LIMIT, BlockSearch, BlockSearchFuture, BlockSearchState};
 
 /// Top-level bottom tab bar slots (4-TabBar).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -286,6 +289,8 @@ pub struct MobileAppState {
     pub search_preedit: Option<Range<usize>>,
     pub search_scroll: FieldScroll,
     pub search_engine: WeightedSearchEngine,
+    /// Block hits of the `Search` route from the host's block search.
+    pub block_search: BlockSearchState,
     pub settings: SettingsState,
     pub system_dark: bool,
     pub font_scale: f32,
@@ -411,6 +416,8 @@ impl MobileAppState {
             MobileTab::Journals => MobileRoute::Journals,
             MobileTab::Search => MobileRoute::Search,
         };
+        self.block_search.sent = None;
+        self.settle_route_change();
         let already_same_root = {
             let ws = self.active_workspace();
             ws.history
@@ -598,6 +605,7 @@ impl MobileAppState {
                 self.route = MobileRoute::Settings;
             }
         }
+        self.settle_route_change();
         self.restore_current_explorer_scroll();
     }
 

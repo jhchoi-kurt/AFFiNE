@@ -273,6 +273,28 @@ pub(super) fn insert_search_a11y_nodes(
         main_children.push(hit_id);
         y += 68.0;
     }
+    for row in state.search_block_rows(strings.untitled_doc) {
+        nodes.insert(
+            row.id.clone(),
+            AccessibilityNode {
+                id: row.id.clone(),
+                role: AccessibilityRole::Button,
+                name: format!("{}: {}", row.title, row.text),
+                value: None,
+                state: AccessibilityState::default(),
+                focused: false,
+                bounds: AccessibilityBounds {
+                    x: content_left + 16.0,
+                    y,
+                    width: (content_w - 32.0).max(44.0),
+                    height: 64.0,
+                },
+                children: Vec::new(),
+            },
+        );
+        main_children.push(row.id);
+        y += 64.0;
+    }
 
     if !query_lower.is_empty() {
         let matched_collections: Vec<(String, String)> = state
