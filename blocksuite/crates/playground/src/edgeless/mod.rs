@@ -8,6 +8,7 @@ mod active_note_interaction_tests;
 #[cfg(test)]
 mod active_note_media_tests;
 mod align_ops;
+mod camera_view;
 #[cfg(test)]
 mod canvas_interaction_tests;
 mod commands;

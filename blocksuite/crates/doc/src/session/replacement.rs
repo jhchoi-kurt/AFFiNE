@@ -63,19 +63,36 @@ impl<'a> TextReplacementSpans<'a> {
             match insert {
                 TextInsert::Text(text) => {
                     rest = rest.strip_prefix(text.as_str())?;
+                    // A run with inline object marks is one object. In other runs, each
+                    // U+FFFC is an object of its own, and the text around it stays editable.
+                    let object_run = format.as_ref().is_some_and(is_inline_object_attrs);
+                    let mut piece = None;
                     for ch in text.chars() {
+                        let object = object_run || ch == '\u{fffc}';
+                        if let Some(inline_object) = piece
+                            && (inline_object != object || (object && !object_run))
+                        {
+                            spans.push(Span {
+                                end,
+                                embeds_before,
+                                format,
+                                inline_object,
+                            });
+                        }
                         if ch.len_utf16() == 2 {
                             surrogate_interiors.push(end + 1);
                         }
                         end += ch.len_utf16();
+                        piece = Some(object);
                     }
-                    let inline_object = is_inline_object_run(insert, format.as_ref());
-                    spans.push(Span {
-                        end,
-                        embeds_before,
-                        format,
-                        inline_object,
-                    });
+                    if let Some(inline_object) = piece {
+                        spans.push(Span {
+                            end,
+                            embeds_before,
+                            format,
+                            inline_object,
+                        });
+                    }
                 }
                 // The Page search string omits these items. Crossing one still
                 // means crossing a Y.Text run, and later runs need its live length.
@@ -622,6 +639,20 @@ mod tests {
             text("tail", None),
         ];
         assert!(insertion_marks_at(&replacement_char_delta, 1).is_empty());
+        // In an unmarked run, U+FFFC is one object: text after it inherits nothing, and text
+        // before it ends the run, so `code` and `link` stop there.
+        let bold_code =
+            TextAttributes::from([("bold".into(), Any::True), ("code".into(), Any::True)]);
+        let bold = TextAttributes::from([("bold".into(), Any::True)]);
+        let mixed = [text("ab\u{fffc}cd", Some(bold_code.clone()))];
+        for (offset, expected) in [(1, &bold_code), (2, &bold), (4, &bold_code), (5, &bold)] {
+            assert_eq!(
+                &insertion_marks_at(&mixed, offset),
+                expected,
+                "offset {offset}"
+            );
+        }
+        assert!(insertion_marks_at(&mixed, 3).is_empty());
         let spans = TextReplacementSpans::new(&replacement_char_delta, "\u{fffc}tail").unwrap();
         assert!(spans.try_splice(0..1, "x").is_err());
 
@@ -1084,6 +1115,342 @@ mod tests {
                     format: None,
                 },
             ]
+        );
+        Ok(())
+    }
+
+    /// One UTF-16 code unit of a text run, or one embed item, with its marks.
+    #[derive(Clone, Debug, PartialEq)]
+    enum Unit {
+        Code(u16, Option<TextAttributes>),
+        Embed(Any, Option<TextAttributes>),
+    }
+
+    fn units_of(delta: &[TextDeltaOp]) -> Vec<Unit> {
+        let mut units = Vec::new();
+        for op in delta {
+            let TextDeltaOp::Insert { insert, format } = op else {
+                panic!("non-insert op in a read delta: {op:?}");
+            };
+            let format = format.clone().filter(|attrs| !attrs.is_empty());
+            match insert {
+                TextInsert::Text(text) => units.extend(
+                    text.encode_utf16()
+                        .map(|code| Unit::Code(code, format.clone())),
+                ),
+                TextInsert::Embed(values) => units.extend(
+                    values
+                        .iter()
+                        .map(|value| Unit::Embed(value.clone(), format.clone())),
+                ),
+            }
+        }
+        units
+    }
+
+    /// Naive reference model: apply UTF-16 splices to a flat unit list, or reject the batch.
+    /// Each U+FFFC and each run of equal inline object marks is one atomic object.
+    fn reference_splice(units: &[Unit], edits: &[(Range<usize>, String)]) -> Option<Vec<Unit>> {
+        let visible: Vec<usize> = (0..units.len())
+            .filter(|&i| matches!(units[i], Unit::Code(..)))
+            .collect();
+        let code = |v: usize| match &units[visible[v]] {
+            Unit::Code(code, format) => (*code, format.clone()),
+            Unit::Embed(..) => unreachable!(),
+        };
+        let is_object = |v: usize| {
+            let (code, format) = code(v);
+            code == 0xfffc || format.as_ref().is_some_and(is_inline_object_attrs)
+        };
+        let same_object = |left: usize, right: usize| {
+            is_object(left)
+                && is_object(right)
+                && visible[right] == visible[left] + 1
+                && code(left).1.as_ref().is_some_and(is_inline_object_attrs)
+                && code(left).1 == code(right).1
+        };
+        let splits_pair =
+            |p: usize| p > 0 && p < visible.len() && (0xd800..0xdc00).contains(&code(p - 1).0);
+        let mut previous: Option<(usize, bool)> = None;
+        for (range, _) in edits {
+            if range.start > range.end || range.end > visible.len() {
+                return None;
+            }
+            if let Some((end, empty)) = previous
+                && (range.start < end || (empty && range.start == end))
+            {
+                return None;
+            }
+            if splits_pair(range.start) || splits_pair(range.end) {
+                return None;
+            }
+            if range.is_empty() {
+                let p = range.start;
+                if p > 0 && p < visible.len() && same_object(p - 1, p) {
+                    return None;
+                }
+            } else if range.clone().any(is_object)
+                || visible[range.end - 1] - visible[range.start] != range.len() - 1
+            {
+                return None;
+            }
+            previous = Some((range.end, range.is_empty()));
+        }
+        let strip_code_and_link = |format: Option<TextAttributes>| {
+            format.and_then(|mut attrs| {
+                attrs.remove("code");
+                attrs.remove("link");
+                (!attrs.is_empty()).then_some(attrs)
+            })
+        };
+        // An insertion goes right after the visible unit to its left and takes its marks,
+        // except after an object, and without `code` and `link` at the end of a mark run.
+        let insertion_at = |p: usize| {
+            if p == 0 {
+                return (visible.first().copied().unwrap_or(0), None);
+            }
+            let left = visible[p - 1];
+            let format = code(p - 1).1;
+            let run_ends = !matches!(
+                units.get(left + 1),
+                Some(Unit::Code(code, next)) if *next == format && *code != 0xfffc
+            );
+            let format = if is_object(p - 1) {
+                None
+            } else if run_ends {
+                strip_code_and_link(format)
+            } else {
+                format
+            };
+            (left + 1, format)
+        };
+        let mut out = units.to_vec();
+        let insert =
+            |out: &mut Vec<Unit>, at: usize, text: &str, format: Option<TextAttributes>| {
+                for (i, code) in text.encode_utf16().enumerate() {
+                    out.insert(at + i, Unit::Code(code, format.clone()));
+                }
+            };
+        for (range, replacement) in edits.iter().rev() {
+            let old: Vec<u16> = range.clone().map(|v| code(v).0).collect();
+            let old = String::from_utf16(&old).expect("whole scalars");
+            if range.is_empty() {
+                if replacement.is_empty() {
+                    continue;
+                }
+                let (at, format) = insertion_at(range.start);
+                insert(&mut out, at, replacement, format);
+                continue;
+            }
+            let old_chars: Vec<char> = old.chars().collect();
+            let new_chars: Vec<char> = replacement.chars().collect();
+            let prefix = old_chars
+                .iter()
+                .zip(&new_chars)
+                .take_while(|(a, b)| a == b)
+                .count();
+            let suffix = old_chars[prefix..]
+                .iter()
+                .rev()
+                .zip(new_chars[prefix..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let utf16 = |chars: &[char]| chars.iter().map(|c| c.len_utf16()).sum::<usize>();
+            let start = range.start + utf16(&old_chars[..prefix]);
+            let end = range.end - utf16(&old_chars[old_chars.len() - suffix..]);
+            let text: String = new_chars[prefix..new_chars.len() - suffix].iter().collect();
+            if start < end {
+                let format = code(start).1;
+                out.drain(visible[start]..=visible[end - 1]);
+                insert(&mut out, visible[start], &text, format);
+            } else if !text.is_empty() {
+                // A replacement that trims to an insertion follows the insertion rule, but
+                // never moves before an embed in front of the range: there it takes no marks.
+                let (at, format) = insertion_at(start);
+                let min_at = visible[range.start] + (start - range.start);
+                let (at, format) = if at < min_at {
+                    (min_at, None)
+                } else {
+                    (at, format)
+                };
+                insert(&mut out, at, &text, format);
+            }
+        }
+        Some(out)
+    }
+
+    /// Deterministic SplitMix64 stream: no wall clock and no system randomness.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        fn text(&mut self, max_chars: usize) -> String {
+            const CHARS: [char; 9] = ['a', 'b', 'c', ' ', 'é', '中', '😀', '𝔸', '\u{fffc}'];
+            (0..self.below(max_chars + 1))
+                .map(|_| CHARS[self.below(CHARS.len())])
+                .collect()
+        }
+    }
+
+    fn random_delta(rng: &mut Rng) -> Vec<TextDeltaOp> {
+        let attrs = |pairs: &[(&str, Any)]| {
+            Some(TextAttributes::from_iter(
+                pairs.iter().map(|(k, v)| (k.to_string(), v.clone())),
+            ))
+        };
+        let object = |key: &str, id: usize| {
+            let value = Any::Object(Box::new(
+                [("id".to_string(), Any::String(format!("{key}-{id}")))]
+                    .into_iter()
+                    .collect(),
+            ));
+            attrs(&[(key, value)])
+        };
+        let marks = [
+            None,
+            attrs(&[("bold", Any::True)]),
+            attrs(&[("bold", Any::True), ("italic", Any::True)]),
+            attrs(&[("code", Any::True)]),
+            attrs(&[("link", Any::String("https://affine.pro".into()))]),
+            attrs(&[
+                ("bold", Any::True),
+                ("link", Any::String("https://a.b".into())),
+            ]),
+        ];
+        (0..rng.below(7))
+            .map(|id| match rng.below(10) {
+                0..=5 => TextDeltaOp::Insert {
+                    insert: TextInsert::Text(format!("{}{}", rng.text(4), 'x')),
+                    format: marks[rng.below(marks.len())].clone(),
+                },
+                6 | 7 => {
+                    let key = INLINE_OBJECT_ATTR_KEYS[rng.below(INLINE_OBJECT_ATTR_KEYS.len())];
+                    let text = [" ", "\u{fffc}", "ab", "\u{fffc}a"][rng.below(4)];
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Text(text.into()),
+                        format: object(key, id),
+                    }
+                }
+                _ => TextDeltaOp::Insert {
+                    insert: TextInsert::Embed(vec![Any::String(format!("embed-{id}"))]),
+                    format: marks[rng.below(2)].clone(),
+                },
+            })
+            .collect()
+    }
+
+    fn random_edits(rng: &mut Rng, plain: &[u16]) -> Vec<(Range<usize>, String)> {
+        let len = plain.len();
+        let count = 1 + rng.below(4);
+        let mut points: Vec<usize> = (0..count * 2).map(|_| rng.below(len + 2)).collect();
+        if rng.below(4) != 0 {
+            points.sort_unstable();
+        }
+        points
+            .chunks(2)
+            .map(|pair| {
+                let mut range = pair[0]..pair[1];
+                if rng.below(4) == 0 {
+                    range.end = range.start;
+                }
+                let replacement = match (rng.below(3), plain.get(range.clone())) {
+                    // Change one character of the old text, so trimming keeps the affixes.
+                    (0, Some(old)) if !old.is_empty() => {
+                        let mut old = String::from_utf16_lossy(old);
+                        let at = old
+                            .char_indices()
+                            .map(|(i, _)| i)
+                            .nth(rng.below(old.chars().count()))
+                            .unwrap_or(0);
+                        old.insert_str(at, &rng.text(2));
+                        old
+                    }
+                    (1, Some(old)) => String::from_utf16_lossy(old),
+                    _ => rng.text(4),
+                };
+                (range, replacement)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn try_splice_many_matches_utf16_reference_model_and_undo_for_fixed_seeds() -> DocResult {
+        use crate::schema::{BlockSpec, ParagraphType};
+
+        let mut rng = Rng(0x5eed_a1f1_2026_1208);
+        let (mut accepted, mut rejected) = (0, 0);
+        for case in 0..5000 {
+            let mut page = PageDocSession::new("doc:splice-model", 7)?;
+            page.add_block("root", BlockSpec::Page { title: "T".into() }, None, None, 0)?;
+            page.add_block(
+                "note",
+                BlockSpec::Note { xywh: None },
+                Some("root"),
+                None,
+                1,
+            )?;
+            let paragraph = BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: String::new(),
+            };
+            page.add_block("p", paragraph, Some("note"), None, 2)?;
+            let seed = random_delta(&mut rng);
+            page.apply_text_delta("p", "prop:text", &seed, 3)?;
+            page.stop_capturing()?;
+            let before = units_of(&page.editable_text_delta("p")?);
+            let plain: Vec<u16> = before
+                .iter()
+                .filter_map(|unit| match unit {
+                    Unit::Code(code, _) => Some(*code),
+                    Unit::Embed(..) => None,
+                })
+                .collect();
+            let edits = random_edits(&mut rng, &plain);
+            let borrowed: Vec<(Range<usize>, &str)> =
+                edits.iter().map(|(r, s)| (r.clone(), s.as_str())).collect();
+            let sv = page.encode_state_vector_v1()?;
+            let expected = reference_splice(&before, &edits);
+            let result = page.splice_editable_text("p", &borrowed, 10_000);
+            let after = units_of(&page.editable_text_delta("p")?);
+            let context = format!("case {case}: seed {seed:?}, edits {edits:?}");
+            match (expected, result) {
+                (None, Err(_)) => {
+                    rejected += 1;
+                    assert_eq!(after, before, "{context}");
+                    assert_eq!(page.encode_state_vector_v1()?, sv, "{context}");
+                }
+                (Some(expected), Ok(commit)) => {
+                    accepted += 1;
+                    assert_eq!(after, expected, "{context}");
+                    assert_eq!(commit.is_some(), after != before, "{context}");
+                    if commit.is_some() {
+                        assert!(page.undo()?.is_some(), "{context}");
+                        assert_eq!(
+                            units_of(&page.editable_text_delta("p")?),
+                            before,
+                            "{context}"
+                        );
+                    }
+                }
+                (expected, result) => {
+                    panic!("{context}: model {expected:?}, implementation {result:?}")
+                }
+            }
+        }
+        assert!(
+            accepted > 800 && rejected > 800,
+            "{accepted} accepted, {rejected} rejected"
         );
         Ok(())
     }

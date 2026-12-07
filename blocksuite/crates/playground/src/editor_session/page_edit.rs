@@ -1,8 +1,14 @@
-use std::{cell::RefCell, collections::BTreeSet, fmt, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+    fmt,
+    rc::Rc,
+};
 
 use blocksuite_editor::directory::{EditorDocId, WorkspaceDocDirectory};
 use blocksuite_playground_doc::{
     DocError, DocResult,
+    read::{BlockNode, PageSnapshot},
     session::{PageDocSession, SelectionSnapshot},
 };
 use ui::Context;
@@ -113,8 +119,11 @@ impl PlaygroundView {
             })
     }
 
-    /// Run a compound structural page edit in one tracked transaction with read-only and
+    /// Run a compound structural page edit in one tracked transaction with the read-only and
     /// active-composition guards, single-step undo isolation, and full view refresh.
+    ///
+    /// Every check that can fail runs before the live transaction opens, so an `Err` means the
+    /// document is unchanged. After the commit, only steps that cannot fail run.
     pub fn edit_page<R>(
         &mut self,
         cx: &mut Context<Self>,
@@ -136,6 +145,7 @@ impl PlaygroundView {
             .and_then(|s| s.root.as_ref())
             .map(|root| root.id.clone());
         let cached_title = self.page_titles.get(&page_id).cloned();
+        let database_readonly = self.database_readonly;
         let page = self
             .state
             .workspace
@@ -143,58 +153,80 @@ impl PlaygroundView {
             .ok_or(EditRejected::MissingPage)?;
         let previous_title = read_root_title(page, root_id.as_deref())?;
         let restore_title = cached_title.unwrap_or_else(|| previous_title.clone());
+        // A view without a snapshot yet reads the page, so the gate never fails open.
+        let database_blocks = match self.snapshot.as_deref() {
+            _ if !database_readonly => BTreeSet::new(),
+            Some(snapshot) => database_block_ids(snapshot),
+            None => database_block_ids(&page.read_page_snapshot()?),
+        };
         let dir: &mut dyn WorkspaceDocDirectory = match self.custom_doc_directory.as_deref_mut() {
             Some(custom) => custom,
             None => &mut self.default_doc_directory,
         };
-        let dir_slot = Rc::new(RefCell::new(Some(dir)));
-        let preflight_title = Rc::new(RefCell::new(None));
-        let preflight_slot = Rc::clone(&preflight_title);
+        let mut preflight_title = None;
+        let database_rejected = Cell::new(false);
         let output = Rc::new(RefCell::new(None));
         let slot = Rc::clone(&output);
-        let page_id_for_check = page_id.clone();
-        let root_id_ref = root_id.as_deref();
-        let commit = page.structural_edit(now_ms, move |page| {
-            let value = edit(page)?;
-            if let Some(dir) = dir_slot.borrow_mut().take() {
-                let next_title = read_root_title(page, root_id_ref)?;
+        let result = page.structural_edit_checked(
+            now_ms,
+            move |page| {
+                *slot.borrow_mut() = Some(edit(page)?);
+                Ok(())
+            },
+            |validated, commit| {
+                if database_readonly {
+                    // Blocks that were or became database blocks, rows included, so a new or
+                    // converted database is refused as well.
+                    let created = database_block_ids(&validated.read_page_snapshot()?);
+                    if changed_block_ids(commit)
+                        .iter()
+                        .any(|id| database_blocks.contains(id) || created.contains(id))
+                    {
+                        database_rejected.set(true);
+                        return Err(DocError::InvalidState("database is read-only".into()));
+                    }
+                }
+                let next_title = read_root_title(validated, root_id.as_deref())?;
                 if next_title != previous_title {
                     let summary = dir
-                        .rename_doc_title(&EditorDocId::new(&page_id_for_check), &next_title)
+                        .rename_doc_title(&EditorDocId::new(&page_id), &next_title)
                         .map_err(|err| {
                             DocError::InvalidState(format!("title update rejected: {err}"))
                         })?;
-                    *preflight_slot.borrow_mut() = Some(summary.title);
+                    preflight_title = Some(summary.title);
                 }
+                Ok(())
+            },
+        );
+        // The directory took the new title before the live pass. Without a commit, give it back.
+        let commit = match result {
+            Ok(Some(commit)) => commit,
+            failed => {
+                if preflight_title.is_some() {
+                    let _ = self
+                        .doc_directory_mut()
+                        .rename_doc_title(&EditorDocId::new(&page_id), &restore_title);
+                }
+                self.preflight_renamed_title = None;
+                return match failed {
+                    // A successful `structural_edit_checked` ran the live pass, which stored
+                    // the value.
+                    Ok(_) => Ok(PageEdit {
+                        value: output
+                            .borrow_mut()
+                            .take()
+                            .expect("an edit that wrote nothing stores its value"),
+                        changed_blocks: Vec::new(),
+                    }),
+                    Err(_) if database_rejected.get() => Err(EditRejected::ReadOnly),
+                    Err(err) => Err(EditRejected::Doc(err)),
+                };
             }
-            *slot.borrow_mut() = Some(value);
-            Ok(())
-        });
-        let preflight_title = preflight_title.borrow_mut().take();
-        let outcome = commit.and_then(|maybe_commit| {
-            let value = output
-                .borrow_mut()
-                .take()
-                .ok_or_else(|| DocError::InvalidState("missing edit output".into()))?;
-            Ok((maybe_commit, value))
-        });
-        let (commit, value) = if let Ok((Some(commit), value)) = outcome {
-            (commit, value)
-        } else {
-            if preflight_title.is_some() {
-                let _ = self
-                    .doc_directory_mut()
-                    .rename_doc_title(&EditorDocId::new(&page_id), &restore_title);
-            }
-            self.preflight_renamed_title = None;
-            return match outcome {
-                Ok((_, value)) => Ok(PageEdit {
-                    value,
-                    changed_blocks: Vec::new(),
-                }),
-                Err(err) => Err(EditRejected::Doc(err)),
-            };
         };
+        let value = output
+            .borrow_mut()
+            .take()
+            .expect("committed edit stores its value");
         if let Some(accepted) = preflight_title {
             self.preflight_renamed_title = Some((page_id, accepted));
         }
@@ -202,8 +234,10 @@ impl PlaygroundView {
         if let Some(before) = before_sel
             && let Some(page) = self.page()
         {
-            let selection = page.resolve_selection_snapshot(&before)?;
-            page.set_undo_selection_snapshot(before)?;
+            let selection = page.resolve_selection_snapshot(&before).ok().flatten();
+            // The commit is in the document: a missing undo selection only loses the caret
+            // that undo restores, so it must not turn the committed edit into an error.
+            let _ = page.set_undo_selection_snapshot(before);
             self.editor.selection = selection.map(|selection| DocumentSelection {
                 anchor: DocPoint::new(selection.anchor.0, selection.anchor.1),
                 focus: DocPoint::new(selection.focus.0, selection.focus.1),
@@ -220,6 +254,24 @@ impl PlaygroundView {
             changed_blocks,
         })
     }
+}
+
+/// IDs of every `affine:database` block and the blocks under it (rows and their children).
+fn database_block_ids(snapshot: &PageSnapshot) -> BTreeSet<String> {
+    fn collect(node: &BlockNode, inside: bool, ids: &mut BTreeSet<String>) {
+        let inside = inside || node.flavour == "affine:database";
+        if inside {
+            ids.insert(node.id.clone());
+        }
+        for child in &node.children {
+            collect(child, inside, ids);
+        }
+    }
+    let mut ids = BTreeSet::new();
+    for node in snapshot.root.iter().chain(&snapshot.detached) {
+        collect(node, false, &mut ids);
+    }
+    ids
 }
 
 #[cfg(test)]
@@ -410,6 +462,93 @@ mod tests {
                 can_undo_after, can_undo_before,
                 "{name}: undo stack unchanged"
             );
+        }
+    }
+
+    #[test]
+    fn edit_page_gates_edgeless_and_database_readonly_before_any_write() {
+        // (name, database_readonly, edgeless mode with its read-only gate, target, rejected)
+        let cases = [
+            ("edgeless_writable", false, Some(false), None, false),
+            ("database_row", true, None, Some("showcase-db-row-1"), true),
+            (
+                "database_block",
+                true,
+                None,
+                Some("showcase-database"),
+                true,
+            ),
+            ("new_database", true, None, Some("new-database"), true),
+            ("database_readonly_paragraph", true, None, None, false),
+        ];
+        for (name, database_readonly, edgeless, target, rejected) in cases {
+            let session = open(
+                1280,
+                800,
+                PlaygroundOptions {
+                    database_readonly,
+                    ..PlaygroundOptions::default()
+                },
+            );
+            let _ = session.frame();
+            if let Some(readonly) = edgeless {
+                session.app.update(|cx| {
+                    session
+                        .window
+                        .update(cx, |v, w, cx| {
+                            v.set_mode(PlaygroundMode::Edgeless, w, cx);
+                            v.set_edgeless_readonly(readonly, w, cx);
+                        })
+                        .unwrap();
+                });
+                let _ = session.frame();
+            }
+            let (target, root_id, title, sv0, rev0) = session.view(|v, _| {
+                let snap = v.page_snapshot().unwrap();
+                (
+                    target.map_or_else(|| page_paragraph_ids(v)[0].0.clone(), str::to_owned),
+                    snap.root.as_ref().unwrap().id.clone(),
+                    snap.title().to_string(),
+                    v.page().unwrap().encode_state_vector_v1().unwrap(),
+                    v.doc_rev(),
+                )
+            });
+            // Each edit also renames the page, so a rejection must also skip the rename.
+            let title_len = title.encode_utf16().count() as u64;
+            let result = session.view(|v, cx| {
+                v.edit_page(cx, move |page| {
+                    if target == "new-database" {
+                        let spec = BlockSpec::Database(PlaygroundView::showcase_database_spec());
+                        page.add_block(&target, spec, Some("showcase-note"), None, 10)?;
+                    } else if target == "showcase-database" {
+                        let flag = y_octo::SessionValue::Any(y_octo::Any::True);
+                        page.set_block_prop(&target, "prop:probe", flag, 10)?;
+                    } else {
+                        page.insert_text(&target, "prop:text", 0, "X", 10)?;
+                    }
+                    page.insert_text(&root_id, "prop:title", title_len, "!", 10)?;
+                    Ok(())
+                })
+            });
+            session.view(|v, _| {
+                let sv = v.page().unwrap().encode_state_vector_v1().unwrap();
+                if rejected {
+                    assert!(matches!(result, Err(EditRejected::ReadOnly)), "{name}");
+                    assert_eq!(sv, sv0, "{name}: CRDT unchanged");
+                    assert_eq!(v.doc_rev(), rev0, "{name}: doc_rev unchanged");
+                    assert!(
+                        !v.page().unwrap().can_undo(),
+                        "{name}: undo stack unchanged"
+                    );
+                    assert_eq!(v.page_snapshot().unwrap().title(), title, "{name}");
+                    assert!(v.preflight_renamed_title.is_none(), "{name}: no rename");
+                } else {
+                    assert!(result.is_ok(), "{name}: {result:?}");
+                    assert_ne!(sv, sv0, "{name}: committed");
+                    assert_eq!(v.doc_rev(), rev0 + 1, "{name}");
+                    assert_eq!(v.page_snapshot().unwrap().title(), format!("{title}!"));
+                }
+            });
         }
     }
 
@@ -881,5 +1020,70 @@ mod tests {
             assert_eq!(page.read_editable_text(&first_id).unwrap().0.plain, initial);
             assert!(!page.can_undo());
         });
+    }
+
+    /// Latency baseline, not a gate: `cargo test --release -p playground --lib
+    /// edit_page_replace_text_latency_on_10k_blocks -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "release-mode latency baseline"]
+    fn edit_page_replace_text_latency_on_10k_blocks() {
+        const BLOCKS: usize = 10_000;
+        const SAMPLES: usize = 100;
+        let mut doc = crate::DocState::new("editing", 23).unwrap();
+        doc.workspace
+            .create_page(crate::HOME_PAGE_ID, "Editing", 0)
+            .unwrap();
+        let page = doc.workspace.page_mut(crate::HOME_PAGE_ID).unwrap();
+        page.inner_mut()
+            .begin_tx(y_octo::SessionTxOrigin::Untracked)
+            .unwrap();
+        let root = BlockSpec::Page {
+            title: "Editing".into(),
+        };
+        page.add_block("root", root, None, None, 0).unwrap();
+        let note = BlockSpec::Note { xywh: None };
+        page.add_block("note", note, Some("root"), None, 0).unwrap();
+        for i in 0..BLOCKS - 2 {
+            let paragraph = BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "An editable paragraph.".into(),
+            };
+            page.add_block(format!("p{i}"), paragraph, Some("note"), None, 0)
+                .unwrap();
+        }
+        page.inner_mut().commit_tx().unwrap();
+
+        let session = open(1280, 800, PlaygroundOptions::default());
+        session.view(|v, cx| v.set_document(doc, cx));
+        let _ = session.frame();
+        let percentiles = |mut ms: Vec<f64>| {
+            ms.sort_by(f64::total_cmp);
+            let at = |q: f64| ms[((ms.len() - 1) as f64 * q).round() as usize];
+            (at(0.5), at(0.95))
+        };
+        let (mut edit_ms, mut frame_ms) = (Vec::new(), Vec::new());
+        for i in 0..SAMPLES {
+            // Alternate the word, so each sample replaces 8 UTF-16 units with a new word.
+            let word = if i % 2 == 0 { "changed!" } else { "editable" };
+            session.advance_clock(Duration::from_millis(600));
+            let start = ui::clock_now();
+            let edit = session
+                .view(|v, cx| {
+                    v.edit_page(cx, move |page| {
+                        page.splice_editable_text("p5000", &[(3..11, word)], 0)
+                    })
+                })
+                .unwrap();
+            edit_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(edit.changed_blocks, ["p5000"]);
+            let _ = session.frame();
+            frame_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        let (edit_p50, edit_p95) = percentiles(edit_ms);
+        let (frame_p50, frame_p95) = percentiles(frame_ms);
+        println!(
+            "{BLOCKS} blocks, {SAMPLES} edit_page splices of p5000: edit_page p50/p95 \
+             {edit_p50:.3}/{edit_p95:.3} ms, edit_page + frame p50/p95 {frame_p50:.3}/{frame_p95:.3} ms"
+        );
     }
 }

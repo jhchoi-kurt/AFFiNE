@@ -103,8 +103,9 @@ pub(super) fn child_values(ids: &[String]) -> Vec<SessionValue> {
 ///
 /// Mirrors BlockSuite's inline boundary rule:
 /// - `offset_utf16 == 0` inherits nothing.
-/// - Embeds and inline object runs (`"reference"`, `"latex"`, `"footnote"`, `"mention"`,
-///   `"\u{fffc}"`) never extend to adjacent text.
+/// - Embeds, inline object runs (`"reference"`, `"latex"`, `"footnote"`, `"mention"`), and
+///   each `"\u{fffc}"` never extend to adjacent text.
+/// - Before a `"\u{fffc}"`, `"code"` and `"link"` are stripped as at the right edge of a run.
 /// - At the right edge of a formatted run (`offset_utf16 == cursor`), `"code"` and `"link"`
 ///   are stripped so subsequent typing exits inline code capsules and links.
 pub fn insertion_marks_at(delta: &[TextDeltaOp], offset_utf16: u64) -> TextAttributes {
@@ -119,11 +120,24 @@ pub fn insertion_marks_at(delta: &[TextDeltaOp], offset_utf16: u64) -> TextAttri
                 TextInsert::Embed(v) => v.len(),
             } as u64;
             if offset_utf16 <= cursor {
-                if is_inline_object_run(insert, format.as_ref()) {
+                // A run with inline object marks and an embed are one object each. In other
+                // runs, each U+FFFC is an object of its own between editable text.
+                let (after_object, before_object) = match insert {
+                    TextInsert::Text(s) if !format.as_ref().is_some_and(is_inline_object_attrs) => {
+                        let units: Vec<u16> = s.encode_utf16().collect();
+                        let local = units.len() - (cursor - offset_utf16) as usize;
+                        (
+                            units[local - 1] == 0xfffc,
+                            units.get(local) == Some(&0xfffc),
+                        )
+                    }
+                    _ => (true, false),
+                };
+                if after_object {
                     break;
                 }
                 let mut marks = format.clone().unwrap_or_default();
-                if offset_utf16 == cursor {
+                if offset_utf16 == cursor || before_object {
                     marks.remove("code");
                     marks.remove("link");
                 }

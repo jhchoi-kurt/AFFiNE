@@ -7,8 +7,8 @@ use y_octo::{Any, SessionReadValue, SessionValue, TextDeltaOp};
 use crate::{DocError, DocResult, schema::BlockSpec};
 
 use super::{
-    ChildGraph, PageCommit, PageDocSession, any_to_normalized_json, block_target, child_values,
-    children_target, descendants, split_delta,
+    ChildGraph, PageCommit, PageDocSession, SelectionSnapshot, any_to_normalized_json,
+    block_target, child_values, children_target, descendants, split_delta,
 };
 
 impl PageDocSession {

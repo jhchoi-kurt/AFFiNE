@@ -1,7 +1,10 @@
-use y_octo::{SessionTxOrigin, TextAttributes, TypePath, TypeTarget};
+use y_octo::{SessionCommit, SessionTxOrigin, TextAttributes, TypePath, TypeTarget};
 
-use super::{DocResult, PageCommit, PageDocSession};
+use super::{DocResult, PageCommit, PageDocSession, SelectionSnapshot};
 use crate::DocError;
+
+type ValidationCheck<'a> =
+    dyn FnMut(&PageDocSession, &SessionCommit<SelectionSnapshot>) -> DocResult + 'a;
 
 impl PageDocSession {
     /// Current nesting depth of open local transactions (`0` when idle).
@@ -30,6 +33,32 @@ impl PageDocSession {
         self.compound_edit(now_ms, true, close_capture_after, apply)
     }
 
+    /// Run [`Self::structural_edit`] and give the validated private copy and its changes to
+    /// `check` before the live transaction opens. `check` runs only when the copy changed.
+    /// When `check` returns an error, the document stays unchanged. The live pass runs only
+    /// after `check` returns, so `check` is the last place where a host can refuse the edit.
+    pub fn structural_edit_checked(
+        &mut self,
+        now_ms: u64,
+        apply: impl FnOnce(&mut Self) -> DocResult + Clone,
+        check: impl FnOnce(&Self, &SessionCommit<SelectionSnapshot>) -> DocResult,
+    ) -> DocResult<PageCommit> {
+        if self.session.tx_depth() > 0 {
+            return Err(DocError::InvalidState(
+                "cannot check a structural edit inside an open transaction".into(),
+            ));
+        }
+        let mut check = Some(check);
+        self.compound_edit_with_origin(
+            SessionTxOrigin::Tracked,
+            now_ms,
+            true,
+            true,
+            apply,
+            Some(&mut |page, commit| check.take().map_or(Ok(()), |check| check(page, commit))),
+        )
+    }
+
     pub(in crate::session) fn compound_edit(
         &mut self,
         now_ms: u64,
@@ -43,6 +72,7 @@ impl PageDocSession {
             start_capture,
             close_capture_after,
             apply,
+            None,
         )
     }
 
@@ -55,7 +85,7 @@ impl PageDocSession {
         &mut self,
         apply: impl FnOnce(&mut Self) -> DocResult + Clone,
     ) -> DocResult<PageCommit> {
-        self.compound_edit_with_origin(SessionTxOrigin::Untracked, 0, false, false, apply)
+        self.compound_edit_with_origin(SessionTxOrigin::Untracked, 0, false, false, apply, None)
     }
 
     /// Apply inline formatting attributes to a range in a block's `Y.Text` property without
@@ -102,6 +132,7 @@ impl PageDocSession {
         start_capture: bool,
         close_capture_after: bool,
         apply: impl FnOnce(&mut Self) -> DocResult + Clone,
+        check: Option<&mut ValidationCheck<'_>>,
     ) -> DocResult<PageCommit> {
         // Validation consumes a copy. The live edit consumes the original closure.
         let mut apply = Some(apply);
@@ -119,6 +150,7 @@ impl PageDocSession {
                 .ok_or_else(|| DocError::InvalidState("compound edit closure missing".into()))?;
                 apply(page)
             },
+            check,
         )
     }
 
@@ -130,6 +162,7 @@ impl PageDocSession {
         start_capture: bool,
         close_capture_after: bool,
         apply: &mut dyn FnMut(&mut Self, bool) -> DocResult,
+        check: Option<&mut ValidationCheck<'_>>,
     ) -> DocResult<PageCommit> {
         let untracked = matches!(origin, SessionTxOrigin::Untracked);
         if self.session.tx_depth() > 0 {
@@ -156,6 +189,11 @@ impl PageDocSession {
             let valid = apply(&mut validation, true);
             validation.in_untracked_tx.set(false);
             valid?;
+            if let Some(check) = check
+                && let Some(commit) = validation.session.commit_tx()?
+            {
+                check(&validation, &commit)?;
+            }
         }
         if !untracked {
             if start_capture {

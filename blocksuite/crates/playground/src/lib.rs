@@ -72,7 +72,7 @@ use blocksuite_playground_doc::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::{rc::Rc, time::Duration};
-use ui::{Motion, ScrollEvent, Task, Window, point, prelude::*, px, size};
+use ui::{Motion, Task, Window, point, prelude::*, px};
 use view_room::{BlobFetchState, RoomRuntime};
 
 #[cfg(test)]
@@ -597,104 +597,6 @@ impl PlaygroundView {
         self.ime_insets = chrome::ImeInsetsState::default();
     }
 
-    pub fn edgeless_camera(&self) -> edgeless::EdgelessCamera {
-        self.edgeless.camera
-    }
-
-    pub fn set_edgeless_camera(
-        &mut self,
-        pan_x: f32,
-        pan_y: f32,
-        zoom: f32,
-        cx: &mut Context<Self>,
-    ) {
-        // A camera set against the measured pane supersedes its initial whole-board fit.
-        if self.embedded_probe.get().is_some() {
-            self.embedded_probe_initialized = true;
-        }
-        self.edgeless_camera_transition = None;
-        self.edgeless_pan_fling = None;
-        self.edgeless.set_camera(pan_x, pan_y, zoom);
-        cx.notify();
-    }
-
-    pub fn set_edgeless_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        self.edgeless_camera_transition = None;
-        let (vp_origin, vp_size) = self.canvas_rect_cached();
-        self.edgeless.set_zoom_centered(
-            zoom,
-            vp_origin,
-            size(
-                px(f32::from(vp_size.width).max(1.0)),
-                px(f32::from(vp_size.height).max(1.0)),
-            ),
-        );
-        cx.notify();
-    }
-
-    pub fn set_edgeless_pan(&mut self, pan_x: f32, pan_y: f32, cx: &mut Context<Self>) {
-        self.edgeless_camera_transition = None;
-        self.edgeless.set_pan(pan_x, pan_y);
-        cx.notify();
-    }
-
-    pub fn edgeless_last_frame_relayouts(&self) -> u64 {
-        self.edgeless.last_frame_relayouts
-    }
-
-    pub(crate) fn on_edgeless_scroll(
-        &mut self,
-        event: &ScrollEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let now_ms = self.now_ms(cx);
-        self.touch_selection_menu_open = false;
-        self.overlays.close_context_menu(now_ms);
-        self.edgeless_camera_transition = None;
-        self.edgeless_pan_fling = None;
-        let delta = event.delta.pixel_delta(px(SCROLL_LINE));
-        let (vp_origin, _) = self.canvas_rect_cached();
-        if event.modifiers.control || event.modifiers.platform {
-            let target_zoom = blocksuite_editor::edgeless::EdgelessCamera::normalize_wheel_delta_y(
-                -f32::from(delta.y),
-                self.edgeless.camera.zoom,
-            );
-            self.edgeless
-                .camera
-                .zoom_at(target_zoom, event.position, vp_origin);
-        } else if event.modifiers.shift && f32::from(delta.x).abs() < 1e-3 {
-            self.edgeless
-                .camera
-                .pan_by_screen_delta(f32::from(delta.y), 0.0);
-        } else {
-            self.edgeless
-                .camera
-                .pan_by_screen_delta(f32::from(delta.x), f32::from(delta.y));
-        }
-        self.edgeless.camera_initialized = true;
-        cx.notify();
-    }
-
-    pub(crate) fn on_edgeless_pinch(
-        &mut self,
-        event: &ui::PinchEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if event.delta.abs() < 1e-6 {
-            return;
-        }
-        self.edgeless_camera_transition = None;
-        let (vp_origin, _) = self.canvas_rect_cached();
-        let target_zoom = self.edgeless.camera.zoom * (1.0 + event.delta).max(0.05);
-        self.edgeless
-            .camera
-            .zoom_at(target_zoom, event.position, vp_origin);
-        self.edgeless.camera_initialized = true;
-        cx.notify();
-    }
-
     /// Primary pointer modality reported by the host platform.
     pub fn pointer_kind(&self) -> PointerKind {
         self.pointer_kind
@@ -789,7 +691,7 @@ pub(crate) mod tests {
         client_id_from_seed,
         schema::{BlockSpec, ListType, ParagraphType},
     };
-    use ui::{Bounds, FontWeight, canvas};
+    use ui::{Bounds, FontWeight, ScrollEvent, canvas, size};
     use y_octo::{AHashMap, Any, SessionValue};
 
     use super::*;
