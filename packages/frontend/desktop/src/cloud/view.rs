@@ -9,15 +9,15 @@ use affine_client::{auth::SignOutChoice, enable_cloud::EnableCloudPhase};
 use blocksuite_editor::scroll::{ScrollAxis, wheel_delta};
 use ui::prelude::FluentBuilder as _;
 use ui::{
-    AnyElement, App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
-    div, px, svg,
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 
-use super::CloudDialog;
+use super::{
+    CloudDialog,
+    sign_in_style::{SignInTokens, sign_in_logo},
+};
 use crate::{CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, DesktopShellView};
-
-use ui_tokens::icons::IconDef;
 
 pub(super) const MODAL_ID: &str = "desktop.shell.cloud_dialog";
 
@@ -43,18 +43,13 @@ impl RenderOnce for CloudModal {
         let shell = self.shell.read(app);
         let palette = self.palette;
         let theme = shell.state.theme;
+        let tokens = SignInTokens::for_theme(theme);
         let focus = shell.cloud_focus.clone();
         let Some(dialog) = shell.cloud.dialog.as_ref() else {
             return div();
         };
         let busy = shell.cloud.busy;
-        let sign_in = matches!(
-            dialog,
-            CloudDialog::SignIn {
-                server_draft: None,
-                ..
-            }
-        );
+        let sign_in_modal = matches!(dialog, CloudDialog::SignIn { .. });
         let add_server_dialog = matches!(
             dialog,
             CloudDialog::SignIn {
@@ -62,7 +57,7 @@ impl RenderOnce for CloudModal {
                 ..
             } | CloudDialog::AddServer
         );
-        if sign_in {
+        if sign_in_modal {
             let key = ui::ElementId::NamedInteger(
                 "desktop.shell.cloud_scroll".into(),
                 shell.cloud.dialog_revision,
@@ -80,15 +75,37 @@ impl RenderOnce for CloudModal {
             Some(dialog) => dialog,
             None => return div(),
         };
+        let subtitle = match dialog {
+            CloudDialog::SignIn {
+                server_draft: Some(_),
+                ..
+            } => Some(s.add_server.to_owned()),
+            CloudDialog::SignIn { origin, .. } => {
+                let server = shell
+                    .cloud
+                    .servers
+                    .iter()
+                    .find(|entry| entry.base_url == origin.as_str());
+                let name = server
+                    .and_then(|entry| entry.config.as_ref()?.get("name")?.as_str())
+                    .filter(|name| !name.is_empty());
+                let host = origin
+                    .as_str()
+                    .split_once("://")
+                    .map_or(origin.as_str(), |(_, host)| host);
+                Some(name.unwrap_or(host).to_owned())
+            }
+            _ => None,
+        };
         let (title, body) = match dialog {
             CloudDialog::SignIn {
                 server_draft: None, ..
-            } => (s.sign_in_title, self.sign_in(window, app)),
+            } => (s.sign_in_title, self.sign_in(tokens, window, app)),
             CloudDialog::SignIn {
                 server_draft: Some(_),
                 ..
             }
-            | CloudDialog::AddServer => (s.add_server_title, self.add_server(window, app)),
+            | CloudDialog::AddServer => (s.add_server_title, self.add_server(tokens, window, app)),
             CloudDialog::SignOut {
                 scope,
                 pending_count,
@@ -135,48 +152,66 @@ impl RenderOnce for CloudModal {
         let screen = window.viewport_size();
         let width = (f32::from(screen.width) - 32.0).clamp(0.0, 400.0);
         let available_height = (f32::from(screen.height) - 32.0).max(0.0);
-        let height = if sign_in {
+        let min_height = if sign_in_modal {
+            available_height.min(550.0)
+        } else {
+            0.0
+        };
+        let height = if sign_in_modal {
             available_height.min(650.0)
         } else {
             available_height
         };
-        let close_id = "desktop.shell.cloud_close";
         let close_shell = self.shell.downgrade();
-        let close = div()
-            .id(close_id)
-            .snapshot(close_id, Some(MODAL_ID))
-            .snapshot_text(s.close)
-            .focus_visible(move |style| style.border_1().border_color(palette.accent))
-            .size(px(32.0))
-            .flex_shrink(0.0)
-            .rounded(px(16.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                svg()
-                    .data(CLOSE_ICON_SVG)
-                    .size(px(16.0))
-                    .text_color(palette.text_secondary),
-            )
-            .tab_index(0)
-            .cursor_pointer()
-            .hover(move |style| style.bg(palette.hover_color))
-            .on_click(move |_, _, app| {
-                let _ = close_shell.update(app, |shell, cx| shell.leave_cloud_dialog(cx));
-            });
+        let make_close = move || {
+            let close_id = "desktop.shell.cloud_close";
+            let close_shell = close_shell.clone();
+            div()
+                .id(close_id)
+                .snapshot(close_id, Some(MODAL_ID))
+                .snapshot_text(s.close)
+                .focus_visible(move |style| style.border_1().border_color(palette.accent))
+                .size(px(if sign_in_modal { 24.0 } else { 32.0 }))
+                .flex_shrink(0.0)
+                .rounded(px(if sign_in_modal { 4.0 } else { 16.0 }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .data(CLOSE_ICON_SVG)
+                        .size(px(if sign_in_modal { 20.0 } else { 16.0 }))
+                        .text_color(if sign_in_modal {
+                            tokens.icon_primary
+                        } else {
+                            palette.text_secondary
+                        }),
+                )
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(move |style| style.bg(palette.hover_overlay))
+                .on_click(move |_, _, app| {
+                    let _ = close_shell.update(app, |shell, cx| shell.leave_cloud_dialog(cx));
+                })
+        };
         let mut panel = div()
             .id(MODAL_ID)
             .snapshot(MODAL_ID, Some("desktop.shell.root"))
             .track_focus(&focus)
             .tab_group()
             .occlude()
+            .relative()
             .w(px(width))
+            .when(sign_in_modal, |panel| panel.min_h(px(min_height)))
             .p(px(24.0))
             .rounded(px(12.0))
             .border_1()
             .border_color(palette.border)
-            .bg(palette.bg_elevated)
+            .bg(if sign_in_modal {
+                tokens.panel_bg
+            } else {
+                palette.bg_elevated
+            })
             .shadow(crate::theme_shadow(theme, "--affine-popover-shadow"))
             .flex()
             .flex_col()
@@ -201,39 +236,64 @@ impl RenderOnce for CloudModal {
                     app.stop_propagation();
                 }
             });
+        let header = if sign_in_modal {
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink(0.0)
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(sign_in_logo(tokens))
+                        .child(
+                            div()
+                                .snapshot("desktop.shell.cloud_title", Some(MODAL_ID))
+                                .snapshot_text(title)
+                                .text_size(px(20.0))
+                                .line_height(px(28.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .child(title),
+                        ),
+                )
+                .children(subtitle.map(|sub| {
+                    div()
+                        .text_size(px(22.0))
+                        .line_height(px(28.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child(sub)
+                }))
+        } else {
+            div()
+                .relative()
+                .flex()
+                .flex_shrink(0.0)
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .snapshot("desktop.shell.cloud_title", Some(MODAL_ID))
+                        .snapshot_text(title)
+                        .text_size(px(20.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child(title),
+                )
+                .child(make_close())
+        };
         let content = div()
             .flex()
             .flex_col()
             .flex_shrink(0.0)
-            .gap(px(if sign_in { 10.0 } else { 16.0 }))
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_shrink(0.0)
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .when(sign_in, |header| header.flex_col().items_center())
-                    .children(sign_in.then(|| self.sign_in_logo()))
-                    .child(
-                        div()
-                            .snapshot("desktop.shell.cloud_title", Some(MODAL_ID))
-                            .snapshot_text(title)
-                            .when(sign_in, |title| {
-                                title.w_full().text_align(ui::TextAlign::Center)
-                            })
-                            .text_size(px(20.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(title),
-                    )
-                    .child(close.when(sign_in, |close| {
-                        close.absolute().right(px(-20.0)).top(px(-17.0))
-                    })),
-            )
-            .child(div().flex_shrink(0.0).child(body))
-            .children(error.filter(|_| !sign_in).map(|error| {
+            .gap(px(if sign_in_modal { 20.0 } else { 16.0 }))
+            .child(header)
+            .child(div().flex_1().flex().flex_col().child(body))
+            .children(error.filter(|_| !sign_in_modal).map(|error| {
                 div()
                     .snapshot("desktop.shell.cloud_error", Some(MODAL_ID))
                     .snapshot_text(error.clone())
@@ -243,7 +303,11 @@ impl RenderOnce for CloudModal {
             }));
         if let Some(scroll) = self.scroll {
             let inset = if width < 340.0 { 20.0 } else { 40.0 };
-            let content = content.px(px(inset)).pt(px(28.0)).pb(px(20.0));
+            let content = content
+                .px(px(inset))
+                .pt(px(44.0))
+                .pb(px(20.0))
+                .min_h(px((min_height - 2.0).max(0.0)));
             let axis = scroll.axis.clone();
             panel = panel
                 .p(px(0.0))
@@ -260,6 +324,9 @@ impl RenderOnce for CloudModal {
                     content: content.into_any_element(),
                     scroll,
                     input_focus: None,
+                })
+                .when(sign_in_modal, |panel| {
+                    panel.child(make_close().absolute().top(px(20.0)).right(px(14.0)))
                 });
         } else {
             panel.style().overflow.y = Some(ui::Overflow::Scroll);
@@ -523,135 +590,6 @@ impl CloudModal {
                 let _ = shell.update(app, |shell, cx| activate(shell, cx));
             })
         })
-    }
-}
-
-pub(super) enum SignInButton {
-    Accent,
-    Outline,
-    Link,
-}
-
-impl CloudModal {
-    pub(super) fn sign_in_action(
-        &self,
-        id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
-        icon: Option<IconDef>,
-        disabled: bool,
-        activate: impl Fn(&mut DesktopShellView, &mut Context<DesktopShellView>) + 'static,
-    ) -> Stateful<Div> {
-        self.sign_in_control(id, label, icon, SignInButton::Outline, disabled, activate)
-    }
-
-    pub(super) fn sign_in_link(
-        &self,
-        id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
-        icon: Option<IconDef>,
-        disabled: bool,
-        activate: impl Fn(&mut DesktopShellView, &mut Context<DesktopShellView>) + 'static,
-    ) -> ui::Stateful<ui::Div> {
-        self.sign_in_control(id, label, icon, SignInButton::Link, disabled, activate)
-    }
-
-    fn sign_in_control(
-        &self,
-        id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
-        icon: Option<IconDef>,
-        style: SignInButton,
-        disabled: bool,
-        activate: impl Fn(&mut DesktopShellView, &mut Context<DesktopShellView>) + 'static,
-    ) -> Stateful<Div> {
-        let shell = self.shell.downgrade();
-        self.sign_in_button(id, label, icon, style, disabled)
-            .when(!disabled, |button| {
-                button.on_click(move |_, _, app| {
-                    let _ = shell.update(app, |shell, cx| activate(shell, cx));
-                })
-            })
-    }
-
-    pub(super) fn sign_in_button(
-        &self,
-        id: impl Into<SharedString>,
-        label: impl Into<SharedString>,
-        icon: Option<IconDef>,
-        style: SignInButton,
-        disabled: bool,
-    ) -> Stateful<Div> {
-        let palette = self.palette;
-        let id = id.into();
-        let label = label.into();
-        let primary = matches!(style, SignInButton::Accent);
-        let link = matches!(style, SignInButton::Link);
-        let fg = if disabled {
-            palette.text_primary.opacity(0.65)
-        } else if primary {
-            ui::rgb(0xffffff).into()
-        } else {
-            palette.text_primary
-        };
-        div()
-            .id(id.clone())
-            .snapshot(id, Some(MODAL_ID))
-            .snapshot_text(label.clone())
-            .when(!link, |button| button.w_full())
-            .min_h(px(if link { 26.0 } else { 34.0 }))
-            .px(px(if link { 4.0 } else { 8.0 }))
-            .py(px(5.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(if link {
-                palette.bg_elevated.alpha(0.0)
-            } else if primary && !disabled {
-                palette.accent
-            } else {
-                palette.border
-            })
-            .bg(if link {
-                palette.bg_elevated.alpha(0.0)
-            } else if disabled {
-                palette.bg_surface
-            } else if primary {
-                palette.accent
-            } else {
-                palette.bg_elevated
-            })
-            .text_color(fg)
-            .text_size(px(13.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(6.0))
-            .when(!disabled, |button| {
-                button
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .hover(move |style| {
-                        if primary {
-                            style
-                        } else {
-                            style.bg(palette.hover_color)
-                        }
-                    })
-                    .focus_visible(move |style| {
-                        style.border_color(if primary {
-                            palette.text_primary
-                        } else {
-                            palette.accent
-                        })
-                    })
-            })
-            .children(icon.map(|icon| {
-                svg()
-                    .data(icon.svg.as_bytes())
-                    .size(px(16.0))
-                    .flex_shrink(0.0)
-                    .text_color(fg)
-            }))
-            .child(label)
     }
 }
 

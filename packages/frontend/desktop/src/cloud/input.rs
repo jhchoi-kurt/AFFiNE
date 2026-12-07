@@ -5,9 +5,9 @@ use std::{ops::Range, rc::Rc};
 use blocksuite_editor::inline_input::{Utf16ImeBuffer, utf16_len, utf16_to_byte};
 use ui::{
     App, Bounds, ClipboardItem, Context, ElementId, ElementInputHandler, EntityInputHandler,
-    FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
-    Point, Render, ShapedLine, Styled, TextAlign, TextRun, UTF16Selection, Window, canvas, div,
-    fill, point, px, size,
+    FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Pixels, Point, Render, ShapedLine, Styled, TextAlign, TextRun, UTF16Selection, Window, canvas,
+    div, fill, point, px, size,
 };
 
 use super::view::MODAL_ID;
@@ -15,6 +15,14 @@ use crate::{DesktopFlexExt, DesktopPalette};
 
 type SubmitCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
 type EditCallback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct SignInInputTheme {
+    pub bg: Hsla,
+    pub border_idle: Hsla,
+    pub border_error: Hsla,
+    pub placeholder: Hsla,
+}
 
 pub(crate) struct CloudTextInput {
     id: ElementId,
@@ -26,6 +34,7 @@ pub(crate) struct CloudTextInput {
     focus: FocusHandle,
     placeholder: &'static str,
     palette: DesktopPalette,
+    sign_in_theme: Option<SignInInputTheme>,
     bounds: Option<Bounds<Pixels>>,
     disabled: bool,
     on_submit: Option<SubmitCallback>,
@@ -50,6 +59,7 @@ impl CloudTextInput {
             invalid: false,
             placeholder,
             palette,
+            sign_in_theme: None,
             buffer: Utf16ImeBuffer::new(text.to_owned(), false),
             focus: cx.focus_handle(),
             bounds: None,
@@ -80,9 +90,24 @@ impl CloudTextInput {
         on_edit: EditCallback,
     ) {
         self.sync(disabled, palette, on_submit);
+        self.sign_in_theme = None;
         self.placeholder = placeholder;
         self.invalid = invalid;
         self.on_edit = Some(on_edit);
+    }
+
+    pub(super) fn sync_sign_in_themed(
+        &mut self,
+        disabled: bool,
+        palette: DesktopPalette,
+        theme: SignInInputTheme,
+        placeholder: &'static str,
+        invalid: bool,
+        on_submit: SubmitCallback,
+        on_edit: EditCallback,
+    ) {
+        self.sync_sign_in(disabled, palette, placeholder, invalid, on_submit, on_edit);
+        self.sign_in_theme = Some(theme);
     }
 
     pub(crate) fn focus(&self) -> &FocusHandle {
@@ -215,11 +240,19 @@ impl CloudTextInput {
         } else {
             shown
         };
+        let font_size = if self.sign_in_theme.is_some() {
+            px(15.0)
+        } else {
+            px(13.0)
+        };
+        let placeholder_color = self
+            .sign_in_theme
+            .map_or(self.palette.text_secondary, |theme| theme.placeholder);
         let run = TextRun {
             len: text.len(),
             font,
             color: if empty {
-                self.palette.text_secondary
+                placeholder_color
             } else if self.disabled {
                 self.palette.text_secondary
             } else {
@@ -231,7 +264,7 @@ impl CloudTextInput {
         };
         let line = window
             .text_system()
-            .shape_line(text.into(), px(13.0), &[run], None);
+            .shape_line(text.into(), font_size, &[run], None);
         let x = line.x_for_index(utf16_to_byte(&line.text, caret));
         let scroll = (x - (bounds.size.width - px(1.0)).max(px(0.0))).max(px(0.0));
         let origin = point(bounds.origin.x - scroll, bounds.origin.y);
@@ -287,6 +320,27 @@ impl Render for CloudTextInput {
         let focus = self.focus.clone();
         let palette = self.palette;
         let disabled = self.disabled;
+        let (height, pad_x, bg_color, border_idle, border_error) = match self.sign_in_theme {
+            Some(theme) => (
+                px(40.0),
+                px(12.0),
+                theme.bg,
+                theme.border_idle,
+                theme.border_error,
+            ),
+            None => (
+                px(32.0),
+                px(10.0),
+                palette.bg_elevated,
+                palette.border,
+                palette.danger,
+            ),
+        };
+        let caret_inset = if self.sign_in_theme.is_some() {
+            px(9.0)
+        } else {
+            px(6.0)
+        };
         let mut root = div()
             .id(self.id.clone())
             .snapshot(self.snapshot.to_owned(), Some(MODAL_ID))
@@ -294,17 +348,17 @@ impl Render for CloudTextInput {
             .snapshot_focused(focused)
             .relative()
             .track_focus(&self.focus)
-            .h(px(32.0))
-            .px(px(10.0))
+            .h(height)
+            .px(pad_x)
             .rounded(px(8.0))
-            .bg(palette.bg_elevated)
+            .bg(bg_color)
             .border_1()
             .border_color(if self.invalid {
-                palette.danger
+                border_error
             } else if focused {
                 palette.accent
             } else {
-                palette.border
+                border_idle
             })
             .flex()
             .items_center()
@@ -364,8 +418,11 @@ impl Render for CloudTextInput {
                             let caret = layout.range_bounds(selection.start..selection.start);
                             window.paint_quad(fill(
                                 Bounds::new(
-                                    point(caret.origin.x, bounds.origin.y + px(6.0)),
-                                    size(px(1.5), (bounds.size.height - px(12.0)).max(px(1.0))),
+                                    point(caret.origin.x, bounds.origin.y + caret_inset),
+                                    size(
+                                        px(1.5),
+                                        (bounds.size.height - caret_inset * 2.0).max(px(1.0)),
+                                    ),
                                 ),
                                 palette.accent,
                             ));

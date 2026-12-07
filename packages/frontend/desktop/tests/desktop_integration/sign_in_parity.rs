@@ -17,7 +17,7 @@ use affine_desktop::{
     DesktopAppState, DesktopShellView,
     cloud::{
         DesktopAuthCallback, DesktopCloud, DesktopCloudHost, DesktopCloudWorkspace,
-        DesktopMigration, DesktopSignInAction as Action,
+        DesktopMigration, DesktopSignInAction as Action, ExternalUrlObserver,
     },
     register_desktop_fonts,
 };
@@ -26,8 +26,9 @@ use anyhow::{Context as _, Result};
 use serde_json::json;
 use ui::{
     AnyWindowHandle, AppContext, Application, ApplicationHandle, Bounds, FrameSnapshot,
-    HeadlessPlatform, HeadlessWindow, Keystroke, MouseMoveEvent, PlatformInput, PlatformWindow,
-    ScrollDelta, ScrollEvent, WindowBounds, WindowHandle, WindowOptions, point, px, size,
+    HeadlessPlatform, HeadlessWindow, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, PlatformWindow, ScrollDelta,
+    ScrollEvent, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use ui_tokens::ThemeMode;
 
@@ -261,21 +262,37 @@ struct Session {
     window: HeadlessWindow,
     shell: WindowHandle<DesktopShellView>,
     host: Host,
+    opened_urls: Rc<RefCell<Vec<String>>>,
 }
 
 impl Session {
     fn new(width: u32, height: u32, theme: ThemeMode, host: Host) -> Result<Self> {
+        Self::with_platform_kind(width, height, theme, PlatformKind::Desktop, host)
+    }
+
+    fn with_platform_kind(
+        width: u32,
+        height: u32,
+        theme: ThemeMode,
+        platform_kind: PlatformKind,
+        host: Host,
+    ) -> Result<Self> {
         let platform = HeadlessPlatform::new(width, height, 1.0);
         let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
+        let opened_urls: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let recorded_urls = opened_urls.clone();
         let origin = CanonicalOrigin::parse("https://app.affine.pro")?;
         let controller = DesktopCloud::new(
-            PlatformKind::Desktop,
+            platform_kind,
             origin,
             Box::new(host.clone()),
             Box::new(host.clone()),
             Box::new(host.clone()),
         );
         let shell = app.update(|app| {
+            app.set_global(ExternalUrlObserver(Box::new(move |url| {
+                recorded_urls.borrow_mut().push(url.to_owned());
+            })));
             register_desktop_fonts(app)?;
             app.open_window(
                 WindowOptions {
@@ -307,6 +324,7 @@ impl Session {
             window,
             shell,
             host,
+            opened_urls,
         };
         session.open("")?;
         Ok(session)
@@ -354,12 +372,54 @@ impl Session {
         Ok(())
     }
 
+    fn click_point(&self, x: f32, y: f32) {
+        let position = point(px(x), px(y));
+        self.window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }));
+        self.window
+            .dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+        self.window.request_frame();
+        self.window
+            .dispatch_input(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+        self.window.request_frame();
+        self.platform.run_until_parked();
+    }
+
     fn key(&self, key: &'static str) -> Result<()> {
         self.app.update(|app| {
             AnyWindowHandle::from(self.shell).update(app, |_, window, cx| {
                 window.dispatch_keystroke(Keystroke::parse(key).expect("valid test key"), cx);
             })
         })?;
+        self.platform.run_until_parked();
+        Ok(())
+    }
+
+    fn press_key(&self, key: &'static str) -> Result<()> {
+        let keystroke = Keystroke::parse(key).expect("valid test key");
+        self.window
+            .dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }));
+        self.window
+            .dispatch_input(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
         self.platform.run_until_parked();
         Ok(())
     }
@@ -512,12 +572,15 @@ fn providers_keep_server_order_and_match_form_width() -> Result<()> {
         assert!(frame.elements[ADD].interactive);
         let height = frame.elements[MODAL].bounds.height;
         if providers.is_empty() {
-            assert!(height < 500.0, "Email-only modal height {height}");
+            assert!(
+                (height - 550.0).abs() <= 2.5,
+                "Email-only modal height {height}"
+            );
             without_providers = Some(height);
         } else {
-            assert!(
-                height > without_providers.context("Render the email-only case first")? + 100.0
-            );
+            let base = without_providers.context("Render the email-only case first")?;
+            assert!(height > base, "4-provider modal height {height} <= {base}");
+            assert!(height <= 652.0, "Modal maxHeight exceeded: {height}");
         }
     }
     Ok(())
@@ -851,7 +914,40 @@ fn render_sign_in_evidence() -> Result<()> {
         })));
         let session = Session::new(1280, 800, theme, host)?;
         session.save(&out.join(format!("after-email-{name}.png")))?;
+        session.click("Continue with email")?;
+        session.save(&out.join(format!("after-email-error-{name}.png")))?;
+        session.click(EMAIL)?;
+        session.input(|input| input.replace_text_in_range(None, "lin@example.com"))?;
+        session.save(&out.join(format!("after-email-filled-{name}.png")))?;
+        session.click(ADD)?;
+        session
+            .window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(32.0), px(32.0)),
+                pressed_button: None,
+                modifiers: Default::default(),
+            }));
+        session.save(&out.join(format!("after-selfhosted-{name}.png")))?;
+        session.click("desktop.shell.cloud_origin")?;
+        session.input(|input| input.replace_text_in_range(None, "https://selfhost.example.com"))?;
+        session.click("Add server")?;
+        session
+            .window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(32.0), px(32.0)),
+                pressed_button: None,
+                modifiers: Default::default(),
+            }));
+        session.save(&out.join(format!("after-selfhosted-login-{name}.png")))?;
+        session.click(BACK)?;
         session.action(Action::Email("lin@example.com".into()))?;
+        session
+            .window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(32.0), px(32.0)),
+                pressed_button: None,
+                modifiers: Default::default(),
+            }));
         session.save(&out.join(format!("after-password-{name}.png")))?;
         session.click("desktop.shell.cloud_send_link")?;
         session
@@ -868,6 +964,211 @@ fn render_sign_in_evidence() -> Result<()> {
         ..Default::default()
     })));
     Session::new(390, 320, ThemeMode::Light, host)?.save(&out.join("short-sign-in-focus.png"))?;
+    Ok(())
+}
+
+#[test]
+fn sign_in_visual_geometry_legal_copy_and_empty_email_validation() -> Result<()> {
+    for theme in [ThemeMode::Light, ThemeMode::Dark] {
+        let host = Host(Rc::new(RefCell::new(Server {
+            methods: vec![LoginMethod::Password, LoginMethod::MagicLink],
+            providers: vec!["Google", "GitHub", "Apple"],
+            ..Default::default()
+        })));
+        let session = Session::new(1280, 800, theme, host)?;
+        let frame = session.frame()?;
+        let panel = frame.elements[MODAL].bounds;
+        assert!(
+            (panel.width - 400.0).abs() <= 1.0,
+            "modal width {}",
+            panel.width
+        );
+        assert!(
+            (548.0..=652.0).contains(&panel.height),
+            "modal height {} out of 550..=650 range",
+            panel.height
+        );
+        let legal = &frame.elements["desktop.shell.cloud_legal_text"];
+        assert!(
+            legal.bounds.x >= panel.x + 36.0
+                && legal.bounds.x + legal.bounds.width <= panel.x + panel.width - 36.0,
+            "legal footer clipped or outside 40px inset: {:?} vs {:?}",
+            legal.bounds,
+            panel
+        );
+        let legal_text = session.label("desktop.shell.cloud_legal_text")?;
+        assert!(legal_text.contains("Terms of Conditions and Privacy Policy."));
+        assert!(!legal_text.contains("Privacy Policy ."));
+
+        let skip_divider = &frame.elements["desktop.shell.cloud_skip_divider"];
+        let continue_local = &frame.elements["desktop.shell.cloud_continue_local"];
+        assert!(
+            legal.bounds.y + legal.bounds.height <= skip_divider.bounds.y,
+            "legal footer should sit above skip divider"
+        );
+        assert!(
+            skip_divider.bounds.y + skip_divider.bounds.height <= continue_local.bounds.y,
+            "skip divider should sit above continue local link"
+        );
+
+        session.click("Continue with email")?;
+        assert_eq!(session.label(ERROR)?, "Invalid email");
+    }
+    Ok(())
+}
+
+#[test]
+fn legal_links_ignore_corner_mouse_clicks_and_open_on_glyph_or_keyboard() -> Result<()> {
+    let session = session(Server {
+        providers: vec!["Google", "GitHub", "Apple"],
+        ..Default::default()
+    })?;
+    let frame = session.frame()?;
+    let legal = frame.elements["desktop.shell.cloud_legal_text"].bounds;
+
+    // 1. Clicking corners and anchor div centers via mouse must not open URLs.
+    let terms_bounds = frame.elements["desktop.shell.cloud_terms"].bounds;
+    let privacy_bounds = frame.elements["desktop.shell.cloud_privacy"].bounds;
+    for (x, y) in [
+        (legal.x + 6.0, legal.y + legal.height - 6.0),
+        (legal.x + legal.width - 6.0, legal.y + legal.height - 6.0),
+        (legal.x + 12.0, legal.y + 8.0),
+        (
+            terms_bounds.x + terms_bounds.width / 2.0,
+            terms_bounds.y + terms_bounds.height / 2.0,
+        ),
+        (
+            privacy_bounds.x + privacy_bounds.width / 2.0,
+            privacy_bounds.y + privacy_bounds.height / 2.0,
+        ),
+    ] {
+        session.click_point(x, y);
+    }
+    assert!(
+        session.opened_urls.borrow().is_empty(),
+        "corner/anchor mouse clicks unexpectedly opened: {:?}",
+        session.opened_urls.borrow()
+    );
+
+    // 2. Clicking the actual rendered link glyphs opens Terms and Privacy.
+    let mut x = legal.x + 36.0;
+    while x <= legal.x + legal.width - 36.0 {
+        for y in [legal.y + legal.height * 0.50, legal.y + legal.height * 0.83] {
+            session.click_point(x, y);
+        }
+        x += 8.0;
+    }
+    {
+        let opened = session.opened_urls.borrow();
+        assert!(
+            opened.iter().any(|u| u == "https://affine.pro/terms"),
+            "glyph click did not open terms (legal={legal:?}): {opened:?}"
+        );
+        assert!(
+            opened.iter().any(|u| u == "https://affine.pro/privacy"),
+            "glyph click did not open privacy (legal={legal:?}): {opened:?}"
+        );
+    }
+
+    // 3. Keyboard Tab focus + Enter/Space activates terms and privacy anchors.
+    session.opened_urls.borrow_mut().clear();
+    let mut focused_terms = false;
+    for _ in 0..16 {
+        session.key("tab")?;
+        if session.frame()?.elements["desktop.shell.cloud_terms"].focused {
+            focused_terms = true;
+            break;
+        }
+    }
+    assert!(focused_terms, "Tab did not reach desktop.shell.cloud_terms");
+    session.press_key("enter")?;
+    assert_eq!(
+        session.opened_urls.borrow().as_slice(),
+        &["https://affine.pro/terms".to_owned()]
+    );
+
+    session.key("tab")?;
+    assert!(
+        session.frame()?.elements["desktop.shell.cloud_privacy"].focused,
+        "Tab did not reach desktop.shell.cloud_privacy"
+    );
+    session.press_key("space")?;
+    assert_eq!(
+        session.opened_urls.borrow().as_slice(),
+        &[
+            "https://affine.pro/terms".to_owned(),
+            "https://affine.pro/privacy".to_owned(),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn hosted_idle_sign_in_hides_skip_section_and_shows_back() -> Result<()> {
+    let session = session(Server {
+        providers: vec!["Google", "GitHub"],
+        ..Default::default()
+    })?;
+    session.click(ADD)?;
+    session.click("desktop.shell.cloud_origin")?;
+    session.input(|input| input.replace_text_in_range(None, "https://selfhost.example.com"))?;
+    session.click("Add server")?;
+
+    let frame = session.frame()?;
+    assert!(frame.elements.contains_key(EMAIL));
+    assert!(
+        !frame
+            .elements
+            .contains_key("desktop.shell.cloud_skip_divider")
+    );
+    assert!(
+        !frame
+            .elements
+            .contains_key("desktop.shell.cloud_continue_local")
+    );
+    assert!(
+        !frame
+            .elements
+            .contains_key("desktop.shell.cloud_add_server")
+    );
+    assert!(
+        !frame
+            .elements
+            .contains_key("desktop.shell.cloud_legal_text")
+    );
+    assert!(frame.elements.contains_key(BACK));
+    assert_eq!(session.label(BACK)?, "Back");
+
+    session.click(BACK)?;
+    let frame = session.frame()?;
+    assert!(
+        frame
+            .elements
+            .contains_key("desktop.shell.cloud_skip_divider")
+    );
+    assert!(
+        frame
+            .elements
+            .contains_key("desktop.shell.cloud_continue_local")
+    );
+    Ok(())
+}
+
+#[test]
+fn web_desktop_idle_sign_in_localizes_skip_hint_in_zh_hans() -> Result<()> {
+    let host = Host(Rc::new(RefCell::new(Server {
+        providers: vec!["Google", "GitHub"],
+        ..Default::default()
+    })));
+    let session =
+        Session::with_platform_kind(1280, 800, ThemeMode::Light, PlatformKind::Web, host)?;
+    session.set_language("zh-Hans")?;
+    let frame = session.frame()?;
+    assert!(frame.elements.contains_key("desktop.shell.cloud_skip_hint"));
+    assert_eq!(
+        session.label("desktop.shell.cloud_skip_hint")?,
+        "想要将数据保留在本地吗？"
+    );
     Ok(())
 }
 

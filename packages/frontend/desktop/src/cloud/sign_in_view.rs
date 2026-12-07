@@ -6,21 +6,24 @@ use affine_client::{auth::SignInStep, remote::LoginMethod};
 use affine_store::CanonicalOrigin;
 use ui::prelude::FluentBuilder as _;
 use ui::{
-    AnyElement, App, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Stateful, StatefulInteractiveElement, Styled, Window, div, px, svg,
+    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use ui_tokens::icons;
 
 use super::{
     CloudDialog, DesktopSignInAction as Action,
     input::CloudTextInput,
-    view::{CloudModal, MODAL_ID, SignInButton, note},
+    sign_in_style::{
+        SignInButton, SignInCtx, SignInTokens, form_stack, legal_links_view, or_divider,
+    },
+    view::{CloudModal, MODAL_ID, note},
 };
 use crate::{
     DesktopFlexExt, DesktopShellView,
     i18n::{
         SignInStrings, extract_password_link_label, format_code_hint, format_resend_in,
-        localize_sign_in_error, parse_legal_message, sign_in,
+        localize_server_error, localize_sign_in_error, sign_in,
     },
 };
 
@@ -85,7 +88,7 @@ impl Field {
         value: String,
         cx: &mut Context<DesktopShellView>,
     ) {
-        if value.is_empty() {
+        if value.is_empty() && !matches!(self, Self::Email) {
             return;
         }
         let action = match self {
@@ -99,14 +102,12 @@ impl Field {
 }
 
 impl CloudModal {
-    pub(super) fn sign_in_logo(&self) -> impl IntoElement + use<> {
-        svg()
-            .data(icons::LOGO_1.svg.as_bytes())
-            .size(px(32.0))
-            .text_color(self.palette.text_primary)
-    }
-
-    pub(super) fn sign_in(&self, window: &mut Window, app: &mut App) -> AnyElement {
+    pub(super) fn sign_in(
+        &self,
+        tokens: SignInTokens,
+        window: &mut Window,
+        app: &mut App,
+    ) -> AnyElement {
         let shell = self.shell.read(app);
         let Some(CloudDialog::SignIn {
             origin,
@@ -134,7 +135,6 @@ impl CloudModal {
         let server = servers
             .iter()
             .find(|entry| entry.base_url == origin.as_str());
-        let name = server.and_then(|entry| entry.config.as_ref()?.get("name")?.as_str());
         let hosted = server.is_some_and(|entry| entry.is_self_hosted);
         let error = if *oauth_error {
             Some(s.sign_in_failed.to_owned())
@@ -146,12 +146,14 @@ impl CloudModal {
                 .map(|error| localize_sign_in_error(error, s))
         };
         let palette = self.palette;
-        let host = origin
-            .as_str()
-            .split_once("://")
-            .map_or(origin.as_str(), |(_, host)| host);
-        let server_label = name.filter(|name| !name.is_empty()).unwrap_or(host);
-        let can_go_back = !matches!(step, SignInStep::Idle | SignInStep::Authenticated);
+        let ctx = SignInCtx {
+            shell: &self.shell,
+            palette,
+            tokens,
+        };
+        let hosted_idle_back = hosted && matches!(step, SignInStep::Idle) && allow_switch;
+        let can_go_back =
+            hosted_idle_back || !matches!(step, SignInStep::Idle | SignInStep::Authenticated);
         let content = match step {
             SignInStep::Idle => {
                 let providers = server
@@ -164,18 +166,19 @@ impl CloudModal {
                     .filter_map(serde_json::Value::as_str)
                     .enumerate()
                     .map(|(index, provider)| {
-                        let (name, icon) = match provider.to_ascii_lowercase().as_str() {
-                            "google" => ("Google", Some(icons::GOOGLE)),
-                            "github" => ("GitHub", Some(icons::GITHUB)),
-                            "apple" => ("Apple", Some(icons::APPLE)),
-                            "oidc" => ("OIDC", Some(icons::LOCK)),
-                            _ => (provider, None),
+                        let (name, icon, style) = match provider.to_ascii_lowercase().as_str() {
+                            "google" => ("Google", Some(icons::GOOGLE), SignInButton::Primary),
+                            "github" => ("GitHub", Some(icons::GITHUB), SignInButton::Primary),
+                            "apple" => ("Apple", Some(icons::APPLE), SignInButton::Apple),
+                            "oidc" => ("OIDC", Some(icons::LOCK), SignInButton::Primary),
+                            _ => (provider, None, SignInButton::Primary),
                         };
                         let provider = provider.to_owned();
-                        self.sign_in_action(
+                        ctx.action(
                             format!("desktop.shell.cloud_oauth.{index}"),
                             format!("Continue with {name}"),
                             icon,
+                            style,
                             disabled,
                             move |shell, cx| {
                                 shell.submit_cloud_sign_in(Action::OAuth(provider.clone()), cx)
@@ -183,23 +186,12 @@ impl CloudModal {
                         )
                     })
                     .collect::<Vec<_>>();
-                let divider = (!buttons.is_empty()).then(|| {
-                    let line = || div().h(px(1.0)).flex_1().bg(palette.border);
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.0))
-                        .snapshot("desktop.shell.cloud_or", Some(MODAL_ID))
-                        .snapshot_text("or")
-                        .child(line())
-                        .child(note("or", palette))
-                        .child(line())
-                });
-                form_stack()
-                    .children(buttons)
-                    .children(divider)
-                    .child(self.field(Field::Email, &email, disabled, error, window, app))
-                    .children(servers.iter().enumerate().filter_map(|(index, entry)| {
+                let has_oauth = !buttons.is_empty();
+                let oauth_group =
+                    has_oauth.then(|| div().flex().flex_col().gap(px(12.0)).children(buttons));
+                let divider = has_oauth.then(|| or_divider("desktop.shell.cloud_or", tokens));
+                let extra = (!hosted).then(|| {
+                    let server_picks = servers.iter().enumerate().filter_map(|(index, entry)| {
                         let other = CanonicalOrigin::parse(&entry.base_url).ok()?;
                         if !allow_switch || other == origin {
                             return None;
@@ -209,7 +201,7 @@ impl CloudModal {
                         } else {
                             "AFFiNE Cloud".to_owned()
                         };
-                        Some(self.sign_in_action(
+                        Some(ctx.link_blue(
                             format!("desktop.shell.cloud_server_pick.{index}"),
                             label,
                             None,
@@ -219,24 +211,56 @@ impl CloudModal {
                                 shell.open_cloud_sign_in(Some(other.clone()), None, email, cx);
                             },
                         ))
-                    }))
-                    .children(native.then(|| {
-                        self.sign_in_link(
-                            "desktop.shell.cloud_add_server",
-                            s.add_server,
-                            Some(icons::PUBLISH),
-                            disabled,
-                            DesktopShellView::open_sign_in_add_server,
-                        )
-                    }))
-                    .child(self.sign_in_link(
-                        "desktop.shell.cloud_continue_local",
-                        s.continue_local,
-                        Some(icons::LOCAL_WORKSPACE),
-                        false,
-                        DesktopShellView::continue_with_local,
-                    ))
-                    .child(self.legal_links(s))
+                    });
+                    let skip_section = div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(4.0))
+                        .children(server_picks)
+                        .children(native.then(|| {
+                            ctx.link_blue(
+                                "desktop.shell.cloud_add_server",
+                                s.add_server,
+                                Some(icons::PUBLISH),
+                                disabled,
+                                DesktopShellView::open_sign_in_add_server,
+                            )
+                        }))
+                        .children((!native).then(|| {
+                            div()
+                                .snapshot("desktop.shell.cloud_skip_hint", Some(MODAL_ID))
+                                .snapshot_text(s.skip_hint)
+                                .text_size(px(12.0))
+                                .line_height(px(20.0))
+                                .font_weight(ui::FontWeight::MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child(s.skip_hint)
+                        }))
+                        .child(ctx.link_blue(
+                            "desktop.shell.cloud_continue_local",
+                            s.continue_local,
+                            Some(icons::LOCAL_WORKSPACE),
+                            false,
+                            DesktopShellView::continue_with_local,
+                        ));
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .child(legal_links_view(s, tokens, window, app))
+                        .child(or_divider("desktop.shell.cloud_skip_divider", tokens))
+                        .child(skip_section)
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink(0.0)
+                    .gap(px(12.0))
+                    .children(oauth_group)
+                    .children(divider)
+                    .child(self.field(Field::Email, &email, disabled, error, ctx, window, app))
+                    .children(extra)
                     .into_any_element()
             }
             SignInStep::EnteringPassword { email } => {
@@ -247,14 +271,14 @@ impl CloudModal {
                 };
                 form_stack()
                     .child(note(email, palette))
-                    .child(self.field(Field::Password, "", disabled, error, window, app))
+                    .child(self.field(Field::Password, "", disabled, error, ctx, window, app))
                     .children(can_use_mail.then(|| {
                         div()
                             .flex()
                             .flex_wrap()
                             .justify_between()
                             .gap(px(4.0))
-                            .child(self.sign_in_link(
+                            .child(ctx.link(
                                 "desktop.shell.cloud_forgot_password",
                                 s.forgot_password,
                                 None,
@@ -262,7 +286,7 @@ impl CloudModal {
                                 mail,
                             ))
                             .children((!hosted).then(|| {
-                                self.sign_in_link(
+                                ctx.link(
                                     "desktop.shell.cloud_send_link",
                                     s.magic_link_sign_in,
                                     None,
@@ -279,10 +303,10 @@ impl CloudModal {
                 ..
             } => form_stack()
                 .child(note(format_code_hint(s.code_hint, &email), palette))
-                .child(self.field(Field::Code, "", disabled, error, window, app))
-                .child(self.resend(false, resend_at_ms, now_ms, disabled, s))
+                .child(self.field(Field::Code, "", disabled, error, ctx, window, app))
+                .child(self.resend(false, resend_at_ms, now_ms, disabled, s, ctx))
                 .children(methods.contains(&LoginMethod::Password).then(|| {
-                    self.sign_in_link(
+                    ctx.link(
                         "desktop.shell.cloud_use_password",
                         extract_password_link_label(s.code_password_link),
                         None,
@@ -300,41 +324,60 @@ impl CloudModal {
                     format!("Open the sign-in link sent to {email}."),
                     palette,
                 ))
-                .children(error.map(|error| self.sign_in_error(error)))
-                .child(self.resend(true, resend_at_ms, now_ms, disabled, s))
+                .children(error.map(|error| ctx.error(error)))
+                .child(self.resend(true, resend_at_ms, now_ms, disabled, s, ctx))
                 .into_any_element(),
             SignInStep::WaitingOAuth { .. } => form_stack()
                 .child(note("Continue sign-in in your browser.", palette))
-                .children(error.map(|error| self.sign_in_error(error)))
+                .children(error.map(|error| ctx.error(error)))
                 .into_any_element(),
             SignInStep::SolvingCaptcha { .. } => form_stack()
                 .id("desktop.shell.captcha")
                 .snapshot("desktop.shell.captcha", Some(MODAL_ID))
                 .child(note("Complete the security check to continue.", palette))
-                .children(error.map(|error| self.sign_in_error(error)))
+                .children(error.map(|error| ctx.error(error)))
                 .into_any_element(),
             SignInStep::Authenticated => note(s.signed_in, palette).into_any_element(),
         };
         form_stack()
-            .child(
-                div()
-                    .text_align(ui::TextAlign::Center)
-                    .child(note(server_label.to_owned(), palette)),
-            )
+            .flex_1()
+            .gap(px(16.0))
             .child(content)
-            .children(can_go_back.then(|| self.back(disabled, s)))
             .children(
                 (!available).then(|| note("Cloud sign-in is unavailable in this host.", palette)),
             )
+            .children(can_go_back.then(|| div().flex_1()))
+            .children(can_go_back.then(|| {
+                div().pt(px(8.0)).flex().justify_center().child(self.back(
+                    disabled,
+                    hosted_idle_back,
+                    s,
+                    ctx,
+                ))
+            }))
             .into_any_element()
     }
 
-    pub(super) fn add_server(&self, window: &mut Window, app: &mut App) -> AnyElement {
+    pub(super) fn add_server(
+        &self,
+        tokens: SignInTokens,
+        window: &mut Window,
+        app: &mut App,
+    ) -> AnyElement {
         let shell = self.shell.read(app);
         let s = sign_in(&shell.state.display_language);
         let busy = shell.cloud.busy;
         let available = shell.cloud_available();
         let from_sign_in = matches!(shell.cloud.dialog, Some(CloudDialog::SignIn { .. }));
+        let error = from_sign_in
+            .then(|| {
+                shell
+                    .cloud
+                    .error
+                    .as_deref()
+                    .map(|error| localize_server_error(error, s))
+            })
+            .flatten();
         let draft = match &shell.cloud.dialog {
             Some(CloudDialog::SignIn {
                 server_draft: Some(draft),
@@ -342,20 +385,55 @@ impl CloudModal {
             }) => draft.clone(),
             _ => String::new(),
         };
+        let ctx = SignInCtx {
+            shell: &self.shell,
+            palette: self.palette,
+            tokens,
+        };
         form_stack()
-            .child(note(s.add_server, self.palette))
-            .child(self.field(Field::Server, &draft, busy || !available, None, window, app))
-            .children(from_sign_in.then(|| self.back(busy, s)))
+            .flex_1()
+            .gap(px(16.0))
+            .children((!from_sign_in).then(|| note(s.add_server, self.palette)))
+            .child(self.field(
+                Field::Server,
+                &draft,
+                busy || !available,
+                error,
+                ctx,
+                window,
+                app,
+            ))
+            .children(from_sign_in.then(|| div().flex_1()))
+            .children(from_sign_in.then(|| {
+                div()
+                    .pt(px(8.0))
+                    .flex()
+                    .justify_center()
+                    .child(self.back(busy, false, s, ctx))
+            }))
             .into_any_element()
     }
 
-    fn back(&self, disabled: bool, s: &'static SignInStrings) -> Stateful<Div> {
-        self.sign_in_link(
+    fn back(
+        &self,
+        disabled: bool,
+        to_official_cloud: bool,
+        s: &'static SignInStrings,
+        ctx: SignInCtx<'_>,
+    ) -> Stateful<Div> {
+        ctx.link(
             "desktop.shell.cloud_back",
             s.back,
-            None,
+            Some(icons::ARROW_LEFT_SMALL),
             disabled,
-            DesktopShellView::restart_cloud_sign_in,
+            move |shell, cx| {
+                if to_official_cloud {
+                    let email = shell.sign_in_email();
+                    shell.open_cloud_sign_in(None, None, email, cx);
+                } else {
+                    shell.restart_cloud_sign_in(cx);
+                }
+            },
         )
     }
 
@@ -366,6 +444,7 @@ impl CloudModal {
         now_ms: i64,
         disabled: bool,
         s: &'static SignInStrings,
+        ctx: SignInCtx<'_>,
     ) -> Stateful<Div> {
         let seconds = deadline.saturating_sub(now_ms).saturating_add(999) / 1000;
         let text = if seconds > 0 {
@@ -373,7 +452,7 @@ impl CloudModal {
         } else {
             s.code_resend.to_owned()
         };
-        self.sign_in_link(
+        ctx.link(
             "desktop.shell.cloud_resend",
             text,
             None,
@@ -391,12 +470,14 @@ impl CloudModal {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn field(
         &self,
         kind: Field,
         value: &str,
         disabled: bool,
         error: Option<String>,
+        ctx: SignInCtx<'_>,
         window: &mut Window,
         app: &mut App,
     ) -> impl IntoElement + use<> {
@@ -429,10 +510,13 @@ impl CloudModal {
                 cx,
             )
         });
+        let tokens = ctx.tokens;
+        let input_theme = tokens.input_theme();
         input.update(app, |input, _| {
-            input.sync_sign_in(
+            input.sync_sign_in_themed(
                 disabled,
                 palette,
+                input_theme,
                 placeholder,
                 error.is_some(),
                 Rc::new(move |value, _, app| {
@@ -463,34 +547,39 @@ impl CloudModal {
         let field = input.read(app);
         let empty = field.text().is_empty();
         let reveal =
-            secret.then(|| self.password_toggle(input.clone(), field.password_visible(), disabled));
+            secret.then(|| ctx.password_toggle(input.clone(), field.password_visible(), disabled));
         let submitted = input.clone();
         let submit_shell = self.shell.downgrade();
-        let button = self
-            .sign_in_button(
+        let button_disabled = if is_email {
+            disabled
+        } else {
+            disabled || empty
+        };
+        let button = ctx
+            .button(
                 submit_id,
                 submit_label,
                 None,
                 if is_email {
-                    SignInButton::Outline
+                    SignInButton::EmailContinue
                 } else {
-                    SignInButton::Accent
+                    SignInButton::Primary
                 },
-                disabled || empty,
+                button_disabled,
             )
             .when(is_email, |button| {
                 button.child(
                     svg()
                         .data(icons::ARROW_RIGHT_BIG.svg.as_bytes())
-                        .size(px(16.0))
-                        .text_color(if disabled || empty {
+                        .size(px(20.0))
+                        .text_color(if disabled {
                             palette.text_secondary
                         } else {
-                            palette.accent
+                            tokens.blue
                         }),
                 )
             })
-            .when(!disabled && !empty, |button| {
+            .when(!button_disabled, |button| {
                 button.on_click(move |_, _, app| {
                     if let Some(value) = submitted.read(app).submission() {
                         let _ = submit_shell.update(app, |shell, cx| kind.submit(shell, value, cx));
@@ -503,143 +592,32 @@ impl CloudModal {
             Some(scroll) => scroll.track(input, focus).into_any_element(),
             None => input,
         };
-        form_stack()
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink(0.0)
+            .gap(px(8.0))
             .child(
                 div()
                     .snapshot(label_snapshot, Some(MODAL_ID))
                     .snapshot_text(label)
-                    .text_size(px(13.0))
-                    .text_color(palette.text_primary)
+                    .text_size(px(14.0))
+                    .line_height(px(22.0))
+                    .font_weight(ui::FontWeight::SEMIBOLD)
+                    .text_color(tokens.label_color)
                     .child(label),
             )
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .gap(px(6.0))
                     .child(div().flex_1().min_w_0().child(input))
                     .children(reveal),
             )
-            .children(error.map(|error| self.sign_in_error(error)))
+            .children(error.map(|error| ctx.error(error)))
             .child(button)
     }
-
-    fn password_toggle(
-        &self,
-        input: Entity<CloudTextInput>,
-        visible: bool,
-        disabled: bool,
-    ) -> Stateful<Div> {
-        let label = if visible {
-            "Hide password"
-        } else {
-            "Show password"
-        };
-        let icon = if visible {
-            icons::INVISIBLE
-        } else {
-            icons::VIEW
-        };
-        let palette = self.palette;
-        let shell = self.shell.downgrade();
-        let field = input.clone();
-        div()
-            .id("desktop.shell.cloud_password_visibility")
-            .snapshot("desktop.shell.cloud_password_visibility", Some(MODAL_ID))
-            .snapshot_text(label)
-            .size(px(32.0))
-            .flex_shrink(0.0)
-            .rounded(px(8.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                svg()
-                    .data(icon.svg.as_bytes())
-                    .size(px(16.0))
-                    .text_color(palette.text_primary),
-            )
-            .when(!disabled, |button| {
-                button
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(palette.hover_color))
-                    .focus_visible(move |style| style.border_1().border_color(palette.accent))
-                    .capture_any_mouse_down(move |event, window, app| {
-                        if event.button == MouseButton::Left
-                            && field.read(app).focus().is_focused(window)
-                        {
-                            window.prevent_default();
-                        }
-                    })
-                    .on_click(move |_, _, app| {
-                        input.update(app, |input, cx| {
-                            input.toggle_password_visibility();
-                            cx.notify();
-                        });
-                        let _ = shell.update(app, |_, cx| cx.notify());
-                    })
-            })
-    }
-
-    fn legal_links(&self, s: &'static SignInStrings) -> impl IntoElement + use<> {
-        let palette = self.palette;
-        let parsed = parse_legal_message(s.legal_message);
-        let link = |id, text: &'static str, url| {
-            div()
-                .id(id)
-                .snapshot(id, Some(MODAL_ID))
-                .snapshot_text(text)
-                .min_w(px(24.0))
-                .min_h(px(24.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .tab_index(0)
-                .cursor_pointer()
-                .text_color(palette.text_primary)
-                .underline()
-                .focus_visible(move |style| style.border_1().border_color(palette.accent))
-                .on_click(move |_, _, app| app.open_url(url))
-                .child(text)
-        };
-        let span = |text: &'static str| {
-            let trimmed = text.trim();
-            (!trimmed.is_empty()).then(|| note(trimmed, palette).text_size(px(12.0)))
-        };
-        div()
-            .flex()
-            .flex_wrap()
-            .justify_center()
-            .items_center()
-            .gap(px(4.0))
-            .text_size(px(12.0))
-            .children(span(parsed.prefix))
-            .child(link(
-                "desktop.shell.cloud_terms",
-                parsed.terms,
-                "https://affine.pro/terms",
-            ))
-            .children(span(parsed.middle))
-            .child(link(
-                "desktop.shell.cloud_privacy",
-                parsed.privacy,
-                "https://affine.pro/privacy",
-            ))
-            .children(span(parsed.suffix))
-    }
-
-    fn sign_in_error(&self, error: String) -> Div {
-        div()
-            .snapshot("desktop.shell.cloud_error", Some(MODAL_ID))
-            .snapshot_text(error.clone())
-            .text_size(px(13.0))
-            .text_color(self.palette.danger)
-            .child(error)
-    }
-}
-
-fn form_stack() -> Div {
-    div().flex().flex_col().flex_shrink(0.0).gap(px(8.0))
 }
 
 impl DesktopShellView {

@@ -19,6 +19,7 @@ pub mod public_reader;
 mod replica_clock;
 mod share_ops;
 mod shell;
+mod sign_in_style;
 mod sign_in_view;
 #[cfg(not(target_family = "wasm"))]
 mod vault;
@@ -40,6 +41,7 @@ pub use migration::{DesktopMigration, DesktopMigrationHost};
 pub use public_reader::{
     PUBLIC_SECTION_PAGE_SIZE, PublicDocView, PublicParagraph, PublicReaderState, PublicReaderView,
 };
+pub use sign_in_style::ExternalUrlObserver;
 #[cfg(not(target_family = "wasm"))]
 pub use vault::{DesktopCredentialCipher, DesktopFileCredentialVault, DesktopInstanceLock};
 

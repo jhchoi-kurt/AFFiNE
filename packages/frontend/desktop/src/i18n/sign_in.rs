@@ -25,6 +25,7 @@ pub struct SignInStrings {
     pub server_connect: &'static str,
     pub server_error: &'static str,
     pub back: &'static str,
+    pub skip_hint: &'static str,
     pub continue_local: &'static str,
     pub legal_message: &'static str,
     pub sign_in_failed: &'static str,
@@ -145,13 +146,20 @@ pub fn format_resend_in(template: &str, seconds: i64) -> String {
     template.replace("{{second}}", &seconds.max(0).to_string())
 }
 
-/// Map known client validation error messages to the active locale's copy.
+/// Map known client validation and internal protocol error messages to the active locale's copy.
 pub fn localize_sign_in_error(error: &str, strings: &'static SignInStrings) -> String {
     match error {
         "Enter a valid email address." => strings.email_error.to_owned(),
         "Enter a 6-digit code." => strings.code_invalid.to_owned(),
+        _ if is_internal_sign_in_error(error) => strings.sign_in_failed.to_owned(),
         _ => error.to_owned(),
     }
+}
+
+fn is_internal_sign_in_error(error: &str) -> bool {
+    error.contains("invalid remote protocol response:")
+        || error.starts_with("the system random source failed:")
+        || error == "the sign-in step does not accept this action"
 }
 
 /// Map remote self-hosted server probe failures to `strings.server_error` while keeping local validation errors.
@@ -207,6 +215,7 @@ mod tests {
                 s.server_connect,
                 s.server_error,
                 s.back,
+                s.skip_hint,
                 s.continue_local,
                 s.legal_message,
                 s.sign_in_failed,
@@ -246,6 +255,54 @@ mod tests {
                 !resend.contains("{{second}}"),
                 "unreplaced resend tag for {code}"
             );
+        }
+    }
+
+    #[test]
+    fn localize_sign_in_error_hides_internal_protocol_prefixes() {
+        use affine_client::{auth::AuthError, remote::RemoteError};
+
+        assert_eq!(sign_in("zh-Hans").skip_hint, "想要将数据保留在本地吗？");
+        for code in ["en", "zh-Hans", "fr"] {
+            let s = sign_in(code);
+            assert_eq!(
+                localize_sign_in_error("Enter a valid email address.", s),
+                s.email_error
+            );
+            assert_eq!(
+                localize_sign_in_error("Enter a 6-digit code.", s),
+                s.code_invalid
+            );
+            let protocol_err = RemoteError::Protocol("missing nonce".into()).to_string();
+            let wrapped_protocol_err = format!(
+                "preflight failed: {}",
+                RemoteError::Protocol("HTTP 502".into())
+            );
+            let auth_protocol_err =
+                AuthError::Remote(RemoteError::Protocol("bad body".into())).to_string();
+            let auth_random_err = AuthError::Random("entropy unavailable".into()).to_string();
+            let auth_step_err = AuthError::InvalidStep.to_string();
+            for internal in [
+                protocol_err.as_str(),
+                wrapped_protocol_err.as_str(),
+                auth_protocol_err.as_str(),
+                auth_random_err.as_str(),
+                auth_step_err.as_str(),
+            ] {
+                let localized = localize_sign_in_error(internal, s);
+                assert_eq!(localized, s.sign_in_failed, "{code}: {internal}");
+                assert!(
+                    !localized.contains("invalid remote protocol response:"),
+                    "leaked raw protocol prefix for {code}: {localized}"
+                );
+            }
+            let cooldown_err = AuthError::CooldownActive {
+                retry_at_ms: 42_000,
+            }
+            .to_string();
+            assert_eq!(localize_sign_in_error(&cooldown_err, s), cooldown_err);
+            let restore_notice = "Cannot restore sync for alice on https://app.affine.pro. Cannot read saved sync data.";
+            assert_eq!(localize_sign_in_error(restore_notice, s), restore_notice);
         }
     }
 }
