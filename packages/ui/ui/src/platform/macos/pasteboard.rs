@@ -206,12 +206,20 @@ mod tests {
         \xf8\x0f\x00\x01\x01\x01\x00\xb1\x38\xf6\x14\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\
         \x82";
 
-    fn private_board() -> Pasteboard {
-        Pasteboard(unsafe { msg_send![class!(NSPasteboard), pasteboardWithUniqueName] })
+    static PBOARD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct PrivateBoard(Pasteboard, std::sync::MutexGuard<'static, ()>);
+
+    impl Drop for PrivateBoard {
+        fn drop(&mut self) {
+            let () = unsafe { msg_send![&*self.0.0, releaseGlobally] };
+        }
     }
 
-    fn release(board: Pasteboard) {
-        let () = unsafe { msg_send![&*board.0, releaseGlobally] };
+    fn private_board() -> PrivateBoard {
+        let guard = PBOARD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let board = unsafe { msg_send![class!(NSPasteboard), pasteboardWithUniqueName] };
+        PrivateBoard(Pasteboard(board), guard)
     }
 
     #[test]
@@ -221,35 +229,30 @@ mod tests {
         let large = format!(r#"<img src="data:image/png;base64,{payload}">"#);
         #[rustfmt::skip]
         let cases = [
-            ("", false, true), ("<b>x</b>", false, false),
+            ("", false, true), ("<b>x</b>", false, false), ("a < b", false, false), ("< 5", false, false), ("<img>", true, false),
             (r#"<meta charset="utf-8"><style>img{max-width:100%}</style><!-- copied --><img src="https://example.com/photo.png">"#, false, true),
-            (r#"<p>Caption</p><img src="https://example.com/photo.png">"#, false, false),
-            ("<img>", true, false), (&large, false, true),
-            ("<title/>Hello", false, false), ("a < b", false, false), ("< 5", false, false),
-            (r#"<span class="Apple-converted-space">&nbsp;</span><img>"#, false, true),
-            ("<img>&#160;", false, true), ("\u{00a0}<img>", false, true), ("<img>&#xA0;", false, true),
+            (r#"<p>Caption</p><img src="https://example.com/photo.png">"#, false, false), ("&nbsp;Caption", false, false),
+            (&large, false, true), (r#"<span class="Apple-converted-space">&nbsp;</span><img>"#, false, true),
+            ("<title/>Hello", false, false), ("<img>&#160;", false, true), ("\u{00a0}<img>", false, true), ("<img>&#xA0;", false, true),
             ("<head><!-- </head> --><title>Photo</title></head><body><img></body>", false, true),
             ("<head><title>Photo</title><body><b>Caption</b><img></body>", false, false),
-            ("&nbsp;Caption", false, false),
             ("<head><title>Photo</title></head><body><b>Caption</b><img></body>", false, false),
         ];
         for (html, internal, image_first) in cases {
             let board = private_board();
             let mut value = serde_json::json!({"text/html":html});
-            board.set_data(unsafe { TEXT }, url.as_bytes());
+            board.0.set_data(unsafe { TEXT }, url.as_bytes());
             if internal {
                 value["reference"] = "page-id".into();
                 let item = ClipboardItem::new_string_with_json_metadata(url.into(), &value);
-                board.write(item);
+                board.0.write(item);
             } else if !html.is_empty() {
-                board.set_data(unsafe { HTML }, html.as_bytes());
+                board.0.set_data(unsafe { HTML }, html.as_bytes());
             }
-            board.set_data(unsafe { PNG_TYPE }, PNG);
-            let item = board.read();
-            board.set_data(unsafe { TEXT }, b"updated");
-            let changed = board.read_string().0;
-            release(board);
-            let mut entries = item.unwrap().entries;
+            board.0.set_data(unsafe { PNG_TYPE }, PNG);
+            let mut entries = board.0.read().unwrap().entries;
+            board.0.set_data(unsafe { TEXT }, b"updated");
+            let changed = board.0.read_string().0;
             let ClipboardEntry::String(text) = entries.pop().unwrap() else {
                 panic!("missing text")
             };
@@ -273,12 +276,11 @@ mod tests {
         let tiff = unsafe { TIFF };
         for size in [0, 33 * 1024 * 1024] {
             let board = private_board();
-            board.set_data(tiff, &vec![0; size]);
-            board.set_data(unsafe { PNG_TYPE }, PNG);
-            let len = board.0.dataForType(tiff).map(|data| data.len());
+            board.0.set_data(tiff, &vec![0; size]);
+            board.0.set_data(unsafe { PNG_TYPE }, PNG);
+            let len = board.0.0.dataForType(tiff).map(|data| data.len());
             let mut formats = [ImageFormat::Tiff, ImageFormat::Png].into_iter();
-            let image = formats.find_map(|format| board.read_image(format));
-            release(board);
+            let image = formats.find_map(|format| board.0.read_image(format));
             assert_eq!(len, Some(size));
             assert!(image.as_ref().is_some_and(is_png));
         }
