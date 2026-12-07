@@ -188,6 +188,7 @@ pub(super) fn render_highlight_dropdown<V: OverlayHost>(
             OverlayEvent::HighlightMenuScroll(crate::scroll::wheel_delta(event, visible_h).1)
         }));
     }
+    let thumb = highlight_scroll_thumb(placed.rect, raw_h, *scroll);
     let mut content = div().flex_none().flex().flex_col().mt(px(-*scroll));
     let border = chrome_border_color(palette);
     for (section_idx, (section_id, heading, is_bg)) in [
@@ -260,7 +261,37 @@ pub(super) fn render_highlight_dropdown<V: OverlayHost>(
             content = content.child(row);
         }
     }
-    Some((placed.rect, panel.child(content).into_any_element()))
+    let mut panel = panel.child(content);
+    if let Some((thumb_top, thumb_h)) = thumb {
+        panel = panel.child(
+            div()
+                .absolute()
+                .right(px(3.0))
+                .top(px(thumb_top))
+                .w(px(3.0))
+                .h(px(thumb_h))
+                .rounded(px(1.5))
+                .bg(palette.text_secondary.opacity(0.35)),
+        );
+    }
+    Some((placed.rect, panel.into_any_element()))
+}
+
+fn highlight_scroll_thumb(rect: FlowRect, raw_h: f32, scroll: f32) -> Option<(f32, f32)> {
+    let max_scroll = (raw_h - rect.h).max(0.0).ceil();
+    if max_scroll <= 0.0 {
+        return None;
+    }
+    let inset = TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER;
+    let track_h = (rect.h - 2.0 * inset).max(16.0);
+    let content_h = (raw_h - 2.0 * inset).max(track_h);
+    let thumb_h = (track_h * track_h / content_h)
+        .max(24.0)
+        .min(track_h)
+        .round();
+    let ratio = (scroll / max_scroll).clamp(0.0, 1.0);
+    let thumb_top = (inset + (track_h - thumb_h) * ratio).round();
+    Some((thumb_top, thumb_h))
 }
 
 pub(super) const FORMAT_MORE_MENU_WIDTH: f32 = 192.0;
@@ -400,4 +431,37 @@ pub(super) fn render_more_dropdown<V: OverlayHost>(
         cx,
     ));
     Some((placed.rect, panel.child(content).into_any_element()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlight_scroll_thumb_renders_only_when_scrollable_and_stays_within_panel() {
+        let rect = FlowRect::new(100.0, 200.0, 200.0, 320.0);
+        assert_eq!(highlight_scroll_thumb(rect, 300.0, 0.0), None);
+        assert_eq!(highlight_scroll_thumb(rect, 320.0, 0.0), None);
+
+        let raw_h = 600.0;
+        let max_scroll = raw_h - rect.h;
+        let inset = TOOLBAR_MENU_PADDING + TOOLBAR_CHROME_BORDER;
+        let (top_start, h_start) = highlight_scroll_thumb(rect, raw_h, 0.0).expect("thumb at top");
+        let (top_mid, h_mid) =
+            highlight_scroll_thumb(rect, raw_h, max_scroll * 0.5).expect("thumb at mid");
+        let (top_end, h_end) =
+            highlight_scroll_thumb(rect, raw_h, max_scroll).expect("thumb at bottom");
+
+        assert_eq!(h_start, h_mid);
+        assert_eq!(h_mid, h_end);
+        assert!(h_start >= 24.0);
+        assert!(top_start >= inset);
+        assert!(top_mid > top_start && top_end > top_mid);
+        assert!(
+            top_end + h_end <= rect.h - inset + 1.0,
+            "thumb bottom {} exceeds panel inner bottom {}",
+            top_end + h_end,
+            rect.h - inset
+        );
+    }
 }

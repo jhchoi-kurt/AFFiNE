@@ -505,14 +505,16 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
     }
 
     if summary.has_font_size {
+        let label = format!("{}px", summary.font_size.round() as i32);
+        let width = font_size_button_width(&label);
         row.submenu(
             ElementSubMenu::FontSize,
-            44.0,
+            width,
             text_action_btn(
                 "el-tb-font-size",
                 "chrome.edgeless_element_toolbar.font_size",
-                format!("{}px", summary.font_size.round() as i32),
-                44.0,
+                label,
+                width,
                 open_sub == Some(ElementSubMenu::FontSize),
                 true,
                 show_tooltips,
@@ -598,5 +600,33 @@ pub(super) fn append_per_type_items<V: EdgelessElementToolbarHost>(
                 cx,
             ),
         );
+    }
+}
+
+fn font_size_button_width(label: &str) -> f32 {
+    // `text_action_btn` reserves 8 px padding + 2 px gap + 10 px chevron (20 px chrome);
+    // keep >= 56 px for `20px` and widen proportionally for `100px`+ so text never collides.
+    (26.0 + label.chars().count() as f32 * 7.5).max(56.0).ceil()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_size_button_width_gives_clearance_for_two_and_three_digit_labels() {
+        // `text_action_btn` consumes 20 px for horizontal padding, gap, and chevron.
+        const CHROME_OVERHEAD: f32 = 20.0;
+        for (size_px, min_text_slot) in [(8, 22.0), (20, 34.0), (100, 42.0), (1000, 48.0)] {
+            let label = format!("{size_px}px");
+            let width = font_size_button_width(&label);
+            assert!(
+                width - CHROME_OVERHEAD >= min_text_slot,
+                "{label} width {width} leaves insufficient text slot {}",
+                width - CHROME_OVERHEAD
+            );
+        }
+        assert!(font_size_button_width("20px") >= 54.0);
+        assert!(font_size_button_width("100px") > font_size_button_width("20px"));
     }
 }

@@ -30,6 +30,7 @@ use ui_tokens::FONT_SANS;
 pub(crate) use controls::page_width_picker;
 use controls::{FocusStops, ScrollRegion, button, focus_stop, scroll_area};
 use pages::Page;
+pub(crate) use workspace_profile::{WorkspaceAvatar, workspace_avatar_for_id};
 
 use crate::{
     DesktopFlexExt, DesktopPalette,

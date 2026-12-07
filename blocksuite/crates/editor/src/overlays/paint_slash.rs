@@ -526,12 +526,7 @@ impl Overlays {
             && let Some(entry) = entries.get(selected)
             && let Some((preview_el, preview_rect)) = slash_preview::render_slash_preview_card(
                 entry,
-                FlowRect::new(
-                    placed.rect.x + SLASH_MENU_PADDING,
-                    selected_y,
-                    list_width,
-                    SLASH_ITEM_HEIGHT,
-                ),
+                FlowRect::new(placed.rect.x, selected_y, placed.rect.w, SLASH_ITEM_HEIGHT),
                 viewport,
                 palette,
                 progress,

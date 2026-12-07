@@ -184,6 +184,7 @@ impl DesktopShellView {
         let previous_rows = self.sidebar_rows.row_count();
         let t = crate::i18n::workbench(&self.state.display_language);
         let switch = !self.tab_strip_has_sidebar_switch();
+        let prefs_path = self.state.prefs_path.as_deref();
         let sidebar = &mut self.state.sidebar;
         let rows = &mut self.sidebar_rows;
         let store = &self.state.store;
@@ -192,6 +193,7 @@ impl DesktopShellView {
             switch,
             store,
             &self.cloud,
+            prefs_path,
             (rows, &self.dnd),
             active_route,
             t,
@@ -210,6 +212,7 @@ impl DesktopShellView {
                 switch,
                 store,
                 &self.cloud,
+                prefs_path,
                 (rows, &self.dnd),
                 active_route,
                 t,
@@ -229,6 +232,7 @@ pub(crate) fn render_sidebar(
     switch: bool,
     store: &DesktopDocStore,
     cloud: &crate::cloud::DesktopCloudState,
+    prefs_path: Option<&std::path::Path>,
     (rows, dnd): (&mut SidebarRowIndex, &crate::dnd::DndState),
     active_route: &DesktopRoute,
     t: &'static WorkbenchStrings,
@@ -272,7 +276,7 @@ pub(crate) fn render_sidebar(
         .px(px(8.0))
         .pt(px(8.0))
         .child(workspace_header(
-            sidebar, switch, store, cloud, t, palette, cx,
+            sidebar, switch, store, cloud, prefs_path, t, palette, cx,
         ))
         .child(quick_actions(sidebar, store, t, palette, cx))
         .children(routes.map(|(route, icon, selected)| {

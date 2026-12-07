@@ -48,7 +48,7 @@ const COLORS: [(&str, &str, u32); 6] = [
 
 #[derive(Default)]
 struct AvatarPreferences {
-    chosen: BTreeMap<String, usize>,
+    chosen: BTreeMap<(Option<std::path::PathBuf>, String), usize>,
 }
 impl ui::Global for AvatarPreferences {}
 
@@ -89,16 +89,20 @@ pub(super) fn initial(name: &str) -> String {
         .map_or_else(|| "?".into(), |ch| ch.to_uppercase().collect())
 }
 
-pub(super) struct WorkspaceAvatar {
+pub(crate) struct WorkspaceAvatar {
     letter: String,
     preset: usize,
 }
 
 impl WorkspaceAvatar {
-    pub(super) fn render(&self, size: f32, radius: f32, palette: DesktopPalette) -> Div {
-        let color = COLORS
+    pub(crate) fn bg_color(&self, palette: DesktopPalette) -> ui::Hsla {
+        COLORS
             .get(self.preset)
-            .map_or(palette.accent, |(_, _, rgb)| ui::rgb(*rgb).into());
+            .map_or(palette.accent, |(_, _, rgb)| ui::rgb(*rgb).into())
+    }
+
+    pub(crate) fn render(&self, size: f32, radius: f32, palette: DesktopPalette) -> Div {
+        let color = self.bg_color(palette);
         div()
             .size(px(size))
             .flex_shrink(0.0)
@@ -107,10 +111,62 @@ impl WorkspaceAvatar {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(if size > 20.0 { 22.0 } else { 12.0 }))
+            .text_size(px(if size >= 40.0 { 22.0 } else { 12.0 }))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(ui::white())
             .child(self.letter.clone())
+    }
+}
+
+pub(crate) fn workspace_avatar_for_id(
+    workspace_id: &str,
+    workspace_name: &str,
+    prefs_path: Option<&std::path::Path>,
+    app: &mut App,
+) -> WorkspaceAvatar {
+    #[cfg(target_arch = "wasm32")]
+    let _ = prefs_path;
+    let prefs = app.default_global::<AvatarPreferences>();
+    let preset = if let Some(&preset) = prefs.chosen.iter().find_map(|((path, id), preset)| {
+        (path.as_deref() == prefs_path && id == workspace_id).then_some(preset)
+    }) {
+        preset
+    } else {
+        let preset = {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(saved) = prefs_path
+                .and_then(|path| {
+                    read_avatar_prefs(&path.with_extension("workspace-avatars.json"))
+                        .remove(workspace_id)
+                })
+                .filter(|&value| value < COLORS.len())
+            {
+                saved
+            } else {
+                (ui::hash(&workspace_id) as usize) % COLORS.len()
+            }
+            #[cfg(target_arch = "wasm32")]
+            if let Some(saved) = crate::wasm_entry::web_local_storage_get(&avatar_key(workspace_id))
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|&value| value < COLORS.len())
+            {
+                saved
+            } else {
+                (ui::hash(&workspace_id) as usize) % COLORS.len()
+            }
+        };
+        prefs.chosen.insert(
+            (
+                prefs_path.map(std::path::Path::to_path_buf),
+                workspace_id.to_owned(),
+            ),
+            preset,
+        );
+        preset
+    };
+    WorkspaceAvatar {
+        letter: initial(workspace_name),
+        preset,
     }
 }
 
@@ -120,46 +176,16 @@ pub(super) fn workspace_avatar(
     app: &mut App,
 ) -> WorkspaceAvatar {
     #[cfg(not(target_arch = "wasm32"))]
-    let path = avatar_prefs_path(shell.read(app));
+    let prefs_path = shell.read(app).state().prefs_path.clone();
     #[cfg(target_arch = "wasm32")]
+    let prefs_path: Option<std::path::PathBuf> = None;
     let _ = shell;
-    let prefs = app.default_global::<AvatarPreferences>();
-    let preset = *prefs.chosen.entry(workspace.id.clone()).or_insert_with(|| {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(saved) = path
-            .as_deref()
-            .and_then(|path| read_avatar_prefs(path).remove(&workspace.id))
-            .filter(|&value| value < COLORS.len())
-        {
-            return saved;
-        }
-        #[cfg(target_arch = "wasm32")]
-        if let Some(saved) = crate::wasm_entry::web_local_storage_get(&avatar_key(&workspace.id))
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|&value| value < COLORS.len())
-        {
-            return saved;
-        }
-        (ui::hash(&workspace.id) as usize) % COLORS.len()
-    });
-    WorkspaceAvatar {
-        letter: initial(&workspace.name),
-        preset,
-    }
+    workspace_avatar_for_id(&workspace.id, &workspace.name, prefs_path.as_deref(), app)
 }
 
 #[cfg(target_arch = "wasm32")]
 fn avatar_key(workspace_id: &str) -> String {
     format!("affine.desktop.workspace-avatar.{workspace_id}")
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn avatar_prefs_path(shell: &DesktopShellView) -> Option<std::path::PathBuf> {
-    shell
-        .state()
-        .prefs_path
-        .as_ref()
-        .map(|path| path.with_extension("workspace-avatars.json"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -310,20 +336,32 @@ impl SettingsModal {
                             Ok(true)
                         ) {
                             #[cfg(not(target_arch = "wasm32"))]
-                            if let Ok(Some(path)) =
-                                shell.read_with(app, |shell, _| avatar_prefs_path(shell))
-                                && save_avatar_preset(&path, &workspace_id, index).is_err()
+                            let prefs_path = shell
+                                .read_with(app, |shell, _| shell.state().prefs_path.clone())
+                                .ok()
+                                .flatten();
+                            #[cfg(target_arch = "wasm32")]
+                            let prefs_path: Option<std::path::PathBuf> = None;
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if let Some(ref path) = prefs_path
+                                && save_avatar_preset(
+                                    &path.with_extension("workspace-avatars.json"),
+                                    &workspace_id,
+                                    index,
+                                )
+                                .is_err()
                             {
                                 return;
                             }
                             app.default_global::<AvatarPreferences>()
                                 .chosen
-                                .insert(workspace_id.clone(), index);
+                                .insert((prefs_path, workspace_id.clone()), index);
                             #[cfg(target_arch = "wasm32")]
                             crate::wasm_entry::web_local_storage_set(
                                 &avatar_key(&workspace_id),
                                 &index.to_string(),
                             );
+                            let _ = shell.update(app, |_, cx| cx.notify());
                         }
                         close_avatar_picker(&picker, window, app);
                     })
@@ -489,5 +527,44 @@ impl SettingsModal {
             )
             .child(line)
             .children(notice)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ui::{Application, HeadlessPlatform};
+
+    #[test]
+    fn workspace_avatar_for_id_isolates_none_and_distinct_prefs_paths() {
+        let nonce = blocksuite_playground_doc::try_random_client_id().expect("nonce");
+        let dir = std::env::temp_dir().join(format!("affine-avatar-isolation-{nonce:x}"));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path_a = dir.join("a.json");
+        let path_b = dir.join("b.json");
+        let ws_id = "shared-workspace-id";
+        let fallback_preset = (ui::hash(&ws_id) as usize) % COLORS.len();
+        let disk_preset_a = (fallback_preset + 1) % COLORS.len();
+        save_avatar_preset(
+            &path_a.with_extension("workspace-avatars.json"),
+            ws_id,
+            disk_preset_a,
+        )
+        .expect("save preset a");
+
+        let platform = HeadlessPlatform::new(320, 200, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|_| {});
+        app.update(|cx| {
+            let mem = workspace_avatar_for_id(ws_id, "Demo", None, cx);
+            assert_eq!(
+                mem.preset, fallback_preset,
+                "prefs_path == None must never read disk"
+            );
+            let a = workspace_avatar_for_id(ws_id, "Demo", Some(&path_a), cx);
+            assert_eq!(a.preset, disk_preset_a);
+            let b = workspace_avatar_for_id(ws_id, "Demo", Some(&path_b), cx);
+            assert_eq!(b.preset, fallback_preset);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

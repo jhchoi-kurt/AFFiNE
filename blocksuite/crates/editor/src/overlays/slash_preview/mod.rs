@@ -235,19 +235,42 @@ mod tests {
         }
 
         let palette = PlaygroundTheme::Light.palette();
-        // A 106 px figure makes a 139 px box. End side; start side when the end side lacks
-        // 12 px; none when neither fits.
-        for (row_x, viewport_w, expected) in [
-            (104.0, 1280.0, Some(382.0)),
+        // A 106 px figure makes a 139 px box. Positioned from the menu popup's outer bounds
+        // (`SLASH_MENU_WIDTH = 280.0`): 6 px gap past the right edge, flipping 6 px past the
+        // left edge when the right side lacks 12 px of viewport room, or None when neither fits.
+        for (menu_x, viewport_w, expected) in [
+            (104.0, 1280.0, Some(390.0)),
             (900.0, 1280.0, Some(716.0)),
             (104.0, 480.0, None),
         ] {
-            let row = FlowRect::new(row_x, 200.0, 272.0, 44.0);
+            let menu_rect = FlowRect::new(menu_x, 200.0, crate::overlays::SLASH_MENU_WIDTH, 44.0);
             let viewport = FlowRect::new(0.0, 0.0, viewport_w, 800.0);
-            let placed = render_slash_preview_card(&frame_ref, row, viewport, &palette, 1.0)
-                .map(|(_, rect)| (rect.x, rect.y, rect.w, rect.h));
-            let expected = expected.map(|x: f32| (x, 153.0, TOOLTIP_W, 139.0));
-            assert_eq!(placed, expected, "{row_x} in {viewport_w}");
+            let placed = render_slash_preview_card(&frame_ref, menu_rect, viewport, &palette, 1.0)
+                .map(|(_, rect)| rect);
+            assert_eq!(
+                placed.map(|r| (r.x, r.y, r.w, r.h)),
+                expected.map(|x: f32| (x, 153.0, TOOLTIP_W, 139.0)),
+                "{menu_x} in {viewport_w}"
+            );
+            if let Some(card) = placed {
+                assert!(card.right() <= viewport.right() - FLIP_PADDING);
+                assert!(card.x >= viewport.x + FLIP_PADDING);
+                if card.x > menu_rect.x {
+                    assert!(
+                        card.x >= menu_rect.right(),
+                        "preview left {} must not intrude menu right {}",
+                        card.x,
+                        menu_rect.right()
+                    );
+                } else {
+                    assert!(
+                        card.right() <= menu_rect.x,
+                        "flipped preview right {} must not intrude menu left {}",
+                        card.right(),
+                        menu_rect.x
+                    );
+                }
+            }
         }
         assert_eq!(TOOLTIP_W, 178.0);
     }
