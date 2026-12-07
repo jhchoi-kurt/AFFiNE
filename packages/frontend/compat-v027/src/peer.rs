@@ -1,9 +1,14 @@
 //! Translate typed document addresses and events at the transport boundary.
 
+use std::collections::BTreeMap;
+
 use affine_client::{
     ClientResult, WorkspaceSession,
     auth::ConnectionAuth,
-    remote::{DocumentPeer, PeerInput, PeerTransportAction, PushUpdate, RemoteError, RemoteResult},
+    remote::{
+        DocumentPeer, OpaqueEventLink, OpaqueOutbound, OpaqueReply, PeerInput, PeerTransportAction,
+        PushUpdate, RemoteError, RemoteResult,
+    },
 };
 use affine_store::{
     AccountScope, CanonicalOrigin, CommitReceipt, DocAddress, DocDiff, DocRoute, IdConverter,
@@ -35,6 +40,11 @@ pub struct LegacyDocumentPeer {
     protocol: SyncProtocol,
     connection_epoch: u64,
     connection_active: bool,
+    opaque: Option<OpaqueEventLink>,
+    /// The sent custom events that wait for an answer, with their send times.
+    opaque_emits: BTreeMap<u64, (OpaqueReply, i64)>,
+    /// The connection that the link last got as ready, or `0`.
+    opaque_ready: u64,
 }
 
 impl LegacyDocumentPeer {
@@ -67,11 +77,29 @@ impl LegacyDocumentPeer {
             protocol,
             connection_epoch: 0,
             connection_active: false,
+            opaque: None,
+            opaque_emits: BTreeMap::new(),
+            opaque_ready: 0,
         }
+    }
+
+    /// Pass the custom events of the connection to `link`, and send the answers and events
+    /// that wait in it.
+    pub fn with_opaque_events(mut self, link: OpaqueEventLink) -> Self {
+        self.opaque = Some(link);
+        self
     }
 
     /// Attach the adapter to an existing workspace without changing its local documents.
     pub fn bind_workspace(session: &mut WorkspaceSession) -> ClientResult<()> {
+        Self::bind_workspace_with_events(session, None)
+    }
+
+    /// [`Self::bind_workspace`] with the custom events of the connection on `link`.
+    pub fn bind_workspace_with_events(
+        session: &mut WorkspaceSession,
+        link: Option<OpaqueEventLink>,
+    ) -> ClientResult<()> {
         if session.document_peer().is_some() {
             return Ok(());
         }
@@ -85,11 +113,13 @@ impl LegacyDocumentPeer {
                 .to_owned(),
         };
         let id = session.space_id().to_owned();
-        session.bind_document_peer(Box::new(Self::new(
+        let mut peer = Self::new(
             scope,
             SpaceKind::Workspace(id.clone()),
             IdConverter::new(id),
-        )))
+        );
+        peer.opaque = link;
+        session.bind_document_peer(Box::new(peer))
     }
 
     pub fn engine(&self) -> &SpaceSyncEngine {
@@ -280,7 +310,63 @@ impl LegacyDocumentPeer {
                 address: doc_id.and_then(|id| self.address(id)),
             },
             SpaceSyncEvent::Disconnected { .. } => PeerSyncEvent::Disconnected,
+            SpaceSyncEvent::OpaqueEvent { .. } | SpaceSyncEvent::OpaqueAck { .. } => return None,
         })
+    }
+
+    /// Report the ready connection to the link. A connection that stops or changes fails the
+    /// sent events that wait for its answers.
+    fn sync_opaque_ready(&mut self) {
+        let ready = if self.connection_active
+            && !self.signed_out
+            && self.engine.state() == SpaceSyncState::Ready
+        {
+            self.connection_epoch
+        } else {
+            0
+        };
+        if ready != self.opaque_ready {
+            self.opaque_ready = ready;
+            self.opaque_emits.clear();
+            if let Some(link) = &self.opaque {
+                link.set_ready(ready);
+            }
+        }
+    }
+
+    /// Send the answers and events that wait in the link, and fail the sent events whose
+    /// answers are late. An answer to an event of another connection goes nowhere.
+    fn flush_opaque(&mut self, now_ms: i64) {
+        let Some(commands) = self.opaque.as_ref().map(OpaqueEventLink::take_outbound) else {
+            return;
+        };
+        for command in commands {
+            match command {
+                OpaqueOutbound::Ack {
+                    connection,
+                    ack_id,
+                    payload,
+                } => {
+                    if connection != 0 && connection == self.opaque_ready {
+                        let _ = self.engine.ack_opaque(ack_id, payload, now_ms);
+                    }
+                }
+                OpaqueOutbound::Emit { reply, .. } if reply.is_cancelled() => {}
+                OpaqueOutbound::Emit {
+                    event,
+                    payload,
+                    reply,
+                } => match self.engine.emit_opaque(&event, payload, now_ms) {
+                    Ok(ack_id) => {
+                        self.opaque_emits.insert(ack_id, (reply, now_ms));
+                    }
+                    Err(_) => reply.resolve(Err(RemoteError::TransientNetwork)),
+                },
+            }
+        }
+        let timeout = self.engine.ack_timeout_ms();
+        self.opaque_emits
+            .retain(|_, (_, sent_at_ms)| now_ms.saturating_sub(*sent_at_ms) < timeout);
     }
 }
 
@@ -406,14 +492,52 @@ impl DocumentPeer for LegacyDocumentPeer {
     }
 
     fn drain_events(&mut self) -> Vec<PeerSyncEvent> {
-        self.engine
-            .drain_events()
-            .into_iter()
-            .filter_map(|event| self.convert_event(event))
-            .collect()
+        let mut events = Vec::new();
+        for event in self.engine.drain_events() {
+            match event {
+                SpaceSyncEvent::OpaqueEvent {
+                    ack_id,
+                    event,
+                    payload,
+                } => {
+                    if let Some(link) = &self.opaque {
+                        link.deliver(self.opaque_ready, &event, payload, ack_id);
+                    }
+                }
+                SpaceSyncEvent::OpaqueAck { ack_id, payload } => {
+                    if let Some((reply, _)) = self.opaque_emits.remove(&ack_id) {
+                        reply.resolve(Ok(payload));
+                    }
+                }
+                other => events.extend(self.convert_event(other)),
+            }
+        }
+        events
     }
 
     fn on_input(&mut self, input: PeerInput<'_>, now_ms: i64) -> RemoteResult<()> {
+        let handled = self.handle_input(input, now_ms);
+        self.sync_opaque_ready();
+        self.flush_opaque(now_ms);
+        handled
+    }
+
+    fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
+        while let Some(item) = self.engine.pop_outbound() {
+            if let SpaceSyncOutbound::Transport(output) = item
+                && let Some(action) = self.transport_action(output)
+            {
+                self.sync_opaque_ready();
+                return Some(action);
+            }
+        }
+        self.sync_opaque_ready();
+        None
+    }
+}
+
+impl LegacyDocumentPeer {
+    fn handle_input(&mut self, input: PeerInput<'_>, now_ms: i64) -> RemoteResult<()> {
         match input {
             PeerInput::Connect(auth) | PeerInput::CredentialsChanged(auth) => {
                 if matches!(auth, ConnectionAuth::SignedOut) {
@@ -478,19 +602,6 @@ impl DocumentPeer for LegacyDocumentPeer {
         Ok(())
     }
 
-    fn next_transport_action(&mut self) -> Option<PeerTransportAction> {
-        while let Some(item) = self.engine.pop_outbound() {
-            if let SpaceSyncOutbound::Transport(output) = item
-                && let Some(action) = self.transport_action(output)
-            {
-                return Some(action);
-            }
-        }
-        None
-    }
-}
-
-impl LegacyDocumentPeer {
     fn transport_action(&mut self, output: EngineIoOutput) -> Option<PeerTransportAction> {
         Some(match output {
             EngineIoOutput::OpenWebsocket { .. } => {
@@ -713,6 +824,134 @@ mod tests {
             peer.transport_action(EngineIoOutput::SendWsBinary(bytes.to_vec())),
             Some(PeerTransportAction::SendBinary(frame)) if frame == bytes
         ));
+    }
+
+    fn text_frames(peer: &mut LegacyDocumentPeer) -> Vec<String> {
+        std::iter::from_fn(|| peer.next_transport_action())
+            .filter_map(|action| match action {
+                PeerTransportAction::SendText(text) => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn opaque_events_follow_the_ready_connection_and_its_answers() {
+        use std::{
+            pin::Pin,
+            task::{Context, Poll, Waker},
+        };
+
+        use affine_client::remote::{OpaqueEmit, OpaqueEventHub, OpaqueReady};
+
+        use crate::sync::is_reserved_event;
+
+        fn emit_poll(emit: &mut OpaqueEmit) -> Poll<RemoteResult<Value>> {
+            Pin::new(emit).poll(&mut Context::from_waker(Waker::noop()))
+        }
+        fn ready_poll(ready: &mut OpaqueReady) -> Poll<u64> {
+            Pin::new(ready).poll(&mut Context::from_waker(Waker::noop()))
+        }
+        let failed = Poll::Ready(Err(RemoteError::TransientNetwork));
+        let hub = OpaqueEventHub::new(is_reserved_event);
+        let mut peer = LegacyDocumentPeer::new(
+            scope(),
+            SpaceKind::Workspace("ws".into()),
+            IdConverter::new("ws"),
+        )
+        .with_opaque_events(hub.link(&scope(), "ws"));
+        for reserved in ["space:broadcast-doc-updates", "disconnect", ""] {
+            assert!(hub.subscribe(&scope(), "ws", reserved).is_err());
+        }
+        let sub = hub.subscribe(&scope(), "ws", "custom").unwrap();
+        assert_eq!(
+            emit_poll(&mut hub.emit(&scope(), "ws", "custom", json!(0))),
+            failed
+        );
+        start(&mut peer, 100);
+        let (initial, _) = next_request(&mut peer, SPACE_JOIN_BATCH);
+        assert_eq!(hub.ready_connection(&scope(), "ws"), None);
+        joined(&mut peer, initial, 110);
+        assert_eq!(peer.drain_events(), vec![PeerSyncEvent::Ready]);
+        assert_eq!(hub.ready_connection(&scope(), "ws"), Some(1));
+
+        // A custom event passes to the subscriber, and its answer goes out once.
+        feed(&mut peer, r#"4212["custom",{"n":1}]"#, 120);
+        feed(&mut peer, r#"42["unheard",{}]"#, 121);
+        assert!(peer.drain_events().is_empty());
+        let message = sub.try_next().expect("the custom event");
+        assert_eq!(
+            (message.event.as_str(), message.payload),
+            ("custom", json!({"n": 1}))
+        );
+        assert!(sub.try_next().is_none());
+        assert!(message.ack.expect("the server waits").reply(json!("ok")));
+        peer.on_input(PeerInput::Tick, 122).unwrap();
+        assert_eq!(text_frames(&mut peer), vec![r#"4312["ok"]"#.to_owned()]);
+        peer.on_input(PeerInput::Tick, 123).unwrap();
+        assert!(text_frames(&mut peer).is_empty());
+
+        // An emit gets the answer with its ACK ID, or fails after the ACK timeout. A dropped
+        // emit never goes out.
+        let mut answered = hub.emit(&scope(), "ws", "custom:ask", json!({"a": 1}));
+        drop(hub.emit(&scope(), "ws", "custom:dropped", json!(0)));
+        peer.on_input(PeerInput::Tick, 130).unwrap();
+        let sent = text_frames(&mut peer);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let (request, body) = sent[0]
+            .strip_prefix("42")
+            .and_then(|frame| frame.split_once('['))
+            .map(|(id, body)| {
+                let data: Value = serde_json::from_str(&format!("[{body}")).unwrap();
+                (id.parse::<u64>().unwrap(), data)
+            })
+            .unwrap();
+        assert_eq!(body, json!(["custom:ask", {"a": 1}]));
+        let mut expired = hub.emit(&scope(), "ws", "custom:ask", json!(2));
+        peer.on_input(PeerInput::Tick, 131).unwrap();
+        assert!(emit_poll(&mut answered).is_pending());
+        ack(&mut peer, request, json!({"r": 2}), 140);
+        assert!(peer.drain_events().is_empty());
+        assert_eq!(emit_poll(&mut answered), Poll::Ready(Ok(json!({"r": 2}))));
+        peer.on_input(PeerInput::Tick, 131 + 14_999).unwrap();
+        assert!(emit_poll(&mut expired).is_pending());
+        peer.on_input(PeerInput::Tick, 131 + 15_000).unwrap();
+        assert_eq!(emit_poll(&mut expired), failed);
+
+        // A lost connection fails the waiting emit at once, and its events take no answer.
+        let t = 20_000;
+        feed(&mut peer, r#"4213["custom",{}]"#, t);
+        peer.drain_events();
+        let late = sub.try_next().unwrap().ack.unwrap();
+        let mut lost = hub.emit(&scope(), "ws", "custom:ask", json!(3));
+        peer.on_input(PeerInput::Tick, t + 1).unwrap();
+        text_frames(&mut peer);
+        let mut reconnected = hub.wait_ready(&scope(), "ws", Some(1));
+        peer.on_input(PeerInput::TransportLost("gone"), t + 2)
+            .unwrap();
+        assert_eq!(emit_poll(&mut lost), failed);
+        assert_eq!(hub.ready_connection(&scope(), "ws"), None);
+        assert!(!late.reply(json!("late")));
+        assert!(ready_poll(&mut reconnected).is_pending());
+
+        // The next connection is ready under a new number.
+        text_frames(&mut peer);
+        peer.on_input(PeerInput::Tick, t + 60_000).unwrap();
+        assert!(
+            std::iter::from_fn(|| peer.next_transport_action())
+                .any(|action| matches!(action, PeerTransportAction::Open { .. }))
+        );
+        peer.on_input(PeerInput::Opened, t + 60_001).unwrap();
+        feed(
+            &mut peer,
+            r#"0{"sid":"eio2","upgrades":[],"pingInterval":25000,"pingTimeout":20000}"#,
+            t + 60_002,
+        );
+        feed(&mut peer, r#"40{"sid":"socket2"}"#, t + 60_003);
+        let (rejoin, _) = next_request(&mut peer, SPACE_JOIN_BATCH);
+        joined(&mut peer, rejoin, t + 60_004);
+        peer.drain_events();
+        assert_eq!(ready_poll(&mut reconnected), Poll::Ready(2));
     }
 
     #[test]

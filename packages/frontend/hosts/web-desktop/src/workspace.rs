@@ -6,8 +6,10 @@ use std::{
 };
 
 use affine_client::{
-    ClientError, ClientResult, WorkspaceSession, WorkspaceSyncStatus, auth::AuthEffect,
-    enable_cloud::SourceFuture, remote::RemoteError,
+    ClientError, ClientResult, WorkspaceSession, WorkspaceSyncStatus,
+    auth::AuthEffect,
+    enable_cloud::SourceFuture,
+    remote::{OpaqueEventHub, OpaqueLinkGuard, RemoteError},
 };
 use affine_compat_v027::peer::LegacyDocumentPeer;
 use affine_desktop::{
@@ -45,6 +47,8 @@ pub(crate) struct Replica {
     socket: Socket,
     pub copy_docs: CopySubscriptions,
     pub active: bool,
+    /// The custom event link of the peer: on while the replica syncs, closed with the replica.
+    events: OpaqueLinkGuard,
     unpushed: BTreeMap<String, u64>,
     deleted: BTreeSet<String>,
     pending_ops: Array,
@@ -184,6 +188,8 @@ pub(crate) struct WebHost {
     pub notices: SessionNotices,
     pub copy: CopyHost,
     pub sign_out_copies: Vec<WebSignOutCopy>,
+    /// The custom events of the connections of every replica.
+    pub opaque_events: OpaqueEventHub,
 }
 
 impl DesktopCloudHost for WebHost {
@@ -203,6 +209,7 @@ impl DesktopCloudHost for WebHost {
                             let mut session =
                                 replica.session.lock().map_err(Replica::lock_error)?;
                             replica.active = true;
+                            replica.events.set_enabled(true);
                             let _ = replica.socket.resume(&mut session, now);
                         }
                     }
@@ -221,6 +228,7 @@ impl DesktopCloudHost for WebHost {
                             && workspace_id.as_ref().is_none_or(|wanted| wanted == id)
                         {
                             replica.active = false;
+                            replica.events.set_enabled(false);
                             let mut session =
                                 replica.session.lock().map_err(Replica::lock_error)?;
                             replica.socket.stop(&mut session, now)?;
@@ -341,11 +349,14 @@ impl DesktopCloudHost for WebHost {
                     now,
                 )?;
                 let control = PeerControl::default();
+                let link = self.opaque_events.link(scope, id);
+                let events = link.guard();
                 let peer = LegacyDocumentPeer::new(
                     scope.clone(),
                     SpaceKind::Workspace(id.into()),
                     IdConverter::new(id),
-                );
+                )
+                .with_opaque_events(link);
                 let mut socket = Socket::new(io.clone(), scope.origin.as_str());
                 {
                     let mut session = replica.session.lock().map_err(Replica::lock_error)?;
@@ -367,6 +378,7 @@ impl DesktopCloudHost for WebHost {
                         socket,
                         copy_docs: CopySubscriptions::default(),
                         active: true,
+                        events,
                         unpushed,
                         deleted,
                         pending_ops: Array::new(),
@@ -426,6 +438,7 @@ impl DesktopCloudHost for WebHost {
         for ((scope, id), replica) in replicas.iter_mut() {
             if replica.active && cookie.as_deref() != Some(scope.user_id.as_str()) {
                 replica.active = false;
+                replica.events.set_enabled(false);
                 let error = if cookie.is_some() {
                     RemoteError::PermissionRevoked
                 } else {

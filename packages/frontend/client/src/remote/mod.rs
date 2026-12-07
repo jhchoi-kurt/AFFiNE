@@ -11,6 +11,7 @@ mod error;
 mod history;
 mod members;
 mod notifications;
+mod opaque;
 mod probe;
 mod public_reader;
 mod publication;
@@ -55,6 +56,11 @@ pub use members::{
 pub use notifications::{
     Notification, NotificationDocMode, NotificationInboxSession, NotificationKind,
     NotificationLevel, NotificationTarget, NotificationsPort,
+};
+pub use opaque::{
+    MAX_QUEUED_EVENTS, OpaqueEmit, OpaqueEventAck, OpaqueEventHub, OpaqueEventLink,
+    OpaqueEventMessage, OpaqueEventSubscription, OpaqueLinkGuard, OpaqueOutbound, OpaqueReady,
+    OpaqueReply, ReservedEvent,
 };
 pub use probe::{
     MIN_SUPPORTED_SERVER_VERSION, ServerProbe, ServerProbePort, ensure_supported_server_version,

@@ -215,6 +215,7 @@ impl NativeCloud {
                 local_copy_host: None,
                 blob_management: Some(self.blob_management_ports()),
                 stream_ports: Some(self.stream_ports()),
+                opaque_events: Some(shared.opaque_events.clone()),
             },
             cx,
         );

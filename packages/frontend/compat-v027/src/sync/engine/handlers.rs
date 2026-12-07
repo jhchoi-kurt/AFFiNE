@@ -2,6 +2,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::Value;
 
 use super::awareness::{BROADCAST_AWARENESS, COLLECT_AWARENESS};
+use super::opaque::is_reserved_event;
 use super::{
     BroadcastDocInvalidationMessage, BroadcastDocUpdatesMessage, DeferredAfterJoin, EngineIoOutput,
     InFlightRequest, JoinSpaceBatchEntry, JoinSpaceBatchMessage, LoadDocMessage,
@@ -199,11 +200,11 @@ impl SpaceSyncEngine {
                 self.handle_disconnect("socket.io disconnect", now_ms);
             }
             SocketIoEvent::Event {
+                ack_id,
                 event: name,
                 payload,
-                ..
             } => {
-                self.handle_server_event(&name, payload);
+                self.handle_server_event(&name, payload, ack_id);
             }
             SocketIoEvent::Ack { ack_id, payload } => {
                 self.handle_ack(ack_id, payload, now_ms);
@@ -211,7 +212,7 @@ impl SpaceSyncEngine {
         }
     }
 
-    fn handle_server_event(&mut self, name: &str, payload: Value) {
+    fn handle_server_event(&mut self, name: &str, payload: Value, ack_id: Option<u64>) {
         match name {
             SPACE_BROADCAST_DOC_UPDATES => {
                 if let Ok(msg) = serde_json::from_value::<BroadcastDocUpdatesMessage>(payload) {
@@ -253,7 +254,12 @@ impl SpaceSyncEngine {
                 }
             }
             BROADCAST_AWARENESS | COLLECT_AWARENESS => self.receive_awareness(name, payload),
-            _ => {}
+            _ if is_reserved_event(name) => {}
+            _ => self.events.push(SpaceSyncEvent::OpaqueEvent {
+                ack_id,
+                event: name.to_owned(),
+                payload,
+            }),
         }
     }
 

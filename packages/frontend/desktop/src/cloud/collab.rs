@@ -9,7 +9,7 @@ use affine_client::{
         BlobManagementPort, ByteStreamPort, CommentsPort, DocHistoryEntry, DocHistoryPort,
         DocHistorySnapshot, DocPublicationPort, DocShareState, InviteLinkInfo, InviteLinkTtl,
         InviteOutcome, InvitePreview, InviteToken, MemberInviteStatus, NotificationsPort,
-        PublicDocReader, RemoteWorkspace, WorkspaceCapabilities, WorkspaceMember,
+        OpaqueEventHub, PublicDocReader, RemoteWorkspace, WorkspaceCapabilities, WorkspaceMember,
         WorkspaceMembersPort,
     },
 };
@@ -66,6 +66,9 @@ pub struct DesktopCollabPorts {
     pub blob_management: Option<BlobManagementPorts>,
     /// The streamed responses that an app root reads through `WindowContributions`.
     pub stream_ports: Option<StreamPorts>,
+    /// The custom events of the workspace connections, which an app root reads through
+    /// `WindowContributions`.
+    pub opaque_events: Option<OpaqueEventHub>,
 }
 
 /// Owned runtime ports for authenticated collaboration flows.
@@ -80,6 +83,7 @@ pub(crate) struct DesktopCollabRuntime {
     pub(crate) local_copy_host: Option<Box<dyn DesktopLocalCopyHost>>,
     pub(crate) blob_management: Option<BlobManagementPorts>,
     pub(crate) stream_ports: Option<StreamPorts>,
+    pub(crate) opaque_events: Option<OpaqueEventHub>,
     pub(crate) catalog_changes: BTreeMap<(AccountScope, String), Option<RemoteWorkspace>>,
     pub(crate) catalog_observer: Option<ui::Subscription>,
 }

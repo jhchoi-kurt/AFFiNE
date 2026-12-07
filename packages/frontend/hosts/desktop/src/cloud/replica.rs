@@ -20,7 +20,8 @@ use std::{
 
 use affine_client::{
     ClientError, ClientResult, HostBridge, HostKind, SqliteSyncHost, SqliteWorkspaceStore,
-    WorkspaceSession, WorkspaceSyncStatus, remote::RemoteError,
+    WorkspaceSession, WorkspaceSyncStatus,
+    remote::{OpaqueEventLink, OpaqueLinkGuard, RemoteError},
 };
 use affine_compat_v027::peer::LegacyDocumentPeer;
 use affine_desktop::doc_store::{PendingUpdates, merge_pending_updates};
@@ -97,6 +98,9 @@ pub(crate) struct Replica {
     epoch: Arc<AtomicU64>,
     /// The tick that runs on the runtime.
     tick: Option<Tick>,
+    /// The custom event link of the peer: on while the replica syncs, closed with the replica,
+    /// also while a window still holds the session.
+    events: Option<OpaqueLinkGuard>,
 }
 
 fn lock_error<T>(_: T) -> ClientError {
@@ -115,9 +119,11 @@ impl Replica {
         scope: AccountScope,
         workspace_id: String,
         sockets: SocketHost,
+        events: Option<OpaqueEventLink>,
         runtime: Handle,
         now_ms: i64,
     ) -> ClientResult<Self> {
+        let guard = events.as_ref().map(OpaqueEventLink::guard);
         let client_id = blocksuite_playground_doc::try_random_client_id()
             .map_err(|error| ClientError::Store(format!("making a client ID: {error}")))?;
         let task = {
@@ -150,7 +156,7 @@ impl Replica {
                         now_ms,
                     )
                     .await?;
-                LegacyDocumentPeer::bind_workspace(&mut session)?;
+                LegacyDocumentPeer::bind_workspace_with_events(&mut session, events)?;
                 Ok::<_, ClientError>((store, session))
             })
         };
@@ -173,12 +179,19 @@ impl Replica {
             active: false,
             epoch: Arc::default(),
             tick: None,
+            events: guard,
         })
     }
 
     /// Start a new sync epoch. A tick of an earlier epoch does nothing and reports nothing.
     fn next_epoch(&self) -> u64 {
         self.epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn set_events_enabled(&self, enabled: bool) {
+        if let Some(events) = &self.events {
+            events.set_enabled(enabled);
+        }
     }
 
     /// Install the access token and connect the document peer.
@@ -189,12 +202,14 @@ impl Replica {
         session.refresh_sync_credentials(&mut *sockets, &self.url, token, now_ms)?;
         session.connect_sync(&mut *sockets, &self.url, now_ms)?;
         self.active = true;
+        self.set_events_enabled(true);
         Ok(())
     }
 
     /// Stop sync and close the socket. Pending updates stay in the replica.
     pub(crate) fn stop(&mut self, now_ms: i64) -> ClientResult<()> {
         self.active = false;
+        self.set_events_enabled(false);
         self.next_epoch();
         let mut session = self.session.lock().map_err(lock_error)?;
         let mut sockets = lock(&self.sockets);

@@ -179,6 +179,7 @@ fn a_replica_open_that_its_caller_drops_closes_its_database() {
         scope("alice"),
         "ws".into(),
         SocketHost::new(server, "install".into()),
+        None,
         paused.handle().clone(),
         NOW,
     ));
@@ -366,5 +367,49 @@ fn a_tick_that_waits_while_sync_stops_sends_nothing() {
     assert_eq!(pushed.len(), before, "{pushed:?}");
     assert!(pushed.iter().all(|(_, doc)| doc != &page));
     replica.close(NOW).expect("close");
+    std::fs::remove_dir_all(dir).expect("clean up");
+}
+
+#[test]
+fn the_custom_event_link_of_a_replica_follows_its_sync_and_closes_with_it() {
+    let dir = fresh_dir("opaque-link");
+    let runtime = runtime();
+    let server = Arc::new(Server::default());
+    let mut host = NativeCloudHost(shared(&dir, &runtime, &server));
+    let events = host.0.opaque_events.clone();
+    let alice = scope("alice");
+    let refused = |events: &affine_client::remote::OpaqueEventHub| {
+        let mut emit = events.emit(&alice, "ws", "custom", serde_json::json!(1));
+        std::pin::Pin::new(&mut emit)
+            .poll(&mut TaskContext::from_waker(&noop_waker()))
+            .is_ready()
+    };
+    resume(&mut host, "alice", "alice-token");
+    let workspace = block_on(host.open_workspace(&alice, "ws")).expect("open");
+    settle(&mut host, &server);
+    let first = events.ready_connection(&alice, "ws").expect("ready");
+    assert!(!refused(&events));
+
+    block_on(host.apply_account_effect(
+        AuthEffect::StopSync {
+            scope: alice.clone(),
+            workspace_id: Some("ws".into()),
+        },
+        NOW,
+    ))
+    .expect("stop");
+    assert_eq!(events.ready_connection(&alice, "ws"), None);
+    assert!(refused(&events));
+    resume(&mut host, "alice", "alice-token");
+    settle(&mut host, &server);
+    let second = events.ready_connection(&alice, "ws").expect("ready again");
+    assert_ne!(second, first);
+
+    // A closed replica takes no more sends, also while the window still holds its session.
+    host.0.close_all().expect("close");
+    assert!(Arc::strong_count(&workspace.session) >= 1);
+    assert_eq!(events.ready_connection(&alice, "ws"), None);
+    assert!(refused(&events));
+    drop(workspace);
     std::fs::remove_dir_all(dir).expect("clean up");
 }

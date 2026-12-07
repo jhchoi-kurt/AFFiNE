@@ -54,11 +54,13 @@ mod mount {
     use affine_client::{
         host::PlatformKind,
         remote::{
-            BlobManagementPort, ByteStreamPort, PublicDocAddress, PublicDocBlob, PublicDocBundle,
-            PublicDocHead, PublicDocReader, RemoteFuture,
+            BlobManagementPort, ByteStreamPort, OpaqueEventHub, PublicDocAddress, PublicDocBlob,
+            PublicDocBundle, PublicDocHead, PublicDocReader, RemoteFuture,
         },
     };
-    use affine_compat_v027::{CompatV027PublicReader, api_client::ApiClientKind};
+    use affine_compat_v027::{
+        CompatV027PublicReader, api_client::ApiClientKind, sync::is_reserved_event,
+    };
     use affine_desktop::{
         cloud::{
             CanonicalOrigin, DesktopAuthCallback, DesktopCloud, DesktopCollabPorts,
@@ -205,6 +207,7 @@ mod mount {
                     let services =
                         || CookiePorts::new(http.clone(), origin.clone(), notices.clone());
                     let replicas = Replicas::default();
+                    let opaque_events = OpaqueEventHub::new(is_reserved_event);
                     let host = WebHost {
                         browser: browser.clone(),
                         origin: origin.to_string(),
@@ -217,6 +220,7 @@ mod mount {
                             replicas: replicas.clone(),
                         },
                         sign_out_copies: Vec::new(),
+                        opaque_events: opaque_events.clone(),
                     };
                     let vault = CookieVault {
                         vault: browser.vault(),
@@ -248,6 +252,7 @@ mod mount {
                             Box::new(CookiePorts::new(http, origin, notices))
                                 as Box<dyn ByteStreamPort>
                         }));
+                        ports.opaque_events = Some(opaque_events);
                         ports.local_copy_host = Some(Box::new(CopyHost {
                             sink: browser.local_copy(),
                             browser: browser.clone(),

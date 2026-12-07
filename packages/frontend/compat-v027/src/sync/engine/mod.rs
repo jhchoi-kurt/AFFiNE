@@ -2,8 +2,11 @@ mod acks;
 mod awareness;
 mod deletes;
 mod handlers;
+mod opaque;
 mod push;
 mod subscriptions;
+
+pub use opaque::is_reserved_event;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -19,7 +22,7 @@ use super::{
     SPACE_BROADCAST_DOC_INVALIDATION, SPACE_BROADCAST_DOC_UPDATES, SPACE_DELETE_DOC,
     SPACE_DOC_LIFECYCLE, SPACE_JOIN_BATCH, SPACE_JOIN_BATCH_LIMIT, SPACE_LEAVE_BATCH,
     SPACE_LOAD_DOC, SPACE_LOAD_DOC_TIMESTAMPS, SPACE_PUSH_DOC_UPDATE, SocketIoClient,
-    SocketIoEvent, SpaceType, TransportMode, WebsocketErrorBody, WebsocketResponse,
+    SocketIoEvent, SocketIoPacket, SpaceType, TransportMode, WebsocketErrorBody, WebsocketResponse,
 };
 use crate::{
     error::{StoreError, StoreResult},
@@ -245,6 +248,18 @@ pub enum SpaceSyncEvent {
     Disconnected {
         reason: String,
         next_reconnect_ms: i64,
+    },
+    /// A server event that the document protocol does not handle (see [`is_reserved_event`]).
+    OpaqueEvent {
+        ack_id: Option<u64>,
+        event: String,
+        payload: Value,
+    },
+    /// An answer that no request of the engine waits for, such as the answer to
+    /// [`SpaceSyncEngine::emit_opaque`].
+    OpaqueAck {
+        ack_id: u64,
+        payload: Value,
     },
 }
 

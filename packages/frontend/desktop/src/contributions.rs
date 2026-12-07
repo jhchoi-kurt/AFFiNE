@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use affine_client::remote::OpaqueEventHub;
 use affine_store::AccountScope;
 use ui::{AnyView, App, AppContext as _, Entity};
 use ui_tokens::{ThemeMode, icons::IconDef};
@@ -79,6 +80,13 @@ impl WindowContributions<'_> {
     /// attached none. A tab keeps it and makes a port when it opens a stream.
     pub fn stream_ports(&self) -> Option<StreamPorts> {
         self.shell.collab_runtime.stream_ports.clone()
+    }
+
+    /// The custom events of the workspace connections of the signed-in accounts, or `None`
+    /// when the host attached none. A tab subscribes for its account, answers events, and
+    /// sends events on the connection of its workspace.
+    pub fn opaque_events(&self) -> Option<OpaqueEventHub> {
+        self.shell.collab_runtime.opaque_events.clone()
     }
 
     /// The theme of this shell, for the views of contributed tabs.
@@ -496,5 +504,53 @@ mod tests {
             );
             assert_eq!(MADE_PORTS.with(Cell::get), made);
         }
+    }
+
+    #[test]
+    fn window_contributions_give_the_opaque_events_that_the_host_attached() {
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+        let read = || {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| {
+                        WindowContributions { shell }.opaque_events()
+                    })
+                    .unwrap()
+            })
+        };
+        assert!(read().is_none());
+        let hub = OpaqueEventHub::new(|name| name.starts_with("kept:"));
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell.attach_collab_ports(
+                        crate::cloud::DesktopCollabPorts {
+                            opaque_events: Some(hub.clone()),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                })
+                .unwrap()
+        });
+        // The window gets the hub of the host, so a subscription there takes host events.
+        let events = read().expect("opaque events");
+        let scope = AccountScope {
+            origin: affine_store::CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+            user_id: "alice".into(),
+        };
+        let subscription = events.subscribe(&scope, "ws", "custom").unwrap();
+        assert_eq!(hub.subscriber_count(), 1);
+        let payload = serde_json::json!({ "n": 1 });
+        let link = hub.link(&scope, "ws");
+        link.set_ready(1);
+        assert!(link.deliver(1, "custom", payload.clone(), None));
+        assert_eq!(
+            subscription.try_next().map(|message| message.payload),
+            Some(payload)
+        );
+        drop(subscription);
+        assert_eq!(hub.subscriber_count(), 0);
     }
 }

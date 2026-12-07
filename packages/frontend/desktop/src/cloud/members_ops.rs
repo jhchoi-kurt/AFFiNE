@@ -29,6 +29,7 @@ impl DesktopShellView {
         self.collab_runtime.local_copy_host = ports.local_copy_host;
         self.collab_runtime.blob_management = ports.blob_management;
         self.collab_runtime.stream_ports = ports.stream_ports;
+        self.collab_runtime.opaque_events = ports.opaque_events;
         self.public_reader_runtime.set_reader(ports.public_reader);
         self.collab_runtime.catalog_observer = Some(cx.observe(&cx.entity(), |shell, _, cx| {
             if shell.apply_collab_catalog_changes() {

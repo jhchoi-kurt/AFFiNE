@@ -24,6 +24,8 @@ impl SpaceSyncEngine {
             .map(|pending| pending.request)
             .or_else(|| self.pending_delete_ack(ack_id));
         let Some(request) = request else {
+            self.events
+                .push(SpaceSyncEvent::OpaqueAck { ack_id, payload });
             return;
         };
 

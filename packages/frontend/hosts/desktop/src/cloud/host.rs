@@ -8,9 +8,13 @@
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
 
 use affine_client::{
-    ClientError, ClientResult, auth::AuthEffect, enable_cloud::SourceFuture, remote::RemoteError,
+    ClientError, ClientResult,
+    auth::AuthEffect,
+    enable_cloud::SourceFuture,
+    remote::{OpaqueEventHub, RemoteError},
     search::BlockSearchHit,
 };
+use affine_compat_v027::sync::is_reserved_event;
 use affine_desktop::cloud::{
     AccountScope, DesktopCloudHost, DesktopCloudWorkspace, DesktopMigration,
     cloud_shell_workspace_id, web_replica::web_cloud_bucket,
@@ -47,6 +51,8 @@ pub struct CloudShared {
     discards: RefCell<BTreeMap<AccountScope, u64>>,
     /// Block search of the replicas. Each index file is beside its replica database.
     search: BlockSearchService,
+    /// The custom events of the connections of every replica.
+    pub(crate) opaque_events: OpaqueEventHub,
 }
 
 impl CloudShared {
@@ -69,6 +75,7 @@ impl CloudShared {
             replicas: RefCell::default(),
             opening: RefCell::default(),
             discards: RefCell::default(),
+            opaque_events: OpaqueEventHub::new(is_reserved_event),
         }
     }
 
@@ -357,6 +364,7 @@ impl DesktopCloudHost for NativeCloudHost {
                         scope.clone(),
                         id.to_owned(),
                         SocketHost::new(shared.sockets.clone(), shared.installation_id.clone()),
+                        Some(shared.opaque_events.link(scope, id)),
                         shared.runtime.clone(),
                         now_ms,
                     )
