@@ -14,6 +14,8 @@ default = ["cloud-sync"]
 cloud-sync = []
 # The block index of a workspace and its file beside the workspace database.
 block-search = ["affine-block-search/index"]
+# Enable pinyin recall in the workspace block index.
+block-search-pinyin = ["block-search", "affine-block-search/pinyin"]
 
 [dependencies]
 affine-block-search = { path = "../block-search", features = ["extract"] }

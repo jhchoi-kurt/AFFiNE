@@ -5,7 +5,7 @@
 
 ## Hard boundaries
 
-- Depend only on `affine-block-search` (`extract`, `index`) and `blocksuite-playground-doc` (no default features). `scripts/check-invariants.sh` rejects every other workspace edge and checks with `cargo tree` that the Wasm build has no UI, shell, client, or store crate, and no `jieba-rs`, `zstd-sys`, or `include-flate`.
+- Depend only on `affine-block-search` (`extract`, `index`, `pinyin`) and `blocksuite-playground-doc` (no default features). `scripts/check-invariants.sh` rejects every other workspace edge and checks with `cargo tree` that the Wasm build has no UI, shell, client, or store crate, and no `jieba-rs`, `zstd-sys`, or `include-flate`.
 - Keep `#![forbid(unsafe_code)]`. The module does no I/O, reads no clock, and starts no thread: the worker script reads IndexedDB and gives it the documents.
 - Export only the linear-memory ABI of the preview workers (`memory`, `prepare(len) -> ptr`, `invoke() -> len`, `output_ptr() -> ptr`). `hosts/web/src/wasm-scalar-rpc.js` calls it through a raw `WebAssembly.instantiate`, without `wasm-bindgen` glue. Keep the opcodes and fields of `src/lib.rs` and `src/frame.rs` equal to `createWasmIndexPort` in `search-worker.js`.
 - Keep one index for each store database name. Follow the plan of the native `WorkspaceBlockIndex::reconcile`: the pages of the root document outside the trash, read again when their clock differs from the indexed stamp. A page without a clock has the stamp `i64::MIN`.

@@ -355,8 +355,13 @@ mod tests {
     fn search_recalls_by_the_enabled_options_and_highlights_stored_text() {
         let text = "我们在北京看星星 and observe the violet quasar";
         let cases = [
-            (BlockIndexOptions::default(), "beijing", true),
+            (
+                BlockIndexOptions::default(),
+                "beijing",
+                cfg!(feature = "pinyin"),
+            ),
             (BlockIndexOptions::default(), "quas", true),
+            (BlockIndexOptions::default(), "quasr", true),
             (BlockIndexOptions::default(), "北京", true),
             (
                 BlockIndexOptions {
@@ -394,6 +399,27 @@ mod tests {
         let mut index = BlockIndex::new(BlockIndexOptions::default()).unwrap();
         index.replace_doc("a", 1, blocks(&[("b", text)])).unwrap();
         assert!(index.search("  ", 80).unwrap().is_empty());
+    }
+
+    #[cfg(feature = "pinyin")]
+    #[test]
+    fn pinyin_feature_recalls_chinese_text_from_pinyin_queries() {
+        let cases = [("中文搜索", "zhongwen"), ("你好世界", "nihao")];
+        for (text, query) in cases {
+            let mut enabled = BlockIndex::new(BlockIndexOptions::default()).unwrap();
+            enabled.replace_doc("a", 1, blocks(&[("b", text)])).unwrap();
+            assert_eq!(found(&enabled, query), pairs(&[("a", "b")]), "{query}");
+
+            let mut disabled = BlockIndex::new(BlockIndexOptions {
+                pinyin: false,
+                ..BlockIndexOptions::default()
+            })
+            .unwrap();
+            disabled
+                .replace_doc("a", 1, blocks(&[("b", text)]))
+                .unwrap();
+            assert!(found(&disabled, query).is_empty(), "{query}");
+        }
     }
 
     #[test]

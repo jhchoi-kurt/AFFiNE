@@ -850,17 +850,28 @@ reject_in_tree 'memory-indexer' -p affine-mobile
 reject_in_tree 'memory-indexer' "${WASM_TREE[@]}" -p affine-mobile
 C_TOOLCHAIN_PACKAGES='jieba-rs|zstd-sys|include-flate'
 reject_in_tree "$C_TOOLCHAIN_PACKAGES" -p affine-block-search --features index
+reject_in_tree "$C_TOOLCHAIN_PACKAGES" -p affine-block-search --features index,pinyin
+reject_in_tree 'pinyin' -p affine-block-search --features index
+reject_in_tree 'pinyin' -p affine-client --features block-search
+reject_in_tree 'pinyin' -p affine-mobile --features block-search
 for host in affine-desktop-host affine-ios-host affine-android-host; do
   reject_in_tree "$C_TOOLCHAIN_PACKAGES" -p "$host"
   [[ -n "$(tree_matches 'memory-indexer' -p "$host")" ]] \
     || fail "$host must have memory-indexer for block search"
 done
+for mobile_host in affine-ios-host affine-android-host; do
+  reject_in_tree 'pinyin' -p "$mobile_host"
+done
+[[ -n "$(tree_matches 'pinyin' -p affine-desktop-host)" ]] \
+  || fail "affine-desktop-host must have pinyin for block search"
 # The Web Desktop search worker is the only Wasm build with the index. It has no UI, no shell,
 # and no C toolchain package. CI keeps its optimized gzip-9 size at or below 720 KiB.
 reject_in_tree "ui|ui-kit|playground|affine-desktop|affine-client|affine-store|wgpu|$C_TOOLCHAIN_PACKAGES" \
   "${WASM_TREE[@]}" -p affine-web-search-worker
 [[ -n "$(tree_matches 'memory-indexer' "${WASM_TREE[@]}" -p affine-web-search-worker)" ]] \
   || fail "affine-web-search-worker must have memory-indexer for block search"
+[[ -n "$(tree_matches 'pinyin' "${WASM_TREE[@]}" -p affine-web-search-worker)" ]] \
+  || fail "affine-web-search-worker must have pinyin for block search"
 
 echo "==> Checking workflow YAML validity"
 if [ -f "$REPO_ROOT/.github/workflows/native-playground.yml" ] && [ -f "$REPO_ROOT/.github/workflows/build-test.yml" ]; then

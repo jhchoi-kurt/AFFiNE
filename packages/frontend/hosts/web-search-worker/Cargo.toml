@@ -13,7 +13,7 @@ crate-type = ["rlib", "cdylib"]
 workspace = true
 
 [dependencies]
-affine-block-search = { path = "../../block-search", features = ["extract", "index"] }
+affine-block-search = { path = "../../block-search", features = ["extract", "index", "pinyin"] }
 blocksuite-playground-doc = { path = "../../../../blocksuite/crates/doc", default-features = false }
 wasm-bindgen.workspace = true
 

@@ -19,7 +19,7 @@ entry = []
 workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-affine-client = { path = "../../client", features = ["block-search"] }
+affine-client = { path = "../../client", features = ["block-search-pinyin"] }
 affine-compat-v027 = { path = "../../compat-v027" }
 affine-desktop = { path = "../../desktop" }
 affine-store = { path = "../../../common/store" }
