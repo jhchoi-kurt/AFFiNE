@@ -20,8 +20,8 @@ pub(crate) use properties::render_doc_info_body;
 use reorder::{ReorderList, frame_order_updates, write_frame_order};
 
 use ui::{
-    Anchor, AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Stateful,
+    Anchor, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, Entity, FontWeight,
+    Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Stateful,
     StatefulInteractiveElement, Styled, Window, anchored, canvas, div, point, px, svg,
 };
 use ui_tokens::{
@@ -35,7 +35,7 @@ pub(super) use super::{
 };
 use crate::{
     CLOSE_ICON_SVG, DesktopFlexExt, DesktopPalette, DesktopRoute, INFO_ICON_SVG, JOURNAL_ICON_SVG,
-    doc_store::DesktopDocStore,
+    SidebarTabPlacement,
     peek_view::{TOOLTIP_GAP, tooltip_bubble},
     workbench::{DesktopShellView, DocInspectorTab},
 };
@@ -119,7 +119,11 @@ pub(super) fn effective_tab(
     }
 }
 
-fn tab_meta(tab: DocInspectorTab) -> (&'static str, &'static str, &'static [u8]) {
+fn tab_meta(
+    tab: DocInspectorTab,
+    shell: &Entity<DesktopShellView>,
+    app: &App,
+) -> (&'static str, &'static str, &'static [u8]) {
     match tab {
         DocInspectorTab::Info => ("desktop.inspector.tab.info", "Properties", INFO_ICON_SVG),
         DocInspectorTab::Journal => ("desktop.inspector.tab.journal", "Journal", JOURNAL_ICON_SVG),
@@ -134,25 +138,36 @@ fn tab_meta(tab: DocInspectorTab) -> (&'static str, &'static str, &'static [u8])
             ui_tokens::icons::COMMENT.svg.as_bytes(),
         ),
         DocInspectorTab::Frame => ("desktop.inspector.tab.frame", "Frame", FRAME.svg.as_bytes()),
+        DocInspectorTab::Contributed(id) => shell
+            .read(app)
+            .contributions
+            .tab(id)
+            .map_or((id, id, &[]), |tab| {
+                (id, tab.label, tab.icon.svg.as_bytes())
+            }),
     }
 }
 
 pub(crate) fn render_doc_inspector(
     tab: DocInspectorTab,
     doc_id: Option<&str>,
-    store: &DesktopDocStore,
+    shell: &mut DesktopShellView,
     palette: DesktopPalette,
     cx: &mut Context<DesktopShellView>,
 ) -> impl IntoElement {
     let journal_picker = (doc_id.is_none() || tab == DocInspectorTab::Journal)
         .then(|| super::journals::journal_month_picker(palette, cx).into_any_element());
+    let workspace_id = shell.state.store.active_workspace().id.clone();
+    let scope = doc_id.map(|doc| shell.doc_scope(doc));
+    let contributed = shell.contributions.sidebar_view(tab, scope, cx);
     ui::ViewElement::new(RightSidebar {
         tab,
         doc_id: doc_id.map(ToOwned::to_owned),
-        workspace_id: store.active_workspace().id.clone(),
+        workspace_id,
         palette,
         shell: cx.entity(),
         journal_picker,
+        contributed,
     })
 }
 
@@ -163,6 +178,7 @@ struct RightSidebar {
     palette: DesktopPalette,
     shell: Entity<DesktopShellView>,
     journal_picker: Option<AnyElement>,
+    contributed: Option<AnyView>,
 }
 
 impl RenderOnce for RightSidebar {
@@ -177,8 +193,19 @@ impl RenderOnce for RightSidebar {
             .clone();
         let doc_id = self.doc_id.as_deref().or_else(|| route.doc_id());
         let mut tabs = available_tabs(&route).to_vec();
-        if doc_id.is_some_and(|doc| self.shell.read(app).comments_available(doc)) {
-            tabs.push(DocInspectorTab::Comments);
+        if let Some(doc) = doc_id {
+            let shell = self.shell.read(app);
+            if shell.comments_available(doc) {
+                tabs.push(DocInspectorTab::Comments);
+            }
+            let scope = shell.doc_scope(doc);
+            let contributed = |placement| {
+                (shell.contributions.shown_tabs(&scope, placement, app))
+                    .map(|tab| DocInspectorTab::Contributed(tab.id))
+                    .collect::<Vec<_>>()
+            };
+            tabs.splice(0..0, contributed(SidebarTabPlacement::BeforeBuiltIn));
+            tabs.extend(contributed(SidebarTabPlacement::AfterBuiltIn));
         }
         let effective = tabs
             .contains(&self.tab)
@@ -228,6 +255,13 @@ impl RenderOnce for RightSidebar {
                 })
                 .into_any_element()
             }
+            (Some(DocInspectorTab::Contributed(_)), Some(_)) => div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .children(self.contributed)
+                .into_any_element(),
             (Some(DocInspectorTab::Journal), _) => {
                 let mut body = div().flex().flex_col().gap(px(10.0)).w_full();
                 if let Some(picker) = self.journal_picker {
@@ -267,8 +301,10 @@ impl RenderOnce for RightSidebar {
                 .rounded(px(8.0))
                 .bg(switcher.track_bg);
             for target in tabs {
+                let meta = tab_meta(target, &self.shell, app);
                 track = track.child(inspector_tab_btn(
                     target,
+                    meta,
                     effective,
                     switcher,
                     self.shell.clone(),
@@ -310,11 +346,11 @@ impl RenderOnce for RightSidebar {
 
 fn inspector_tab_btn(
     target: DocInspectorTab,
+    (id, label, icon): (&'static str, &'static str, &'static [u8]),
     current: Option<DocInspectorTab>,
     style: SwitcherStyle,
     shell: Entity<DesktopShellView>,
 ) -> Stateful<Div> {
-    let (id, label, icon) = tab_meta(target);
     let active = current == Some(target);
     let anchor = Rc::new(Cell::new(Bounds::default()));
     let anchor_capture = anchor.clone();

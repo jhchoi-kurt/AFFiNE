@@ -446,6 +446,7 @@ pub fn seed_showcase_state(
         export: Default::default(),
         cloud: Default::default(),
         collab: Default::default(),
+        context_actions: Vec::new(),
     };
     // The seeded query reads as typed: the caret sits after it.
     let end = state.search_query.encode_utf16().count();

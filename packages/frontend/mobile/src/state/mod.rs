@@ -271,6 +271,8 @@ pub struct MobileAppState {
     pub cloud: CloudShellState,
     pub collab: CollabState,
     pub(crate) export: crate::export::ExportState,
+    /// Contributed rows of the `DocActions` sheet, after the built-in rows before `Export`.
+    pub(crate) context_actions: Vec<DocAction>,
 }
 
 impl MobileAppState {

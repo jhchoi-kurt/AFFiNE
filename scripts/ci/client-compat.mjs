@@ -128,7 +128,7 @@ export function checkZeroAiWorkspaceCoverage(
   manifestSource,
   roots = zeroAiRoots
 ) {
-  const match = /\bmembers\s*=\s*\[([\s\S]*?)\]/.exec(manifestSource);
+  const match = /^members\s*=\s*\[([\s\S]*?)\]/m.exec(manifestSource);
   if (!match) {
     return ['packages/frontend/Cargo.toml: missing workspace members list'];
   }

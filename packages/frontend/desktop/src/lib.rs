@@ -9,6 +9,7 @@
 
 pub mod cloud;
 mod confirm_modal;
+pub mod contributions;
 mod dnd;
 pub mod doc_store;
 pub use affine_client::draft_store;
@@ -39,6 +40,10 @@ use ui_tokens::{DARK_THEME, LIGHT_THEME, Rgba, ThemeMode, ThemeTokens};
 #[cfg(not(target_arch = "wasm32"))]
 use ui_tokens::{bundled_font_bytes, bundled_script_font_bytes};
 
+pub use contributions::{
+    CONTRIBUTED_ID_PREFIX, DocScope, ShellConfigure, SidebarTab, SidebarTabPlacement,
+    WindowContributions,
+};
 pub use doc_store::{
     DerivedWork, DesktopCollection, DesktopDocMeta, DesktopDocStore, DesktopWorkspace,
     WorkspaceKind,

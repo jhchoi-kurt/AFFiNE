@@ -20,7 +20,7 @@ pub(crate) struct ShellLaunch {
     pub(crate) today: String,
     pub(crate) dark: bool,
     /// Extra composition that the app root runs on the new shell.
-    pub(crate) configure: Option<crate::ShellConfigure>,
+    pub(crate) configure: Option<affine_mobile::ShellConfigure>,
 }
 
 impl ShellLaunch {

@@ -199,6 +199,8 @@ pub(super) fn perform_sheet_a11y_action(
                     true
                 }
                 DocAction::Trash => state.move_doc_to_trash_scoped(&ws_id, &doc_id, now_ms),
+                // The shell runs it in `perform_context_a11y_action`.
+                DocAction::Contributed { .. } => false,
             }
         }
         MobileSheet::Experimental => {

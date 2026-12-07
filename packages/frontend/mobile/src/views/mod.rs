@@ -149,6 +149,7 @@ pub struct MobileShellView {
     pub(crate) native_auth: crate::native_auth::NativeAuth,
     pub(crate) public_view: Option<crate::public_reader::PublicDocViewer>,
     pub(crate) public_generation: u64,
+    pub(crate) context_actions: Vec<crate::ContextAction>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -205,6 +206,7 @@ impl MobileShellView {
             native_auth: crate::native_auth::NativeAuth::default(),
             public_view: None,
             public_generation: 0,
+            context_actions: Vec::new(),
         }
     }
 
@@ -280,6 +282,7 @@ impl MobileShellView {
         if action == MobileA11yAction::Activate
             && (self.perform_export_a11y_action(node_id, cx)
                 || self.perform_collab_a11y_action(node_id, cx)
+                || self.perform_context_a11y_action(node_id, cx)
                 || self.perform_async_cloud_a11y_action(node_id, cx))
         {
             cx.notify();
@@ -421,7 +424,7 @@ impl MobileShellView {
         self.now_ms(cx)
     }
 
-    pub(super) fn now_ms(&mut self, cx: &Context<Self>) -> f64 {
+    pub(crate) fn now_ms(&mut self, cx: &Context<Self>) -> f64 {
         let now = cx.background_executor().now();
         let origin = *self.clock_origin.get_or_insert(now);
         now.saturating_duration_since(origin).as_secs_f64() * 1000.0

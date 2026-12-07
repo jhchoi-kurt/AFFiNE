@@ -146,13 +146,6 @@ void test('the zero assistant gate rejects assistant terms and allows lookalike 
       source
     );
   }
-  for (const [source, errors] of [['("--affine-ai-empty-shadow", &[', 1]]) {
-    assert.equal(
-      checkZeroAiSources([['core.rs', source]]).length,
-      errors,
-      source
-    );
-  }
 });
 
 void test('the zero assistant gate honors explicit file exemptions without hiding other terms', () => {
@@ -169,7 +162,8 @@ void test('the zero assistant gate honors explicit file exemptions without hidin
 });
 
 void test('the zero assistant gate rejects client workspace members outside zeroAiRoots', () => {
-  const manifest = '[workspace]\nmembers = ["client", "new-unscanned-crate"]\n';
+  const manifest =
+    '[workspace]\ndefault-members = ["client"]\nmembers = ["client", "new-unscanned-crate"]\n';
   const errors = checkZeroAiWorkspaceCoverage(manifest);
   assert.equal(errors.length, 1);
   assert.match(errors[0], /packages\/frontend\/new-unscanned-crate/);

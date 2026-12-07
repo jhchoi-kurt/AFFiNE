@@ -80,7 +80,7 @@ impl AndroidEditorRuntime {
                     shell.set_cloud_host(super::cloud::active_mobile_cloud_host());
                     shell.set_public_reader(super::cloud::active_public_doc_reader());
                     if let Some(configure) = configure {
-                        configure(&mut shell, cx);
+                        shell.configure(configure);
                     }
                     shell
                 })
@@ -546,7 +546,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         static CALLS: AtomicUsize = AtomicUsize::new(0);
-        fn count(_: &mut MobileShellView, _: &mut ui::Context<MobileShellView>) {
+        fn count(_: &mut affine_mobile::WindowContributions<'_>) {
             CALLS.fetch_add(1, Ordering::SeqCst);
         }
         let mut launch = launch();

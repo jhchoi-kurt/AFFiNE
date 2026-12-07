@@ -16,8 +16,9 @@ use ui::{
 };
 use ui_tokens::ThemeMode;
 
+use affine_desktop::ShellConfigure;
+
 use crate::{
-    ShellConfigure,
     cloud::{NativeCloud, NativeCloudConfig, route_auth_link, shell_windows},
     compat_electron_storage,
     deep_link::DeepLink,
@@ -213,7 +214,7 @@ fn open_window(
                 let (mut shell, started) = boot.mount(cx);
                 shell.set_window_controls_inset(WINDOW_CONTROLS_INSET);
                 if let Some(configure) = configure {
-                    configure(&mut shell, cx);
+                    shell.configure(configure);
                 }
                 let _ = running.set(started);
                 cx.observe_window_appearance(window, |shell, window, cx| {
@@ -580,7 +581,7 @@ mod tests {
     #[test]
     fn configure_runs_once_on_the_shell_of_each_new_window() {
         static CALLS: AtomicUsize = AtomicUsize::new(0);
-        fn count(_: &mut DesktopShellView, _: &mut ui::Context<DesktopShellView>) {
+        fn count(_: &mut affine_desktop::WindowContributions<'_>) {
             CALLS.fetch_add(1, Ordering::SeqCst);
         }
         let host = Host::new("configure", 2, Some(count));

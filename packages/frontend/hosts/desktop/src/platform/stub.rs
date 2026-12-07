@@ -2,7 +2,9 @@
 
 use anyhow::{Result, bail};
 
-use crate::{ShellConfigure, launch::LaunchArgs};
+use affine_desktop::ShellConfigure;
+
+use crate::launch::LaunchArgs;
 
 /// The native desktop window needs AppKit. Other platforms run the shell headless in tests.
 pub fn run(_args: LaunchArgs, _configure: Option<ShellConfigure>) -> Result<()> {

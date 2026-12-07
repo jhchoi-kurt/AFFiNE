@@ -130,6 +130,7 @@ pub struct DesktopShellView {
     #[cfg(not(target_family = "wasm"))]
     connection: Option<connected_workspace::ConnectedWorkspace>,
     local: Option<local_workspace::LocalBinding>,
+    pub(crate) contributions: crate::contributions::Contributions,
 }
 
 impl DesktopShellView {
@@ -188,6 +189,7 @@ impl DesktopShellView {
             saved_sidebar,
             sidebar_prevent_hover: false,
             window_controls_inset: 0.0,
+            contributions: Default::default(),
         }
     }
 
@@ -615,13 +617,7 @@ impl Render for DesktopShellView {
         body = body.child(workbench);
         if let Some(tab) = self.state.inspector_tab.filter(|_| inspector_w > 0.0) {
             body = body.child(div().w(px(inspector_w)).h_full().overflow_hidden().child(
-                render_doc_inspector(
-                    tab,
-                    active_doc_id.as_deref(),
-                    &self.state.store,
-                    palette,
-                    cx,
-                ),
+                render_doc_inspector(tab, active_doc_id.as_deref(), self, palette, cx),
             ));
         }
 
@@ -669,7 +665,7 @@ impl Render for DesktopShellView {
                             .child(render_doc_inspector(
                                 tab,
                                 active_doc_id.as_deref(),
-                                &self.state.store,
+                                self,
                                 palette,
                                 cx,
                             )),

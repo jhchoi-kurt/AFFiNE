@@ -32,6 +32,8 @@ pub enum DocInspectorTab {
     Info,
     Frame,
     Journal,
+    /// A tab that the app root adds (`WindowContributions::add_sidebar_tab`), by its ID.
+    Contributed(&'static str),
 }
 
 /// Active top-level modal overlay.

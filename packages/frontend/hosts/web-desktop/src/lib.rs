@@ -47,12 +47,6 @@ pub use socket::BrowserCloud;
 /// `mount_web_desktop`.
 pub const DEFAULT_ENTRY: bool = cfg!(feature = "entry");
 
-/// Extra composition that an app root runs on the shell after the host attaches its ports.
-/// The default entry runs none.
-#[cfg(target_arch = "wasm32")]
-pub type ShellConfigure =
-    fn(&mut affine_desktop::DesktopShellView, &mut ui::Context<affine_desktop::DesktopShellView>);
-
 #[cfg(target_arch = "wasm32")]
 mod mount {
     use affine_client::{
@@ -170,7 +164,7 @@ mod mount {
         watch_online: Option<js_sys::Function>,
         cookie_transport: Option<WebHttpTransport>,
         browser_cloud: Option<BrowserCloud>,
-        configure: Option<crate::ShellConfigure>,
+        configure: Option<affine_desktop::ShellConfigure>,
     ) -> Result<(), JsError> {
         let address = public_url.and_then(|url| public_address(&url, origin));
         let public_only = address.is_some();
@@ -325,7 +319,7 @@ mod mount {
                     shell.open_public_doc(address, cx);
                 }
                 if let Some(configure) = configure {
-                    configure(shell, cx);
+                    shell.configure(configure);
                 }
             },
         )

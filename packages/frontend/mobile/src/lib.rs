@@ -14,6 +14,10 @@ pub use native_auth::{NativeAuthAction, NativeAuthDispatch};
 mod cloud_migration_actions;
 mod cloud_source;
 mod collab_actions;
+pub mod contributions;
+pub use contributions::{
+    CONTRIBUTED_ID_PREFIX, ContextAction, DocScope, ShellConfigure, WindowContributions,
+};
 #[cfg(not(target_family = "wasm"))]
 mod connected_workspace;
 mod explorer_model;

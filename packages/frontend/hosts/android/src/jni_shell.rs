@@ -69,7 +69,7 @@ pub unsafe fn create_shell_host(
     now_ms: JLong,
     utc_offset_minutes: JInt,
     dark: JBoolean,
-    configure: Option<crate::ShellConfigure>,
+    configure: Option<affine_mobile::ShellConfigure>,
 ) -> JLong {
     let tag = unsafe { read_jstring_utf8(env, language_tag) }.unwrap_or_else(|| "en".into());
     let mut launch = ShellLaunch::new(&tag, now_ms, utc_offset_minutes, dark != 0);

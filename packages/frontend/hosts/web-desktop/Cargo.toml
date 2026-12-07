@@ -23,6 +23,5 @@ affine-client = { path = "../../client" }
 affine-compat-v027 = { path = "../../compat-v027" }
 affine-desktop = { path = "../../desktop" }
 js-sys.workspace = true
-ui = { path = "../../../ui/ui" }
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true

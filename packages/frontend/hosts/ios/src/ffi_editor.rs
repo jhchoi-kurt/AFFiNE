@@ -686,7 +686,7 @@ pub unsafe fn create_shell(
     now_ms: i64,
     utc_offset_minutes: i32,
     dark: bool,
-    configure: Option<crate::ShellConfigure>,
+    configure: Option<affine_mobile::ShellConfigure>,
 ) -> *mut AffineIosHost {
     let tag = unsafe { c_str_opt(language_tag) }.unwrap_or("en");
     let mut launch = ShellLaunch::new(tag, now_ms, utc_offset_minutes, dark);

@@ -4,6 +4,7 @@
 
 use affine_client::{NavTarget, Origin};
 use affine_store::directory::DocMode;
+use ui_tokens::IconDef;
 
 use super::{MobileAppState, MobileDocRecord, MobileRoute, MobileSheet, MobileTab};
 use crate::strings::MobileStrings;
@@ -39,6 +40,12 @@ pub enum DocAction {
     Export,
     JournalConflicts,
     Trash,
+    /// A row that the app root adds (`WindowContributions::add_context_action`).
+    Contributed {
+        id: &'static str,
+        label: &'static str,
+        icon: IconDef,
+    },
 }
 
 impl DocAction {
@@ -53,6 +60,7 @@ impl DocAction {
             Self::Export => "mobile.sheet.doc_action.export",
             Self::JournalConflicts => "mobile.sheet.doc_action.journal_conflicts",
             Self::Trash => "mobile.sheet.doc_action.trash",
+            Self::Contributed { id, .. } => id,
         }
     }
 
@@ -69,6 +77,7 @@ impl DocAction {
             Self::Export => strings.export_title,
             Self::JournalConflicts => strings.journal_conflicts,
             Self::Trash => strings.move_to_trash,
+            Self::Contributed { label, .. } => label,
         }
     }
 
@@ -315,6 +324,7 @@ impl MobileAppState {
         if writable && self.active_workspace_is_cloud() {
             rows.extend([DocAction::Share, DocAction::History]);
         }
+        rows.extend(self.context_actions.iter().copied());
         rows.push(DocAction::Export);
         if doc
             .journal_date

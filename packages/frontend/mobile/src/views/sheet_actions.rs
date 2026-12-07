@@ -105,6 +105,7 @@ pub(super) fn render_doc_actions_content(
             DocAction::Export => icons::EXPORT,
             DocAction::JournalConflicts => icons::TODAY,
             DocAction::Trash => icons::DELETE,
+            DocAction::Contributed { icon, .. } => icon,
         };
         let mut row = action_row(
             id,
@@ -158,6 +159,9 @@ pub(super) fn render_doc_actions_content(
                     ),
                     DocAction::Trash => {
                         this.move_doc_to_trash_action(&ws_id, &doc_id, t);
+                    }
+                    DocAction::Contributed { id, .. } => {
+                        this.run_context_action(id, &doc_id, cx);
                     }
                 }
                 cx.notify();
