@@ -84,15 +84,22 @@ impl PageDocSession {
         ))
     }
 
-    pub(super) fn editable_text_target(&self, block_id: &str) -> DocResult<TypeTarget> {
+    pub(super) fn editable_text_key_and_target(
+        &self,
+        block_id: &str,
+    ) -> DocResult<(&'static str, TypeTarget)> {
         let block = TypeTarget::Path(TypePath::root("blocks").key(block_id));
         let title = matches!(self.session.get_map_value(&block, "sys:flavour")?,
             Some(SessionReadValue::Any(Any::String(name))) if name == "affine:page");
         let key = if title { "prop:title" } else { "prop:text" };
         match self.session.get_map_value(&block, key)? {
-            Some(SessionReadValue::Text(identity)) => Ok(TypeTarget::Identity(identity)),
+            Some(SessionReadValue::Text(identity)) => Ok((key, TypeTarget::Identity(identity))),
             _ => Err(DocError::InvalidState(format!("missing {block_id}.{key}"))),
         }
+    }
+
+    pub(super) fn editable_text_target(&self, block_id: &str) -> DocResult<TypeTarget> {
+        Ok(self.editable_text_key_and_target(block_id)?.1)
     }
 
     pub fn resolve_selection_snapshot(

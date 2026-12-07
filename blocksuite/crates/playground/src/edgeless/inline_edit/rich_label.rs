@@ -352,7 +352,7 @@ impl PlaygroundView {
         true
     }
 
-    pub(in crate::edgeless) fn edgeless_format_label(
+    pub(crate) fn edgeless_format_label(
         &mut self,
         action: FormatAction,
         window: &mut Window,

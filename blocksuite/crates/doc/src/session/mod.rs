@@ -14,7 +14,7 @@ mod table_cell_ops;
 mod v1_order;
 mod workspace;
 
-pub use replacement::TextReplacementSpans;
+pub use replacement::{TextReplacementSpans, is_inline_object_attrs, is_inline_object_run};
 pub use surface::PastedBlockNode;
 pub use table_cell::LiveTableCell;
 
@@ -99,7 +99,8 @@ pub(super) fn child_values(ids: &[String]) -> Vec<SessionValue> {
 ///
 /// Mirrors BlockSuite's inline boundary rule:
 /// - `offset_utf16 == 0` inherits nothing.
-/// - Embeds and inline object marks (`"reference"`, `"latex"`) never extend to adjacent text.
+/// - Embeds and inline object runs (`"reference"`, `"latex"`, `"footnote"`, `"mention"`,
+///   `"\u{fffc}"`) never extend to adjacent text.
 /// - At the right edge of a formatted run (`offset_utf16 == cursor`), `"code"` and `"link"`
 ///   are stripped so subsequent typing exits inline code capsules and links.
 pub fn insertion_marks_at(delta: &[TextDeltaOp], offset_utf16: u64) -> TextAttributes {
@@ -114,11 +115,7 @@ pub fn insertion_marks_at(delta: &[TextDeltaOp], offset_utf16: u64) -> TextAttri
                 TextInsert::Embed(v) => v.len(),
             } as u64;
             if offset_utf16 <= cursor {
-                if matches!(insert, TextInsert::Embed(_))
-                    || format.as_ref().is_some_and(|attrs| {
-                        attrs.contains_key("reference") || attrs.contains_key("latex")
-                    })
-                {
+                if is_inline_object_run(insert, format.as_ref()) {
                     break;
                 }
                 let mut marks = format.clone().unwrap_or_default();
@@ -610,7 +607,7 @@ impl PageDocSession {
     /// Splice a UTF-16 range on an existing `Y.Text` target via a single tracked
     /// `text_apply_delta` without calling `structural_edit`, preserving the 500 ms undo
     /// merge window and applying [`insertion_marks_at`] so typing never leaks into adjacent
-    /// `"code"`, `"link"`, `"reference"`, or `"latex"` runs.
+    /// `"code"`, `"link"`, `"reference"`, `"latex"`, `"footnote"`, or `"mention"` runs.
     pub(crate) fn splice_live_text(
         &mut self,
         target: &TypeTarget,

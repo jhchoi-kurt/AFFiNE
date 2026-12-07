@@ -47,6 +47,10 @@ impl LabelLinkField {
         }
     }
 
+    pub(super) fn composing(&self) -> bool {
+        self.input.composing()
+    }
+
     fn layout(
         input: &LinkBar,
         theme: PlaygroundTheme,

@@ -10,6 +10,7 @@ mod escape;
 mod input_handler;
 mod markdown;
 mod navigation;
+mod page_edit;
 mod page_ops;
 mod paste_markdown;
 
@@ -18,6 +19,7 @@ pub use blocksuite_editor::editor_session::*;
 pub(crate) use commands::{
     HistoryRejectFault, set_history_reject_fault, take_history_reject_fallback_hits,
 };
+pub use page_edit::{EditRejected, PageEdit};
 pub(crate) use paste_markdown::plain_text_paste_slice;
 
 use input_handler::{list, paragraph};
@@ -426,6 +428,16 @@ impl PlaygroundView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.did_edit_in(commit, dirty, Some(w), cx);
+    }
+
+    pub(crate) fn did_edit_in(
+        &mut self,
+        commit: Option<Commit>,
+        dirty: Option<&str>,
+        w: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         if let (Some(commit), Some(id)) = (commit, self.page_id.clone()) {
             self.send_page_update(&id, commit.update);
         }
@@ -495,7 +507,9 @@ impl PlaygroundView {
         self.sync_slash_trigger(cx);
         self.sync_linked_doc_trigger(cx);
         self.reset_caret_blink(cx);
-        w.notify_text_input_changed(&self.editor_focus);
+        if let Some(w) = w {
+            w.notify_text_input_changed(&self.editor_focus);
+        }
         cx.notify();
     }
 

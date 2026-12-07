@@ -64,6 +64,36 @@ pub(crate) struct ActiveOverlayTarget {
 }
 
 impl PlaygroundView {
+    pub(crate) fn has_edgeless_label_link_composition(&self, cx: &ui::App) -> bool {
+        self.edgeless
+            .authoring
+            .label_editor()
+            .and_then(|ed| ed.link_field())
+            .and_then(|field| field.clone().downcast::<link_field::LabelLinkField>().ok())
+            .is_some_and(|field| field.read(cx).composing())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_edgeless_label_link_preedit(
+        &self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut ui::App,
+    ) {
+        use ui::EntityInputHandler as _;
+
+        let field = self
+            .edgeless
+            .authoring
+            .label_editor()
+            .and_then(|ed| ed.link_field())
+            .and_then(|field| field.clone().downcast::<link_field::LabelLinkField>().ok())
+            .expect("label link field open");
+        field.update(cx, |field, cx| {
+            field.replace_and_mark_text_in_range(None, text, None, window, cx);
+        });
+    }
+
     /// Apply a live UTF-16 splice on the active inline label editor directly into `PageDocSession`,
     /// auto-grow Shape height when multiline text overflows (`AUTO_HEIGHT`), and update CRDT anchors.
     pub(crate) fn edgeless_label_edit(

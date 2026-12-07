@@ -855,8 +855,8 @@ mod tests {
                 && f.get("link") == Some(&Any::String("https://affine.pro".into()))
         )));
 
-        // Table-driven boundary rule across all 5 inline marks:
-        // bold extends at right edge; code, link, reference, and latex never leak.
+        // Table-driven boundary rule across all 7 inline marks:
+        // bold extends at right edge; code, link, reference, latex, footnote, and mention never leak.
         let reference = Any::Object(Box::new(
             [
                 ("type".to_string(), Any::String("LinkedPage".into())),
@@ -865,7 +865,17 @@ mod tests {
             .into_iter()
             .collect(),
         ));
-        let cases: [(&str, &str, (&str, Any), bool); 5] = [
+        let footnote = Any::Object(Box::new(
+            [("label".to_string(), Any::String("1".into()))]
+                .into_iter()
+                .collect(),
+        ));
+        let mention = Any::Object(Box::new(
+            [("member".to_string(), Any::String("user-1".into()))]
+                .into_iter()
+                .collect(),
+        ));
+        let cases: [(&str, &str, (&str, Any), bool); 7] = [
             ("bold", "see word", ("bold", Any::True), true),
             ("code", "see code", ("code", Any::True), false),
             (
@@ -881,6 +891,8 @@ mod tests {
                 ("latex", Any::String("x^2".into())),
                 false,
             ),
+            ("footnote", "see  ", ("footnote", footnote), false),
+            ("mention", "see  ", ("mention", mention), false),
         ];
         for (name, text, (key, val), expect_inherit) in cases {
             let mut p = seed_table_doc("doc:boundary", 31, vec![vec![text.to_string()]])?;

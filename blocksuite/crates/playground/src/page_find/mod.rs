@@ -13,7 +13,7 @@ use crate::{PlaygroundMode, PlaygroundView, theme::Palette};
 
 pub(crate) struct OpenPageFind {
     pub(crate) input: Entity<FindBarInput>,
-    replacement: Option<Entity<FindBarInput>>,
+    pub(crate) replacement: Option<Entity<FindBarInput>>,
     report: Option<replace::ReplaceReport>,
     matches: PageFind,
     pub(crate) canvas: crate::edgeless_find::CanvasFind,

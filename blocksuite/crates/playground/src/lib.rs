@@ -52,6 +52,7 @@ mod wasm_preview;
 #[cfg(not(target_arch = "wasm32"))]
 pub use block_flow::ensure_native_preview_providers_installed;
 pub use doc_panel::{DocPanelTab, DocStats, TocHeading, compute_doc_stats, extract_toc_headings};
+pub use editor_session::{EditRejected, PageEdit};
 pub use image_cache::{BlobDownloadFn, DownloadedBlob};
 pub use options::{PlaygroundMode, PlaygroundOptions};
 pub use showcase::seed_showcase_doc;
@@ -215,7 +216,7 @@ pub struct PlaygroundView {
     pub(crate) blob_uploads: BTreeMap<String, view_room::BlobUploadState>,
     pub(crate) dirty_text: Option<BTreeSet<String>>,
     pub(crate) doc_rev: u64,
-    page_find: Option<Box<page_find::OpenPageFind>>,
+    pub(crate) page_find: Option<Box<page_find::OpenPageFind>>,
     pub(crate) doc_epoch: u64,
     pub(crate) env_rev: u64,
     pub(crate) flow: BlockFlow,
@@ -7017,7 +7018,7 @@ pub(crate) mod tests {
         });
     }
 
-    fn type_text(session: &Session, text: &str) {
+    pub(crate) fn type_text(session: &Session, text: &str) {
         session.app.update(|cx| {
             session
                 .window
@@ -7028,7 +7029,7 @@ pub(crate) mod tests {
         });
     }
 
-    fn set_caret(session: &Session, block_id: &str, offset: u64) {
+    pub(crate) fn set_caret(session: &Session, block_id: &str, offset: u64) {
         session.app.update(|cx| {
             session
                 .window
