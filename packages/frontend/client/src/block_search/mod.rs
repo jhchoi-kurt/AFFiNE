@@ -94,16 +94,16 @@ impl WorkspaceBlockIndex {
 
         // Without a readable root document or deletion list, no page leaves the index and no
         // new page enters it. The indexed pages still follow their clocks.
-        let live = self
-            .live_pages(storage, workspace_id, stamp_of(workspace_id))
+        let deleted = self
+            .refresh_live_pages(storage, workspace_id, stamp_of(workspace_id))
             .await;
         let mut report = Reconciled::default();
-        if let Some(live) = &live {
+        if let (Some((_, pages)), Some(deleted)) = (&self.pages, &deleted) {
             let gone: Vec<String> = self
                 .index
                 .stamps()
                 .keys()
-                .filter(|doc_id| !live.contains(*doc_id))
+                .filter(|doc_id| !pages.contains(*doc_id) || deleted.contains(*doc_id))
                 .cloned()
                 .collect();
             for doc_id in gone {
@@ -111,17 +111,26 @@ impl WorkspaceBlockIndex {
                 report.removed += 1;
             }
         }
-        let changed: Vec<(String, i64)> = match &live {
-            Some(live) => live.iter().cloned().collect::<Vec<_>>(),
-            None => self.index.stamps().keys().cloned().collect(),
-        }
-        .into_iter()
-        .map(|doc_id| {
-            let stamp = stamp_of(&doc_id);
-            (doc_id, stamp)
-        })
-        .filter(|(doc_id, stamp)| self.index.stamps().get(doc_id) != Some(stamp))
-        .collect();
+        let changed: Vec<(String, i64)> = match (&self.pages, &deleted) {
+            (Some((_, pages)), Some(deleted)) => pages
+                .iter()
+                .filter(|doc_id| !deleted.contains(*doc_id))
+                .filter_map(|doc_id| {
+                    let stamp = stamp_of(doc_id);
+                    (self.index.stamps().get(doc_id) != Some(&stamp))
+                        .then(|| (doc_id.clone(), stamp))
+                })
+                .collect(),
+            _ => self
+                .index
+                .stamps()
+                .iter()
+                .filter_map(|(doc_id, indexed_stamp)| {
+                    let stamp = stamp_of(doc_id);
+                    (*indexed_stamp != stamp).then(|| (doc_id.clone(), stamp))
+                })
+                .collect(),
+        };
         for (doc_id, stamp) in changed {
             let record = storage
                 .get_doc_readonly(&doc_id)
@@ -144,9 +153,9 @@ impl WorkspaceBlockIndex {
         Ok(report)
     }
 
-    /// The pages to index: the pages of the root document outside the trash, without the
-    /// deleted documents. `None` when the database does not give them.
-    async fn live_pages(
+    /// Update the cached root pages when `root_stamp` changed, and read the permanently deleted
+    /// document IDs. `None` when the database does not give them.
+    async fn refresh_live_pages(
         &mut self,
         storage: &SqliteDocStorage,
         workspace_id: &str,
@@ -171,11 +180,13 @@ impl WorkspaceBlockIndex {
                 .collect();
             self.pages = Some((root_stamp, pages));
         }
-        let mut live = self.pages.as_ref()?.1.clone();
-        for deleted in storage.list_permanently_deleted_doc_ids().await.ok()? {
-            live.remove(&deleted);
-        }
-        Some(live)
+        let deleted: BTreeSet<String> = storage
+            .list_permanently_deleted_doc_ids()
+            .await
+            .ok()?
+            .into_iter()
+            .collect();
+        Some(deleted)
     }
 
     /// The best blocks for `query`.

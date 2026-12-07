@@ -77,7 +77,7 @@ impl BlockSearchService {
             windows: BTreeSet::new(),
         });
         resident.windows.insert(window);
-        // A full queue drops the reply, and the search gives no hit.
+        // A newer search replaces an unstarted one in the mailbox.
         resident.worker.send(Search { query, reply });
         hits
     }
@@ -160,6 +160,13 @@ impl BlockSearchService {
 
 #[cfg(test)]
 impl BlockSearchService {
+    /// Wait until every active worker has answered its latest search.
+    pub(crate) fn wait_idle(&self) {
+        for resident in self.workers.borrow().values() {
+            resident.worker.wait_idle();
+        }
+    }
+
     /// Wait until every worker that stops ended.
     pub(crate) fn join_stopped(&self) {
         for worker in std::mem::take(&mut *self.stopping.borrow_mut()).into_values() {

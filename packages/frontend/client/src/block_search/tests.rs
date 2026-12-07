@@ -204,6 +204,13 @@ async fn the_index_follows_page_changes_and_decodes_only_changed_pages() {
     assert_eq!(docs(&index, "quasar"), ["b"]);
     assert!(!index.index().stamps().contains_key("a"));
     assert_eq!(fixture.reconcile(&mut index).await, report(0, 0));
+
+    // A later edit with the same root stamp updates only the edited page and keeps the
+    // deleted page out of the index.
+    fixture.edit_page("b", "pulsar ").await;
+    assert_eq!(fixture.reconcile(&mut index).await, report(0, 1));
+    assert_eq!(docs(&index, "pulsar"), ["b"]);
+    assert!(!index.index().stamps().contains_key("a"));
 }
 
 #[tokio::test]

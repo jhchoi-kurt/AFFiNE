@@ -15,7 +15,7 @@ use crate::{BLOCK_SEARCH_LIMIT, BlockSearchHit, snippet_from_highlights};
 
 /// The revision of `searchable_blocks`. It is part of the text field name, so an index file
 /// that an earlier revision wrote does not match the schema and does not load.
-pub const EXTRACT_REVISION: u32 = 1;
+pub const EXTRACT_REVISION: u32 = 2;
 
 /// The unused terms that an index keeps before a checkpoint removes them.
 const DEAD_TERMS_BEFORE_OPTIMIZE: usize = 4_096;
@@ -314,6 +314,11 @@ mod tests {
         let (_, good) = index.checkpoint().unwrap();
         assert!(BlockIndex::from_checkpoint(options, &good).is_ok());
 
+        let mut prev = BlockIndex::with_revision(options, EXTRACT_REVISION - 1).unwrap();
+        prev.replace_doc("a", 1, blocks(&[("b", "quasar")]))
+            .unwrap();
+        let (_, previous_revision) = prev.checkpoint().unwrap();
+
         let mut next = BlockIndex::with_revision(options, EXTRACT_REVISION + 1).unwrap();
         next.replace_doc("a", 1, blocks(&[("b", "quasar")]))
             .unwrap();
@@ -323,6 +328,7 @@ mod tests {
         let last = flipped.len() - 1;
         flipped[last] ^= 0xff;
         let cases: Vec<(&str, BlockIndexOptions, Vec<u8>)> = vec![
+            ("previous extract revision", options, previous_revision),
             ("other extract revision", options, other_revision),
             (
                 "other recall options",

@@ -273,9 +273,7 @@ fn quick_search_finds_a_saved_block_and_a_click_opens_the_page_at_the_block() {
     // The search starts after the 100 ms of the shell, and the worker answers it.
     platform.advance_clock(Duration::from_millis(100));
     platform.run_until_parked();
-    // The worker answers in order: after this search, the search of the shell has its answer.
-    let answered = pool.search_blocks(&workspace, running.window, "quasar".into());
-    assert!(block_on(answered.expect("worker")).is_ok());
+    pool.search.wait_idle();
     platform.run_until_parked();
     frame();
     shell(&mut |shell, _, _| {
@@ -312,5 +310,66 @@ fn quick_search_finds_a_saved_block_and_a_click_opens_the_page_at_the_block() {
     assert!(index.is_file());
     running.close().unwrap();
     drop((running, pool));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn burst_of_72_searches_answers_the_last_query_and_handles_canceled_receivers() {
+    let dir = fresh_dir("burst-72");
+    let runtime = Runtime::new().unwrap();
+    let db = dir.join("ws.db");
+    add_page(&runtime, &db, "ws", "a", "alpha quasar");
+    add_page(&runtime, &db, "ws", "b", "final supernova");
+    let service = BlockSearchService::new(runtime.handle().clone());
+
+    let mut pending = Vec::with_capacity(72);
+    for _ in 0..71 {
+        pending.push(service.search(&db, "ws", 1, "quasar".into()));
+    }
+    let last = service.search(&db, "ws", 1, "supernova".into());
+    let hits = block_on(last)
+        .expect("the 72nd query must not be dropped")
+        .expect("search");
+    let docs: Vec<_> = hits.into_iter().map(|hit| hit.doc_id).collect();
+    assert_eq!(docs, ["b"]);
+    drop(pending);
+
+    // Dropping a receiver before the worker runs leaves the worker healthy for the next search.
+    let dropped = service.search(&db, "ws", 1, "quasar".into());
+    drop(dropped);
+    let follow_up = service.search(&db, "ws", 1, "quasar".into());
+    let hits = block_on(follow_up).expect("follow-up").expect("search");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].doc_id, "a");
+
+    service.shut_down();
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn switching_workspace_then_discarding_cancels_the_previous_worker_without_writing_an_index() {
+    let dir = fresh_dir("switch-discard");
+    let runtime = Runtime::new().unwrap();
+    let db = dir.join("ws.db");
+    let index = sidecar_path(&db);
+    add_page(&runtime, &db, "ws", "a", "violet quasar");
+    let service = BlockSearchService::new(runtime.handle().clone());
+
+    let hits = service.search(&db, "ws", 1, "quasar".into());
+    assert_eq!(block_on(hits).unwrap().unwrap().len(), 1);
+    assert!(!index.exists());
+
+    // Leave the workspace (moves W1 to stopping), return (W2 takes W1), then discard immediately.
+    service.release_window(1);
+    let _ = service.search(&db, "ws", 1, "quasar".into());
+    service.discard(&db);
+
+    assert!(service.workers.borrow().is_empty());
+    assert!(service.stopping.borrow().is_empty());
+    assert!(!index.exists(), "discard left a sidecar on disk");
+    assert!(!db.with_extension("memidx.tmp").exists());
+
+    drop(runtime);
     let _ = std::fs::remove_dir_all(dir);
 }

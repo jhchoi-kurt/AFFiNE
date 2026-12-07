@@ -677,6 +677,9 @@ impl LocalDocStore for WindowStore {
             if pool.store.is_quarantined(workspace_id) {
                 return;
             }
+            if let Some(db) = local_db(pool.store.data_dir(), workspace_id) {
+                pool.search.discard(&db);
+            }
             pool.store.clear_workspace_blobs(workspace_id);
             pool.blobs
                 .borrow_mut()
@@ -946,6 +949,94 @@ mod tests {
         assert_eq!(reopened.route(), Some(("kept".into(), Some("p".into()))));
         assert!(reopened.tabs("gone").is_none() && reopened.explorer_prefs("gone").is_none());
         reopened.close().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_local_workspace_discards_its_search_index_without_rewriting_it() {
+        use affine_client::block_search::sidecar_path;
+        use affine_store::workspace_db::root_doc::{PageIdSource, WorkspaceRootDoc};
+        use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+        use futures::executor::block_on;
+
+        let dir =
+            std::env::temp_dir().join(format!("affine-pool-delete-search-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let pool = WorkspaceSessionPool::open(&dir, &[], Rc::new(|| NOW_MS)).unwrap();
+        let (window_id, first) = pool.window_store();
+
+        let mut root = WorkspaceRootDoc::new("gone", 77);
+        root.initialize_meta().unwrap();
+        root.create_page(PageIdSource::Explicit("p"), "p", NOW_MS)
+            .unwrap();
+        let mut doc = blocksuite_playground_doc::session::PageDocSession::new("p", 78).unwrap();
+        doc.add_block("page", BlockSpec::Page { title: "p".into() }, None, None, 1)
+            .unwrap();
+        doc.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("page"),
+            None,
+            2,
+        )
+        .unwrap();
+        doc.add_block(
+            "para",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "secret violet quasar".into(),
+            },
+            Some("note"),
+            None,
+            3,
+        )
+        .unwrap();
+        first.push_update("gone", "gone", root.encode_update_v1().unwrap());
+        first.push_update("gone", "p", doc.encode_update_v1().unwrap());
+        pool.save().unwrap();
+
+        let db = local_db(pool.store.data_dir(), "gone").unwrap();
+        let sidecar = sidecar_path(&db);
+        let temp = db.with_extension("memidx.tmp");
+
+        let hits = pool
+            .search_blocks("gone", window_id, "quasar".into())
+            .unwrap();
+        let hits = block_on(hits).unwrap().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].doc_id, "p");
+
+        // Persist an existing `.memidx`, then make a worker active again before deleting.
+        pool.release_block_search(window_id);
+        pool.search.join_stopped();
+        assert!(sidecar.is_file());
+        let hits = pool
+            .search_blocks("gone", window_id, "quasar".into())
+            .unwrap();
+        assert_eq!(block_on(hits).unwrap().unwrap().len(), 1);
+        fs::write(&temp, b"partial").unwrap();
+
+        first.clear_workspace_blobs("gone");
+        assert!(
+            !sidecar.exists(),
+            "the sidecar stayed after workspace delete"
+        );
+        assert!(!temp.exists(), "the temporary sidecar stayed after delete");
+        assert!(
+            pool.search_blocks("gone", window_id, "quasar".into())
+                .is_none()
+        );
+
+        // Leaving the deleted workspace and closing the pool must not rewrite `.memidx`.
+        pool.release_block_search(window_id);
+        pool.search.join_stopped();
+        pool.close().unwrap();
+        assert!(
+            !sidecar.exists(),
+            "the sidecar returned after release or close"
+        );
+        assert!(!temp.exists());
+        drop(pool);
         fs::remove_dir_all(dir).unwrap();
     }
 }

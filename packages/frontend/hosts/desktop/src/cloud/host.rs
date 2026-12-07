@@ -154,14 +154,29 @@ impl CloudShared {
         Ok(())
     }
 
-    /// The replica database that a shell shows as workspace `shell_id`, and its workspace ID.
-    fn replica_of_shell(&self, shell_id: &str) -> Option<(PathBuf, String)> {
-        self.replicas.borrow().keys().find_map(|(scope, id)| {
-            (cloud_shell_workspace_id(scope, id) == shell_id).then(|| {
-                let db = account_path(&self.data_dir, scope).join(format!("{id}.db"));
-                (db, id.clone())
-            })
-        })
+    /// Flush pending edits of the open replica for `shell_id` to SQLite, then return its
+    /// database path and workspace ID.
+    fn flush_replica_of_shell(&self, shell_id: &str) -> Option<(PathBuf, String)> {
+        let mut replicas = self.replicas.borrow_mut();
+        let ((scope, id), replica) = replicas
+            .iter_mut()
+            .find(|((scope, id), _)| cloud_shell_workspace_id(scope, id) == shell_id)?;
+        if let Err(error) = replica.save(unix_ms()) {
+            eprintln!("AFFiNE could not flush a cloud workspace before search: {error:#}");
+        }
+        let db = account_path(&self.data_dir, scope).join(format!("{id}.db"));
+        Some((db, id.clone()))
+    }
+
+    /// Search the blocks of the open replica that a shell shows as workspace `shell_id`.
+    pub(crate) fn search_blocks(
+        &self,
+        shell_id: &str,
+        window: u64,
+        query: String,
+    ) -> Option<oneshot::Receiver<ClientResult<Vec<BlockSearchHit>>>> {
+        let (db, id) = self.flush_replica_of_shell(shell_id)?;
+        Some(self.search.search(&db, &id, window, query))
     }
 }
 
@@ -173,8 +188,7 @@ impl NativeCloud {
         window: u64,
         query: String,
     ) -> Option<oneshot::Receiver<ClientResult<Vec<BlockSearchHit>>>> {
-        let (db, id) = self.shared.replica_of_shell(shell_id)?;
-        Some(self.shared.search.search(&db, &id, window, query))
+        self.shared.search_blocks(shell_id, window, query)
     }
 
     /// Window `window` left the workspace that it searched.
@@ -446,9 +460,11 @@ mod tests {
             );
         }
         let found = |user: &str| -> Option<Vec<String>> {
-            let (db, id) =
-                shared.replica_of_shell(&cloud_shell_workspace_id(&scope(user), "ws-1"))?;
-            let hits = shared.search.search(&db, &id, 1, "quasar".into());
+            let hits = shared.search_blocks(
+                &cloud_shell_workspace_id(&scope(user), "ws-1"),
+                1,
+                "quasar".into(),
+            )?;
             let hits = block_on(hits).expect("answer").expect("search");
             Some(hits.into_iter().map(|hit| hit.doc_id).collect())
         };
@@ -485,6 +501,104 @@ mod tests {
         assert!(!index("bob").exists());
         assert!(!db("bob").with_extension("memidx.tmp").exists());
         assert!(!db("bob").exists());
+
+        let _ = host.0.close_all();
+        std::fs::remove_dir_all(dir).expect("clean up");
+    }
+
+    #[test]
+    fn cloud_block_search_flushes_pending_updates_before_the_periodic_tick() {
+        use affine_client::EditorDocMode;
+        use blocksuite_playground_doc::{
+            schema::{BlockSpec, ParagraphType},
+            session::PageDocSession,
+        };
+
+        let dir = fresh_dir("block-search-flush");
+        let runtime = runtime();
+        let server = Arc::new(Server::default());
+        let shared = shared(&dir, &runtime, &server);
+        let mut host = NativeCloudHost(shared.clone());
+        let workspace = block_on(host.open_workspace(&scope("alice"), "ws-1")).expect("open");
+        let shell_id = cloud_shell_workspace_id(&scope("alice"), "ws-1");
+
+        // Create a page in the session without running `tick_web_workspace`.
+        let doc_id = {
+            let mut session = workspace.session.lock().expect("session");
+            let (doc, updates) = session
+                .create_document("Cloud note", EditorDocMode::Page, None, NOW)
+                .expect("create");
+            session.enqueue_pending_persist_updates(updates);
+            doc.id.as_str().to_owned()
+        };
+
+        // Queue a paragraph edit in `editor_updates` (`PendingUpdates`) without waiting for the
+        // 250 ms periodic replica tick.
+        let mut page = PageDocSession::new(&doc_id, 91).expect("page");
+        page.add_block(
+            "page",
+            BlockSpec::Page {
+                title: "Cloud note".into(),
+            },
+            None,
+            None,
+            1,
+        )
+        .expect("page block");
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("page"),
+            None,
+            2,
+        )
+        .expect("note block");
+        page.add_block(
+            "para",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "crimson supernova".into(),
+            },
+            Some("note"),
+            None,
+            3,
+        )
+        .expect("paragraph");
+        workspace
+            .editor_updates
+            .lock()
+            .expect("editor updates")
+            .push_back((doc_id.clone(), page.encode_update_v1().expect("encode")));
+
+        let hits = shared
+            .search_blocks(&shell_id, 1, "supernova".into())
+            .expect("cloud search");
+        let hits = block_on(hits).expect("answer").expect("search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].doc_id, doc_id);
+        assert!(
+            workspace
+                .editor_updates
+                .lock()
+                .expect("editor updates")
+                .is_empty()
+        );
+
+        // A second incremental edit in `PendingUpdates` also hits immediately without a tick.
+        page.insert_text("para", "prop:text", 0, "obsidian nebula ", 4)
+            .expect("insert");
+        workspace
+            .editor_updates
+            .lock()
+            .expect("editor updates")
+            .push_back((doc_id.clone(), page.encode_update_v1().expect("encode")));
+
+        let hits = shared
+            .search_blocks(&shell_id, 1, "nebula".into())
+            .expect("cloud search");
+        let hits = block_on(hits).expect("answer").expect("search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].doc_id, doc_id);
 
         let _ = host.0.close_all();
         std::fs::remove_dir_all(dir).expect("clean up");

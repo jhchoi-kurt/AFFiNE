@@ -36,13 +36,16 @@ pub fn snippet_from_highlights(
 
     // The cut starts a few characters before the first match, at a character boundary.
     let first = spans.first().map_or(0, |span| span.0);
-    let start = if text.chars().count() <= max_chars {
+    let lead = LEAD_CHARS.min(max_chars / 2);
+    let start = if text.char_indices().nth(max_chars).is_none() {
         0
+    } else if lead == 0 {
+        first
     } else {
         text[..first]
             .char_indices()
             .rev()
-            .nth(LEAD_CHARS - 1)
+            .nth(lead - 1)
             .map_or(0, |(at, _)| at)
     };
     let end = text[start..]
@@ -156,22 +159,61 @@ mod tests {
                 vec![("a", false), ("bc", true)],
             ),
             (
-                "long cjk text keeps a lead and cuts the tail",
+                "long cjk text caps lead at half the budget and cuts the tail",
                 &long,
                 vec![needle],
                 24,
                 vec![
+                    ("前前前前前前前前前前前前", false),
+                    ("needle", true),
+                    ("后后后后后后", false),
+                ],
+            ),
+            (
+                "long cjk text keeps full lead when budget allows",
+                &long,
+                vec![needle],
+                34,
+                vec![
                     ("前前前前前前前前前前前前前前前前", false),
                     ("needle", true),
-                    ("后后", false),
+                    ("后后后后后后后后后后后后", false),
                 ],
             ),
             (
                 "cut ends inside a match",
                 "0123456789abcdefghij-needle",
                 vec![(21, 27)],
-                20,
-                vec![("56789abcdefghij-", false), ("need", true)],
+                8,
+                vec![("hij-", false), ("need", true)],
+            ),
+            (
+                "short budget 16 keeps half lead and full match",
+                "0123456789abcdefghij-needle-end",
+                vec![(21, 27)],
+                16,
+                vec![("defghij-", false), ("needle", true), ("-e", false)],
+            ),
+            (
+                "short budget 12 keeps half lead and full match",
+                "0123456789abcdefghij-needle-end",
+                vec![(21, 27)],
+                12,
+                vec![("fghij-", false), ("needle", true)],
+            ),
+            (
+                "budget 1 starts at match without underflow",
+                "0123456789abcdefghij-needle",
+                vec![(21, 27)],
+                1,
+                vec![("n", true)],
+            ),
+            (
+                "budget 1 without spans keeps first character",
+                "abc",
+                vec![],
+                1,
+                vec![("a", false)],
             ),
             ("zero budget", "abc", vec![(0, 1)], 0, vec![]),
         ];
