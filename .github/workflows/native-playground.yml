@@ -8,7 +8,7 @@ on:
 
 concurrency:
   group: native-playground-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/darksky/np/mobile' && github.ref != 'refs/heads/darksky/native-playground' && github.ref != 'refs/heads/canary' }}
 
 env:
   CARGO_ENCODED_RUSTFLAGS: ''

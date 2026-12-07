@@ -15,7 +15,7 @@ on:
 
 concurrency:
   group: np-mobile-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/darksky/np/mobile' && github.ref != 'refs/heads/canary' }}
 
 env:
   CARGO_ENCODED_RUSTFLAGS: ''
