@@ -726,32 +726,23 @@ impl SqliteWorkspaceStore {
         Ok(Some((page, naive_utc_to_millis(rec.timestamp))))
     }
 
-    /// Persist an ingested blob and register an un-uploaded `peer_blob_sync` row.
+    /// Persist an ingested blob and register an un-uploaded `peer_blob_sync` row atomically.
     pub async fn persist_ingested_blob(
         &self,
         peer: &str,
         record: &IngestedBlobRecord,
         bytes: &[u8],
     ) -> ClientResult<()> {
-        let already_active = self.storage.has_active_blob(&record.key).await?;
         self.storage
-            .set_blob(SetBlob {
-                key: record.key.clone(),
-                data: bytes.to_vec(),
-                mime: record.mime_type.clone(),
-            })
+            .set_blob_for_peer(
+                peer,
+                SetBlob {
+                    key: record.key.clone(),
+                    data: bytes.to_vec(),
+                    mime: record.mime_type.clone(),
+                },
+            )
             .await?;
-        let preserve_uploaded = already_active
-            && self
-                .storage
-                .get_blob_uploaded_at(peer, &record.key)
-                .await?
-                .is_some();
-        if !preserve_uploaded {
-            self.storage
-                .set_blob_uploaded_at(peer, &record.key, None)
-                .await?;
-        }
         Ok(())
     }
 

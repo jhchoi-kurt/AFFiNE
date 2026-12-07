@@ -79,7 +79,7 @@ impl BlobSyncQueue {
             }
             record.upload_state = BlobUploadState::Uploading;
             let mime = record.mime_type.clone();
-            let bytes = bytes.clone();
+            let bytes = bytes.as_ref().clone();
             let result = port.upload(&scope, &workspace_id, &key, &mime, bytes).await;
             let accepted = match result {
                 Ok(receipt) => {
@@ -189,7 +189,9 @@ mod tests {
         } else {
             bytes.to_vec()
         };
-        session.blobs.insert(key.clone(), (record, stored));
+        session
+            .blobs
+            .insert(key.clone(), (record, std::sync::Arc::new(stored)));
         key
     }
 
@@ -263,7 +265,7 @@ mod tests {
         assert_eq!(queue.retry.get(&key).map(|(n, _)| *n), Some(2));
 
         // Repaired bytes go up at the retry time.
-        session.blobs.get_mut(&key).unwrap().1 = b"one".to_vec();
+        session.blobs.get_mut(&key).unwrap().1 = std::sync::Arc::new(b"one".to_vec());
         let report = pass(&mut queue, &mut session, &mut port, RETRY_BASE_MS * 3);
         assert_eq!(report.uploaded, vec![key.clone()]);
         assert!(queue.retry.is_empty());
@@ -275,9 +277,10 @@ mod tests {
         let (record, _) = session.blobs.remove(&other).unwrap();
         pass(&mut queue, &mut session, &mut port, 1);
         assert!(queue.retry.is_empty());
-        session
-            .blobs
-            .insert(other.clone(), (record, b"two".to_vec()));
+        session.blobs.insert(
+            other.clone(),
+            (record, std::sync::Arc::new(b"two".to_vec())),
+        );
         let report = pass(&mut queue, &mut session, &mut port, 2);
         assert_eq!(report.uploaded, vec![other]);
     }

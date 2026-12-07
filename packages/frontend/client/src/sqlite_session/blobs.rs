@@ -1,5 +1,7 @@
 //! Queued upload blobs that the session holds and SQLite does not hold yet.
 
+use std::sync::Arc;
+
 use affine_store::sqlite::SetBlob;
 
 use super::SqliteWorkspaceStore;
@@ -19,17 +21,22 @@ impl SqliteWorkspaceStore {
         }
         let peer = Self::resolve_session_peer(session, peer);
         for key in keys {
-            if let Some((record, bytes)) = session.blobs.get(&key).cloned() {
+            if let Some((record, bytes)) = session
+                .blobs
+                .get(&key)
+                .map(|(record, bytes)| (record.clone(), Arc::clone(bytes)))
+            {
                 if peer.trim().is_empty() {
                     self.storage
                         .set_blob(SetBlob {
-                            key: key.clone(),
-                            data: bytes,
+                            key: record.key.clone(),
+                            data: bytes.as_ref().clone(),
                             mime: record.mime_type.clone(),
                         })
                         .await?;
                 } else {
-                    self.persist_ingested_blob(&peer, &record, &bytes).await?;
+                    self.persist_ingested_blob(&peer, &record, bytes.as_slice())
+                        .await?;
                 }
             }
             session.unpersisted_blobs.remove(&key);

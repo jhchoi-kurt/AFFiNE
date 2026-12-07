@@ -61,6 +61,69 @@ impl SqliteDocStorage {
         Ok(())
     }
 
+    /// Insert or replace a blob and update `peer_blob_sync` in one SQLite transaction.
+    ///
+    /// Reviving a missing or soft-deleted blob clears `uploaded_at` for `peer`, while an already
+    /// active blob preserves its existing `uploaded_at` receipt. If any step fails, the entire
+    /// transaction rolls back so a subsequent retry still sees the prior active state.
+    pub async fn set_blob_for_peer(&self, peer: &str, blob: SetBlob) -> StoreResult<()> {
+        let SetBlob { key, data, mime } = blob;
+        let size = data.len() as i64;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let active_row = sqlx::query(
+            "SELECT EXISTS(SELECT 1 FROM blobs WHERE key = ?1 AND deleted_at IS NULL) AS present",
+        )
+        .bind(&key)
+        .fetch_one(&mut *tx)
+        .await?;
+        let already_active: i64 = active_row.try_get("present")?;
+        let already_active = already_active != 0;
+
+        sqlx::query(
+            "INSERT INTO blobs (key, data, mime, size) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT(key) DO UPDATE SET data = $2, mime = $3, size = $4, deleted_at = NULL;",
+        )
+        .bind(&key)
+        .bind(data)
+        .bind(mime)
+        .bind(size)
+        .execute(&mut *tx)
+        .await?;
+
+        if !peer.trim().is_empty() {
+            let preserve_uploaded = if already_active {
+                let row = sqlx::query(
+                    "SELECT uploaded_at FROM peer_blob_sync WHERE peer = ?1 AND blob_id = ?2",
+                )
+                .bind(peer)
+                .bind(&key)
+                .fetch_optional(&mut *tx)
+                .await?;
+                match row {
+                    Some(r) => r
+                        .try_get::<Option<NaiveDateTime>, _>("uploaded_at")?
+                        .is_some(),
+                    None => false,
+                }
+            } else {
+                false
+            };
+            if !preserve_uploaded {
+                sqlx::query(
+                    "INSERT INTO peer_blob_sync (peer, blob_id, uploaded_at) VALUES ($1, $2, NULL) \
+                     ON CONFLICT(peer, blob_id) DO UPDATE SET uploaded_at = NULL;",
+                )
+                .bind(peer)
+                .bind(&key)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Soft-delete or permanently delete a blob using an explicit deterministic timestamp.
     pub async fn delete_blob(&self, key: &str, permanently: bool, now_ms: i64) -> StoreResult<()> {
         if permanently {
@@ -261,5 +324,90 @@ mod tests {
 
         storage.delete_blob("k-large", true, 2_000).await.unwrap();
         assert!(!storage.has_active_blob("k-large").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn set_blob_for_peer_rolls_back_revival_when_peer_sync_write_fails() {
+        let storage = SqliteDocStorage::new(":memory:");
+        storage.connect().await.unwrap();
+
+        let payload = vec![0x3cu8; 64 * 1024];
+        storage
+            .set_blob_for_peer(
+                "cloud",
+                SetBlob {
+                    key: "k-revive".into(),
+                    data: payload.clone(),
+                    mime: "application/octet-stream".into(),
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .set_blob_uploaded_at("cloud", "k-revive", Some(millis_to_naive_utc(1_000)))
+            .await
+            .unwrap();
+        storage.delete_blob("k-revive", false, 1_100).await.unwrap();
+
+        sqlx::query(
+            "CREATE TRIGGER fail_peer_sync_insert BEFORE INSERT ON peer_blob_sync \
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER fail_peer_sync_update BEFORE UPDATE ON peer_blob_sync \
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+
+        assert!(
+            storage
+                .set_blob_for_peer(
+                    "cloud",
+                    SetBlob {
+                        key: "k-revive".into(),
+                        data: payload.clone(),
+                        mime: "application/octet-stream".into(),
+                    },
+                )
+                .await
+                .is_err()
+        );
+        // The rollback must leave the blob soft-deleted so the retry still resets uploaded_at.
+        assert!(!storage.has_active_blob("k-revive").await.unwrap());
+
+        sqlx::query("DROP TRIGGER fail_peer_sync_insert;")
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+        sqlx::query("DROP TRIGGER fail_peer_sync_update;")
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+
+        storage
+            .set_blob_for_peer(
+                "cloud",
+                SetBlob {
+                    key: "k-revive".into(),
+                    data: payload.clone(),
+                    mime: "application/octet-stream".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.get_blob("k-revive").await.unwrap().unwrap().data,
+            payload
+        );
+        let pending = storage.list_pending_blob_uploads("cloud").await.unwrap();
+        assert_eq!(
+            pending.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+            ["k-revive"]
+        );
     }
 }

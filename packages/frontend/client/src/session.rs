@@ -4,6 +4,7 @@
 //! Compiles on both native targets and `wasm32-unknown-unknown` with zero system wall-clock calls.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 #[cfg(feature = "cloud-sync")]
 use affine_store::{AccountScope, CanonicalOrigin};
@@ -142,7 +143,7 @@ pub struct WorkspaceSession {
     /// Oldest first, documents whose staged remote bytes left memory before a flush found them.
     pub(crate) evicted_remote_doc_ids: VecDeque<String>,
     pub(crate) active_doc_id: Option<String>,
-    pub(crate) blobs: BTreeMap<String, (IngestedBlobRecord, Vec<u8>)>,
+    pub(crate) blobs: BTreeMap<String, (IngestedBlobRecord, Arc<Vec<u8>>)>,
     /// Keys of queued blobs that no SQLite flush has stored yet.
     pub(crate) unpersisted_blobs: std::collections::BTreeSet<String>,
     pub(crate) pending_persist_updates: Vec<(PendingDocUpdate, RowStamp)>,
@@ -618,7 +619,7 @@ impl WorkspaceSession {
 
         self.blobs.insert(
             inserted.blob.key.clone(),
-            (inserted.blob.clone(), input.bytes.clone()),
+            (inserted.blob.clone(), Arc::new(input.bytes.clone())),
         );
         let push = self.push_local_doc_update(
             doc_id,
@@ -693,6 +694,19 @@ impl WorkspaceSession {
         mime_type: &str,
         now_ms: i64,
     ) -> ClientResult<()> {
+        self.queue_shared_blob_upload(key, Arc::new(bytes), mime_type, now_ms)
+    }
+
+    /// Queue shared bytes of an existing blob reference for upload without cloning the payload.
+    /// The key must be the SHA-256 key of the bytes. A key that is already queued keeps its state.
+    /// The next `SqliteWorkspaceStore` flush stores a new blob before the documents.
+    pub fn queue_shared_blob_upload(
+        &mut self,
+        key: &str,
+        bytes: Arc<Vec<u8>>,
+        mime_type: &str,
+        now_ms: i64,
+    ) -> ClientResult<()> {
         if bytes.is_empty() || affine_store::blob::compute_blob_key(&bytes) != key {
             return Err(ClientError::Store(
                 "The blob key does not match its content.".into(),
@@ -706,12 +720,13 @@ impl WorkspaceSession {
         };
         if let std::collections::btree_map::Entry::Vacant(entry) = self.blobs.entry(key.to_owned())
         {
+            let byte_size = bytes.len();
             entry.insert((
                 IngestedBlobRecord {
                     key: key.to_owned(),
                     filename: key.to_owned(),
                     mime_type,
-                    byte_size: bytes.len(),
+                    byte_size,
                     dimensions: None,
                     kind,
                     upload_state: BlobUploadState::Queued,
@@ -735,6 +750,10 @@ impl WorkspaceSession {
 
     pub fn blob_bytes(&self, key: &str) -> Option<&[u8]> {
         self.blobs.get(key).map(|(_, bytes)| bytes.as_slice())
+    }
+
+    pub fn blob_shared_bytes(&self, key: &str) -> Option<Arc<Vec<u8>>> {
+        self.blobs.get(key).map(|(_, bytes)| Arc::clone(bytes))
     }
 }
 
@@ -778,6 +797,33 @@ mod tests {
             (PickedMediaKind::Image, BlobUploadState::Uploaded, 2)
         );
         assert_eq!(session.blob_bytes(&key), Some(bytes.as_slice()));
-        assert_eq!(session.unpersisted_blobs, [key].into());
+        assert_eq!(session.unpersisted_blobs, [key.clone()].into());
+
+        let shared = Arc::new(b"shared-payload".to_vec());
+        let shared_key = affine_store::blob::compute_blob_key(&shared);
+        session
+            .queue_shared_blob_upload(&shared_key, Arc::clone(&shared), "application/pdf", 10)
+            .expect("queue shared blob");
+        let stored_arc = session.blob_shared_bytes(&shared_key).expect("shared arc");
+        assert!(Arc::ptr_eq(&stored_arc, &shared));
+        session
+            .queue_shared_blob_upload(
+                &shared_key,
+                Arc::new(b"shared-payload".to_vec()),
+                "application/pdf",
+                20,
+            )
+            .expect("duplicate enqueue keeps original arc");
+        assert!(Arc::ptr_eq(
+            &session.blob_shared_bytes(&shared_key).expect("shared arc"),
+            &shared
+        ));
+        assert_eq!(
+            session
+                .unpersisted_blob_keys()
+                .filter(|k| *k == shared_key)
+                .count(),
+            1
+        );
     }
 }

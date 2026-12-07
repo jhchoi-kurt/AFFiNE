@@ -125,20 +125,20 @@ pub(super) fn commit_validated_zip_import(
     now_ms: i64,
 ) -> Result<(String, StoredBlobs)> {
     ensure!(!store.is_readonly_sqlite(), "This workspace is read-only.");
+    let PortableDocBundle { docs, blobs } = bundle;
     ensure!(
-        media != MediaTarget::Rejected || bundle.blobs.is_empty(),
+        media != MediaTarget::Rejected || blobs.is_empty(),
         "This workspace cannot store imported attachments. Import this snapshot into a local workspace in Web Desktop."
     );
     // Check every upload before the first write, so that queueing cannot fail after it.
     ensure!(
         media != MediaTarget::Cloud
-            || bundle.blobs.iter().all(|(key, blob)| {
+            || blobs.iter().all(|(key, blob)| {
                 !blob.bytes.is_empty() && affine_store::blob::compute_blob_key(&blob.bytes) == *key
             }),
         "The ZIP contains an empty attachment or one whose key does not match its content."
     );
-    let docs = bundle
-        .docs
+    let docs = docs
         .into_iter()
         .map(|doc| {
             ensure!(
@@ -164,6 +164,10 @@ pub(super) fn commit_validated_zip_import(
         .meta
         .id
         .clone();
+    let blobs: StoredBlobs = blobs
+        .into_iter()
+        .map(|(key, blob)| (key, Arc::new(blob.bytes)))
+        .collect();
     let bound = if let Some(result) = store.with_session(now_ms, |session| {
         for doc in &docs {
             let root = session.directory().lock_directory();
@@ -191,9 +195,9 @@ pub(super) fn commit_validated_zip_import(
         )
         .map_err(|error| ClientError::Store(format!("{error:#}")))?;
         if media == MediaTarget::Cloud {
-            for (key, blob) in &bundle.blobs {
-                let mime = image_mime::sniff(&blob.bytes).unwrap_or("application/octet-stream");
-                session.queue_blob_upload(key, blob.bytes.clone(), mime, now_ms)?;
+            for (key, bytes) in &blobs {
+                let mime = image_mime::sniff(bytes).unwrap_or("application/octet-stream");
+                session.queue_shared_blob_upload(key, Arc::clone(bytes), mime, now_ms)?;
             }
         }
         Ok(())
@@ -202,7 +206,7 @@ pub(super) fn commit_validated_zip_import(
         true
     } else {
         ensure!(
-            media != MediaTarget::Cloud || bundle.blobs.is_empty(),
+            media != MediaTarget::Cloud || blobs.is_empty(),
             "Open the connected cloud workspace before importing."
         );
         false
@@ -210,10 +214,138 @@ pub(super) fn commit_validated_zip_import(
     for doc in docs {
         doc.publish(store, bound)?;
     }
-    let blobs = bundle
-        .blobs
-        .into_iter()
-        .map(|(key, blob)| (key, Arc::new(blob.bytes)))
-        .collect();
     Ok((first, blobs))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use affine_store::blob::compute_blob_key;
+    use serde_json::json;
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{DesktopAppState, StoredWorkspaces, doc_store::SessionWriter};
+
+    const TODAY: &str = "2026-12-07";
+    const TIME: i64 = 1_765_000_000_000;
+
+    fn snapshot_zip_with_asset(asset_id: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+        let snapshot = json!({
+            "type": "page",
+            "meta": {
+                "id": "page-src",
+                "title": "Attachment",
+                "createDate": TIME,
+                "tags": []
+            },
+            "blocks": {
+                "type": "block",
+                "id": "page-src",
+                "flavour": "affine:page",
+                "props": {
+                    "title": {
+                        "$blocksuite:internal:text$": true,
+                        "delta": [{"insert": "Attachment"}]
+                    }
+                },
+                "children": [{
+                    "type": "block",
+                    "id": "note-1",
+                    "flavour": "affine:note",
+                    "props": {},
+                    "children": [{
+                        "type": "block",
+                        "id": "att-1",
+                        "flavour": "affine:attachment",
+                        "props": {
+                            "name": "payload.bin",
+                            "size": bytes.len(),
+                            "type": "application/octet-stream",
+                            "sourceId": asset_id
+                        },
+                        "children": []
+                    }]
+                }]
+            }
+        });
+        mini_zip::write(vec![
+            (
+                "page-src.snapshot.json".into(),
+                serde_json::to_vec(&snapshot)?,
+            ),
+            (format!("assets/{asset_id}.bin"), bytes.to_vec()),
+        ])
+    }
+
+    #[test]
+    fn cloud_zip_import_shares_arc_with_session_and_deduplicates_duplicate_key_uploads()
+    -> Result<()> {
+        let (mut state, mut sessions) =
+            DesktopAppState::open_local(&StoredWorkspaces::new(), ThemeMode::Light, TODAY, TIME)?;
+        let workspace = state.store.active_workspace().id.clone();
+        let idx = sessions
+            .iter()
+            .position(|(id, _)| id == &workspace)
+            .context("workspace session")?;
+        let (_, mut session) = sessions.swap_remove(idx);
+        let _ = session.drain_persist_updates();
+        let session = Arc::new(Mutex::new(session));
+        state.store.bind_writer(SessionWriter::new(
+            &workspace,
+            session.clone(),
+            Arc::default(),
+            TIME,
+        ));
+
+        let payload: Vec<u8> = (0..64 * 1024usize)
+            .map(|i| (i.wrapping_mul(31) ^ (i >> 7)) as u8)
+            .collect();
+        let key = compute_blob_key(&payload);
+        let zip = snapshot_zip_with_asset("asset-1", &payload)?;
+        let entries: Vec<_> = mini_zip::read(&zip)?
+            .into_iter()
+            .map(|(p, b)| (p.to_owned(), b))
+            .collect();
+        let bundle = compat_bs_zip_v1::decode_entries(entries, TIME)?;
+        let (first_doc, first_blobs) =
+            commit_validated_zip_import(&mut state.store, bundle, MediaTarget::Cloud, TIME)?;
+
+        let first_arc = first_blobs.get(&key).context("first blob")?.clone();
+        {
+            let guard = session.lock().expect("session lock");
+            let session_arc = guard.blob_shared_bytes(&key).context("session arc")?;
+            assert!(Arc::ptr_eq(&first_arc, &session_arc));
+            assert_eq!(
+                guard.unpersisted_blob_keys().collect::<Vec<_>>(),
+                [key.as_str()]
+            );
+        }
+
+        // Importing the same attachment key again must keep the original Arc and single upload key.
+        let entries_dup: Vec<_> = mini_zip::read(&zip)?
+            .into_iter()
+            .map(|(p, b)| (p.to_owned(), b))
+            .collect();
+        let bundle_dup = compat_bs_zip_v1::decode_entries(entries_dup, TIME + 1)?;
+        let (second_doc, _) = commit_validated_zip_import(
+            &mut state.store,
+            bundle_dup,
+            MediaTarget::Cloud,
+            TIME + 1,
+        )?;
+        assert_ne!(first_doc, second_doc);
+
+        let guard = session.lock().expect("session lock");
+        let session_arc_after = guard
+            .blob_shared_bytes(&key)
+            .context("session arc after dup")?;
+        assert!(Arc::ptr_eq(&first_arc, &session_arc_after));
+        assert_eq!(
+            guard.unpersisted_blob_keys().collect::<Vec<_>>(),
+            [key.as_str()]
+        );
+        Ok(())
+    }
 }
