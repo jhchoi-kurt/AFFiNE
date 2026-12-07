@@ -11,7 +11,7 @@ use wgpu::TextureFormat;
 
 #[derive(Clone)]
 pub struct WgpuContext {
-    #[cfg(all(not(target_family = "wasm"), any(test, feature = "harness")))]
+    #[cfg(any(wgpu_headless, all(test, not(target_family = "wasm"))))]
     pub(crate) headless_pipelines: Arc<super::wgpu_renderer::pipelines::PipelineCache>,
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
@@ -183,7 +183,7 @@ impl WgpuContext {
         ))
     }
 
-    #[cfg(all(not(target_family = "wasm"), any(test, feature = "harness")))]
+    #[cfg(any(wgpu_headless, all(test, not(target_family = "wasm"))))]
     pub(crate) fn new_headless() -> anyhow::Result<(Self, wgpu::TextureFormat)> {
         // Creating a device takes tens of milliseconds, and benchmarks create a headless
         // renderer for every window they open, so the process shares one device until it
@@ -202,7 +202,7 @@ impl WgpuContext {
         Ok(created)
     }
 
-    #[cfg(all(not(target_family = "wasm"), any(test, feature = "harness")))]
+    #[cfg(any(wgpu_headless, all(test, not(target_family = "wasm"))))]
     pub(crate) fn create_headless() -> anyhow::Result<(Self, wgpu::TextureFormat)> {
         let instance = crate::platform::wgpu::fast::rounded_clip::headless_instance();
         let device_id_filter = Self::device_id_filter();
@@ -257,7 +257,7 @@ impl WgpuContext {
         ))
     }
 
-    #[cfg(all(not(target_family = "wasm"), any(test, feature = "harness")))]
+    #[cfg(any(wgpu_headless, all(test, not(target_family = "wasm"))))]
     /// Both candidates are 8-bit RGBA-ordered or BGRA-ordered formats: headless readback
     /// copies rows as 4 bytes per pixel and only swizzles, so no other formats may be added
     /// here without updating it.
@@ -296,7 +296,7 @@ impl WgpuContext {
         let backend = WgpuBackend::Native(adapter.get_info().backend);
 
         Self {
-            #[cfg(any(test, feature = "harness"))]
+            #[cfg(any(test, wgpu_headless))]
             headless_pipelines: Arc::default(),
             instance,
             adapter,

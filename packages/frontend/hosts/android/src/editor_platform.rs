@@ -103,6 +103,9 @@ pub(crate) struct AndroidEditorWindow {
     gpu_context: ui::GpuContext,
     #[cfg(target_os = "android")]
     renderer: Rc<RefCell<Option<ui::WgpuRenderer>>>,
+    /// Renders a hidden window to a texture for `render_to_image`, or the reason it cannot.
+    #[cfg(target_os = "android")]
+    offscreen: Rc<RefCell<Option<Result<ui::WgpuHeadlessRenderer, String>>>>,
     display: Rc<dyn PlatformDisplay>,
     pub(crate) state: Rc<RefCell<AndroidWindowState>>,
 }
@@ -127,6 +130,8 @@ impl AndroidEditorWindow {
             gpu_context,
             #[cfg(target_os = "android")]
             renderer: Rc::new(RefCell::new(None)),
+            #[cfg(target_os = "android")]
+            offscreen: Rc::new(RefCell::new(None)),
             display,
             state: Rc::new(RefCell::new(AndroidWindowState {
                 bounds,
@@ -192,6 +197,17 @@ impl AndroidEditorWindow {
     pub(crate) fn detach_native_window(&self) {
         self.atlas.swap(Arc::new(FallbackAtlas));
         let _ = self.renderer.borrow_mut().take();
+    }
+
+    /// Without a GPU adapter the window keeps `FallbackAtlas` and cannot render to an image.
+    #[cfg(target_os = "android")]
+    fn attach_offscreen(&self) {
+        use ui::PlatformHeadlessRenderer as _;
+        let renderer = ui::WgpuHeadlessRenderer::new().map_err(|error| format!("{error:#}"));
+        if let Ok(renderer) = &renderer {
+            self.atlas.swap(renderer.sprite_atlas());
+        }
+        *self.offscreen.borrow_mut() = Some(renderer);
     }
 
     #[cfg(target_os = "android")]
@@ -458,6 +474,26 @@ impl PlatformWindow for AndroidEditorWindow {
         }
     }
 
+    #[cfg(target_os = "android")]
+    fn render_to_image(&self, scene: &Scene) -> Result<ui::RgbaImage> {
+        use ui::PlatformHeadlessRenderer as _;
+        let size = {
+            let st = self.state.borrow();
+            st.bounds.size.to_device_pixels(st.scale_factor)
+        };
+        anyhow::ensure!(
+            size.width.0 > 0 && size.height.0 > 0,
+            "The window has no pixels to render."
+        );
+        match self.offscreen.try_borrow_mut()?.as_mut() {
+            Some(Ok(renderer)) => renderer.render_scene_to_image(scene, size),
+            Some(Err(error)) => anyhow::bail!("The offscreen GPU renderer is unavailable: {error}"),
+            None => {
+                anyhow::bail!("The window draws to its SurfaceView and has no offscreen renderer.")
+            }
+        }
+    }
+
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         Arc::clone(&self.atlas) as Arc<dyn PlatformAtlas>
     }
@@ -620,7 +656,14 @@ impl Platform for AndroidEditorPlatform {
             #[cfg(target_os = "android")]
             Rc::clone(&self.gpu_context),
         );
-        *self.opened_window.borrow_mut() = Some(window.clone());
+        // A shown window draws to the `SurfaceView`; a hidden one (a full-document capture)
+        // renders offscreen.
+        if options.show {
+            *self.opened_window.borrow_mut() = Some(window.clone());
+        } else {
+            #[cfg(target_os = "android")]
+            window.attach_offscreen();
+        }
         Ok(Box::new(window))
     }
 

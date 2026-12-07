@@ -1,6 +1,7 @@
 import CoreFoundation
 import CoreGraphics
 import Foundation
+import ImageIO
 import Network
 import PDFKit
 import SQLite3
@@ -166,30 +167,32 @@ struct IosHostS3SmokeTest {
   @MainActor
   private static func runSmokeTests() async {
     do {
-      smokeLog("START [1/11]: PDFKit geometry and guards")
+      smokeLog("START [1/12]: PDFKit geometry and guards")
       try testPdfKitFourPageGeometryAndGuards()
-      smokeLog("START [2/11]: touch ownership and readonly positions pid=\(getpid())")
+      smokeLog("START [2/12]: touch ownership and readonly positions pid=\(getpid())")
       testTouchOwnershipPartitionAndReadonlyDocPositions()
-      smokeLog("START [3/11]: keyboard avoidance")
+      smokeLog("START [3/12]: keyboard avoidance")
       testKeyboardAvoidancePerFrameSlideOverAndBackgroundResume()
-      smokeLog("START [4/11]: haptics bridge")
+      smokeLog("START [4/12]: haptics bridge")
       testHapticsBridgeDispatchAndBoundedHistory()
-      smokeLog("START [5/11]: MetalHostViewController end to end")
+      smokeLog("START [5/12]: MetalHostViewController end to end")
       testMetalHostViewControllerEndToEndTextSelectionDragCopyAndMenu()
       try testControllerRetriesShellMountAfterClosingBootstrapStore()
-      smokeLog("START [6/11]: native GPU editor mount and IME")
+      smokeLog("START [6/12]: native GPU editor mount and IME")
       try await testS6NativeEditorMountImeAndStageOneReadonly()
-      smokeLog("START [7/11]: WKWebView and SQLite upgrade drill")
+      smokeLog("START [7/12]: WKWebView and SQLite upgrade drill")
       try await test0275SameSignatureWebViewAndSqliteUpgradeRollbackDrill()
-      smokeLog("START [8/11]: mobile shell root routes, UITextInput, Search, back, and SQLite reopen")
+      smokeLog("START [8/12]: mobile shell root routes, UITextInput, Search, back, and SQLite reopen")
       try testMobileShellRootRoutesTextInputSearchBackAndSqliteReopen()
-      smokeLog("START [9/11]: cloud host bridge Keychain lock, sign-in callback routing, and sign-out")
+      smokeLog("START [9/12]: cloud host bridge Keychain lock, sign-in callback routing, and sign-out")
       testCloudHostBridgeKeychainLockCallbackRoutingAndSignOut()
-      smokeLog("START [10/11]: cloud host bridge socket messages up to 64 MiB")
+      smokeLog("START [10/12]: cloud host bridge socket messages up to 64 MiB")
       try testCloudHostBridgeSocketMessagesUpTo64MiB()
-      smokeLog("START [11/11]: cloud host bridge event decode order, sign-in attempts, and close")
+      smokeLog("START [11/12]: cloud host bridge event decode order, sign-in attempts, and close")
       try testCloudHostBridgeEventDecodeOrderSignInAttemptsAndClose()
-      smokeLog("ALL 11 SWIFT+RUST IOS HOST SMOKE TESTS PASSED")
+      smokeLog("START [12/12]: shell PNG export through Metal readback")
+      try await testShellExportsPageAsPngThroughMetalReadback()
+      smokeLog("ALL 12 SWIFT+RUST IOS HOST SMOKE TESTS PASSED")
       fflush(stderr)
       _exit(0)
     } catch {
@@ -2223,7 +2226,7 @@ extension IosHostS3SmokeTest {
 
     bridge.close()
     requireS3(!bridge.restore(), "a closed bridge must refuse commands")
-    smokeLog("PASS [9/11]: CloudHostBridge kept a locked Keychain intact, routed only affine://authentication callbacks, and signed out through a local copy")
+    smokeLog("PASS [9/12]: CloudHostBridge kept a locked Keychain intact, routed only affine://authentication callbacks, and signed out through a local copy")
   }
 }
 
@@ -2531,7 +2534,7 @@ extension IosHostS3SmokeTest {
       skipped.append(type == "peerEvent" ? "peerEvent:\(object["event"] as? String ?? "")" : type)
     }
     requireS3(!skipped.contains("peerEvent:disconnected"), "an oversized message must end the socket once (got \(skipped))")
-    smokeLog("PASS [10/11]: CloudHostBridge passed 1 MiB + 1 B and 2 MiB socket messages to Rust and ended the socket once at 64 MiB + 1 B")
+    smokeLog("PASS [10/12]: CloudHostBridge passed 1 MiB + 1 B and 2 MiB socket messages to Rust and ended the socket once at 64 MiB + 1 B")
   }
 
   @MainActor
@@ -2741,6 +2744,123 @@ extension IosHostS3SmokeTest {
     requireS3(sheets.count == opened, "a closed bridge must open no sheet")
     requireS3(open.cancels == 1 && bridge.finishSignIn(open.token, cancelled: true) == nil, "close must end the open sheet")
     requireS3(!bridge.restore(), "a closed bridge must refuse commands")
-    smokeLog("PASS [11/11]: CloudHostBridge kept the event order, cancelled only the active sign-in, opened no sheet for a stale authorize event or an ended Rust attempt, and dropped queued events after close")
+    smokeLog("PASS [11/12]: CloudHostBridge kept the event order, cancelled only the active sign-in, opened no sheet for a stale authorize event or an ended Rust attempt, and dropped queued events after close")
+  }
+}
+
+extension IosHostS3SmokeTest {
+  /// Name of the shell accessibility node `id`, or nil when the shell does not publish it.
+  static func shellNodeName(_ host: OpaquePointer, _ id: String) -> String? {
+    guard let raw = affine_ios_host_shell_accessibility_json(host) else { return nil }
+    defer { affine_ios_string_free(raw) }
+    guard
+      let data = String(cString: raw).data(using: .utf8),
+      let tree = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let nodes = tree["nodes"] as? [String: [String: Any]]
+    else { return nil }
+    return nodes[id]?["name"] as? String
+  }
+
+  /// Taps the shell node `prefix` through the C ABI touch path. Sheets move on the platform
+  /// clock, so the tap draws frames for 600 ms before the next step reads the shell.
+  @MainActor
+  static func shellTapAndSettle(_ host: OpaquePointer, _ id: UInt64, _ prefix: String) async throws {
+    guard let point = shellNodeCenter(host, prefix) else {
+      let ids = shellNodeIds(host).filter { $0.hasPrefix("mobile.sheet") || $0.hasPrefix("mobile.page.more") }
+      requireS3(false, "shell node \(prefix) must be published with bounds, shown: \(ids)")
+      return
+    }
+    affine_ios_host_touch_event(host, id, 0, Float(point.x), Float(point.y))
+    affine_ios_host_touch_event(host, id, 2, Float(point.x), Float(point.y))
+    for frame in 0..<12 {
+      _ = affine_ios_host_render_frame(host, Double(id) + Double(frame) * 0.05)
+      try await Task.sleep(nanoseconds: 50_000_000)
+    }
+  }
+
+  /// IDs of the shell accessibility nodes with bounds.
+  static func shellNodeIds(_ host: OpaquePointer) -> [String] {
+    guard let raw = affine_ios_host_shell_accessibility_json(host) else { return [] }
+    defer { affine_ios_string_free(raw) }
+    guard
+      let data = String(cString: raw).data(using: .utf8),
+      let tree = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let nodes = tree["nodes"] as? [String: [String: Any]]
+    else { return [] }
+    return nodes.keys.sorted()
+  }
+
+  /// 12. The shell exports the open page as PNG through Metal readback: the Export sheet offers PNG,
+  ///     and `affine_ios_host_take_export` returns a PNG file of the page with more than one color.
+  @MainActor
+  static func testShellExportsPageAsPngThroughMetalReadback() async throws {
+    let created = "en-US".withCString { tag in
+      affine_ios_host_create_shell(nil, 390, 844, 3, tag, 1_764_000_000_000, 480, false)
+    }
+    guard let host = created else {
+      requireS3(false, "shell host create failed")
+      return
+    }
+    defer { affine_ios_host_destroy(host) }
+    _ = affine_ios_host_render_frame(host, 0.1)
+    try await shellTapAndSettle(host, 1, "mobile.home.doc.")
+    requireS3(affine_ios_host_shell_route(host) == 5, "Home row tap must open the Page route")
+    try await shellTapAndSettle(host, 2, "mobile.page.more_btn")
+    try await shellTapAndSettle(host, 3, "mobile.sheet.doc_action.export")
+    try await shellTapAndSettle(host, 4, "mobile.sheet.export.png")
+
+    var wire = affine_ios_host_take_export(host)
+    var time = 5.0
+    let deadline = ProcessInfo.processInfo.systemUptime + 30
+    while wire.len == 0, ProcessInfo.processInfo.systemUptime < deadline {
+      try await Task.sleep(nanoseconds: 20_000_000)
+      _ = affine_ios_host_render_frame(host, time)
+      time += 0.1
+      wire = affine_ios_host_take_export(host)
+    }
+    let status = shellNodeName(host, "mobile.sheet.export.status") ?? "none"
+    guard let bytes = wire.ptr, wire.len > 0 else {
+      requireS3(false, "PNG export must reach the host, status '\(status)'")
+      return
+    }
+    defer { affine_ios_bytes_free(wire) }
+    guard let request = DocumentExportRequest(wire: Data(bytes: bytes, count: wire.len)) else {
+      requireS3(false, "The export payload must carry a valid file name")
+      return
+    }
+    requireS3(request.filename.hasSuffix(".png"), "The export must be a PNG file, got \(request.filename)")
+    let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    requireS3(Array(request.content.prefix(8)) == signature, "The export must start with the PNG signature")
+    guard
+      let source = CGImageSourceCreateWithData(request.content as CFData, nil),
+      let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    else {
+      requireS3(false, "The PNG export must decode")
+      return
+    }
+    let width = image.width
+    let height = image.height
+    requireS3(width >= 390 && height >= 100, "The PNG must cover the page, got \(width)x\(height)")
+    var rgba = [UInt8](repeating: 0, count: width * height * 4)
+    let drawn = rgba.withUnsafeMutableBytes { buffer -> Bool in
+      guard let context = CGContext(
+        data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+        bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      ) else { return false }
+      context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+      return true
+    }
+    requireS3(drawn, "The PNG export must draw into an RGBA buffer")
+    var colors = Set<UInt32>()
+    for y in stride(from: 0, to: height, by: max(1, height / 64)) {
+      for x in stride(from: 0, to: width, by: max(1, width / 64)) {
+        let i = (y * width + x) * 4
+        colors.insert(UInt32(rgba[i]) << 16 | UInt32(rgba[i + 1]) << 8 | UInt32(rgba[i + 2]))
+      }
+    }
+    requireS3(colors.count > 1, "The PNG export must show the page, not one flat color")
+    affine_ios_host_finish_export(host, request.generation, true)
+    smokeLog("PASS [12/12]: shell PNG export through Metal readback returned \(request.content.count) bytes, \(width)x\(height), \(colors.count) sampled colors")
   }
 }

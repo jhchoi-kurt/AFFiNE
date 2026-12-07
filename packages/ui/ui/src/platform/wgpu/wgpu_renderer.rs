@@ -16,11 +16,11 @@ const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
 
 const INSTANCE_TEXTURE_TEXEL_SIZE: u64 = 16;
 mod core;
-#[cfg(all(not(target_family = "wasm"), any(test, feature = "harness")))]
+#[cfg(any(wgpu_headless, all(test, not(target_family = "wasm"))))]
 mod headless;
 pub(super) mod pipelines;
 pub(crate) use self::core::*;
-#[cfg(all(not(target_family = "wasm"), any(test, feature = "harness")))]
+#[cfg(any(wgpu_headless, all(test, not(target_family = "wasm"))))]
 pub use headless::WgpuHeadlessRenderer;
 pub(crate) use pipelines::WgpuBindGroupLayouts;
 

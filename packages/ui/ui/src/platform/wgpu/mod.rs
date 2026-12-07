@@ -10,6 +10,6 @@ pub use fast::wgpu_context::wgpu_context;
 pub use wgpu;
 pub use wgpu_atlas::*;
 pub use wgpu_context::*;
-#[cfg(all(not(target_family = "wasm"), any(test, feature = "harness")))]
+#[cfg(any(wgpu_headless, all(test, not(target_family = "wasm"))))]
 pub use wgpu_renderer::WgpuHeadlessRenderer;
 pub use wgpu_renderer::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};

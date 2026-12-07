@@ -48,6 +48,7 @@ use super::editor_runtime::{IosEditorDisplay, IosEditorKeyboardLayout};
 
 pub(crate) type TextInputObserver = Box<dyn Fn(TextInputStateChange)>;
 
+#[derive(Default)]
 pub(crate) struct IosEditorWindowState {
     pub(crate) bounds: Bounds<Pixels>,
     pub(crate) scale_factor: f32,
@@ -80,6 +81,8 @@ pub(crate) struct IosEditorWindow {
     renderer: Rc<RefCell<MetalRenderer>>,
     #[cfg(not(target_os = "ios"))]
     atlas: Arc<dyn PlatformAtlas>,
+    /// A hidden window (a full-document capture) only renders through `render_to_image`.
+    offscreen: bool,
     display: Rc<dyn PlatformDisplay>,
     pub(crate) state: Rc<RefCell<IosEditorWindowState>>,
 }
@@ -89,6 +92,7 @@ impl IosEditorWindow {
         #[cfg(target_os = "ios")] instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
         bounds: Bounds<Pixels>,
         scale_factor: f32,
+        offscreen: bool,
     ) -> Result<Self> {
         let safe_scale = if scale_factor.is_finite() && scale_factor > 0.0 {
             scale_factor
@@ -111,30 +115,13 @@ impl IosEditorWindow {
             renderer,
             #[cfg(not(target_os = "ios"))]
             atlas: Arc::new(fallback::FallbackAtlas),
+            offscreen,
             display,
             state: Rc::new(RefCell::new(IosEditorWindowState {
                 bounds,
                 scale_factor: safe_scale,
-                insets: WindowInsets::default(),
-                input_handler: None,
-                request_frame: None,
-                input: None,
-                resize: None,
-                visual_viewport_changed: None,
-                appearance_changed: None,
-                active_status_change: None,
-                visibility_change: None,
-                close: None,
-                mouse_position: Point::default(),
-                modifiers: Modifiers::default(),
-                ime_position: None,
                 dirty: true,
-                text_input_change_seq: 0,
-                last_text_input_change: None,
-                pending_text_input_changes: Vec::new(),
-                text_input_observer: None,
-                frame_wake_observer: None,
-                soft_keyboard_requested: false,
+                ..IosEditorWindowState::default()
             })),
         })
     }
@@ -466,9 +453,16 @@ impl PlatformWindow for IosEditorWindow {
         // `dirty` stuck true, while post-draw `schedule_frame()` still re-arms `dirty = true`.
         self.state.borrow_mut().dirty = false;
         #[cfg(target_os = "ios")]
-        self.renderer.borrow_mut().draw(scene);
+        if !self.offscreen {
+            self.renderer.borrow_mut().draw(scene);
+        }
         #[cfg(not(target_os = "ios"))]
-        let _ = scene;
+        let _ = (scene, self.offscreen);
+    }
+
+    #[cfg(target_os = "ios")]
+    fn render_to_image(&self, scene: &Scene) -> Result<ui::RgbaImage> {
+        self.renderer.try_borrow_mut()?.render_to_image(scene)
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -645,8 +639,11 @@ impl Platform for IosEditorPlatform {
             self.instance_buffer_pool.clone(),
             bounds,
             self.initial_scale,
+            !options.show,
         )?;
-        *self.opened_window.borrow_mut() = Some(window.clone());
+        if options.show {
+            *self.opened_window.borrow_mut() = Some(window.clone());
+        }
         Ok(Box::new(window))
     }
 

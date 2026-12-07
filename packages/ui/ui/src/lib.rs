@@ -92,6 +92,7 @@ pub use gestures::{
 };
 pub use global::*;
 pub use gpui_util::arc_cow::ArcCow;
+pub use image::RgbaImage;
 pub use input::*;
 pub use interactive::*;
 pub use keymap::*;
@@ -140,7 +141,7 @@ pub use platform::ios::{IosDisplay, IosPlatform, IosWindow};
 #[cfg(target_os = "macos")]
 pub use platform::macos::MacPlatform;
 
-#[cfg(all(target_os = "linux", any(test, feature = "harness")))]
+#[cfg(any(wgpu_headless, all(target_os = "linux", test)))]
 pub use platform::wgpu::WgpuHeadlessRenderer;
 #[cfg(any(target_os = "linux", target_os = "android", target_family = "wasm"))]
 pub use platform::wgpu::{

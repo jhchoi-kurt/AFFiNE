@@ -3,6 +3,15 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(gles)");
     println!("cargo::rustc-check-cfg=cfg(gpui_leak_detection)");
     println!("cargo::rerun-if-env-changed=GPUI_LEAK_DETECTION");
+    println!("cargo::rustc-check-cfg=cfg(wgpu_headless)");
+
+    // Linux harness builds and Android render windows to offscreen `wgpu` textures.
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "android"
+        || (target_os == "linux" && std::env::var_os("CARGO_FEATURE_HARNESS").is_some())
+    {
+        println!("cargo::rustc-cfg=wgpu_headless");
+    }
 
     let requested_by_environment =
         std::env::var_os("GPUI_LEAK_DETECTION").is_some_and(|value| !value.is_empty());

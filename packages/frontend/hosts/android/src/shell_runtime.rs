@@ -75,7 +75,7 @@ impl AndroidEditorRuntime {
                         native_suppresses_gpu_caret_and_selection: false,
                     });
                     shell.enable_native_media();
-                    shell.enable_native_export(false);
+                    shell.enable_native_export(true);
                     shell.set_native_auth_dispatch(super::cloud::dispatch_shell_auth);
                     shell.set_cloud_host(super::cloud::active_mobile_cloud_host());
                     shell.set_public_reader(super::cloud::active_public_doc_reader());
@@ -1243,5 +1243,62 @@ mod tests {
         cloud.close();
         responder.join().expect("responder");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shell_export_sheet_offers_png_beside_markdown_and_pdf() {
+        let mut rt =
+            AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+                .expect("shell runtime");
+        let _ = rt.render_frame();
+        tap(&mut rt, 1, "mobile.home.doc.");
+        assert_eq!(rt.shell_route(), 5);
+        open_sheet(&mut rt, MobileSheet::Export);
+        assert_eq!(active_sheet(&rt), Some(MobileSheet::Export));
+        for format in ["markdown", "png", "pdf"] {
+            let id = format!("mobile.sheet.export.{format}");
+            assert!(node_center(&rt, &id).is_some(), "{id}");
+        }
+    }
+
+    #[test]
+    fn opened_window_is_the_last_shown_window_and_never_a_hidden_capture() {
+        use ui::{PlatformWindow, WindowBounds, WindowOptions, point, px, size};
+        let rt = AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch())
+            .expect("shell runtime");
+        // The shell window opens after an earlier shown window, then a capture opens hidden.
+        let open = |width: f32, show: bool| {
+            let bounds = ui::Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(200.0)));
+            rt.app
+                .update(|cx| {
+                    cx.open_window(
+                        WindowOptions {
+                            show,
+                            focus: show,
+                            window_bounds: Some(WindowBounds::Windowed(bounds)),
+                            ..WindowOptions::default()
+                        },
+                        |_, cx| cx.new(|_| ui::EmptyView),
+                    )
+                })
+                .expect("window")
+        };
+        let shell = open(360.0, true);
+        let capture = open(320.0, false);
+        let opened = rt.platform.opened_window().expect("opened window");
+        assert_eq!(f32::from(opened.bounds().size.width), 360.0);
+        let image = rt
+            .app
+            .update(|cx| capture.update(cx, |_, window, _| window.render_to_image()));
+        assert!(
+            matches!(image, Ok(Err(_))),
+            "the test platform has no renderer to read back"
+        );
+        for window in [capture.into(), shell.into()] {
+            let window: ui::AnyWindowHandle = window;
+            let _ = rt
+                .app
+                .update(|cx| window.update(cx, |_, window, _| window.remove_window()));
+        }
     }
 }
