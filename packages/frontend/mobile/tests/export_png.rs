@@ -27,7 +27,11 @@ struct ExportTestApp {
 
 impl ExportTestApp {
     fn new(width: u32, height: u32, state: MobileAppState) -> Self {
-        let platform = HeadlessPlatform::new(width, height, 1.0);
+        Self::new_with_scale(width, height, 1.0, state)
+    }
+
+    fn new_with_scale(width: u32, height: u32, scale_factor: f32, state: MobileAppState) -> Self {
+        let platform = HeadlessPlatform::new(width, height, scale_factor);
         let cell: Rc<RefCell<Option<WindowHandle<MobileShellView>>>> = Rc::new(RefCell::new(None));
         let out = cell.clone();
         let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
@@ -774,5 +778,176 @@ fn mobile_native_export_png_matches_rgba_capture_and_ignores_stale_generation() 
             .expect("RGBA capture");
         assert_eq!(decoded.dimensions(), rgba.rgba().dimensions());
         assert_eq!(decoded.as_raw(), rgba.rgba().as_raw());
+    }
+}
+
+#[test]
+fn mobile_png_export_uses_window_scale_factor_at_2x_and_3x() {
+    for scale_factor in [2.0_f32, 3.0_f32] {
+        let scale = scale_factor as u32;
+
+        // 1. Page mode at 2x / 3x: physical dimensions scale by window.scale_factor(),
+        //    multi-band ink renders across the full document, and scroll/selection stay intact.
+        let page_state = page_state_with_doc(
+            "doc-hidpi-page",
+            "HiDPI Page",
+            DocMode::Page,
+            |page| {
+                page.add_block(
+                    "note",
+                    BlockSpec::Note { xywh: None },
+                    Some("root"),
+                    None,
+                    2,
+                )
+                .unwrap();
+                for i in 0..40 {
+                    page.add_block(
+                        &format!("p-{i}"),
+                        BlockSpec::Paragraph {
+                            paragraph_type: ParagraphType::Text,
+                            text: format!(
+                                "Paragraph {i}: mobile PNG export renders sharply at {scale_factor}x."
+                            ),
+                        },
+                        Some("note"),
+                        None,
+                        3 + i as u64,
+                    )
+                    .unwrap();
+                }
+            },
+        );
+        let page_app = ExportTestApp::new_with_scale(390, 844, scale_factor, page_state);
+        page_app.update_shell(|shell, cx| {
+            let editor = shell.page_editor().unwrap().clone();
+            editor.update(cx, |view, cx| {
+                assert!(view.scroll_to_block("p-20", cx));
+            });
+        });
+        page_app.frame();
+        let editor = page_app.update_shell(|shell, _| shell.page_editor().unwrap().clone());
+        let before_scroll = page_app.app.update(|cx| editor.read(cx).scroll_offset());
+        assert!(before_scroll > 0.0);
+
+        page_app.open_export_sheet(true);
+        assert!(page_app.update_shell(|shell, cx| {
+            shell.perform_a11y_action("mobile.sheet.export.png", MobileA11yAction::Activate, cx)
+        }));
+        let payload = page_app
+            .update_shell(|shell, _| shell.take_native_export())
+            .expect("HiDPI Page PNG payload");
+        let (pw, ph) = ihdr_dimensions(&payload.bytes);
+        assert_eq!(pw, 390 * scale);
+        assert!(
+            ph > 1200 * scale,
+            "expected full scaled page height > {}, got {ph}",
+            1200 * scale
+        );
+        let decoded = image::load_from_memory_with_format(&payload.bytes, image::ImageFormat::Png)
+            .expect("decode HiDPI Page PNG")
+            .to_rgba8();
+        let bg = *decoded.get_pixel(0, 0);
+        let has_ink = |y_from: u32, y_to: u32| {
+            (y_from..y_to)
+                .any(|y| (16 * scale..pw - 16 * scale).any(|x| *decoded.get_pixel(x, y) != bg))
+        };
+        assert!(has_ink(0, 260 * scale), "missing top ink at {scale}x");
+        assert!(
+            has_ink(844 * scale, ph),
+            "missing below-fold ink at {scale}x"
+        );
+        let rgba = page_app
+            .app
+            .update(|cx| {
+                cx.update_window(page_app.window.into(), |_, window, cx| {
+                    playground::PlaygroundView::capture_full_document_rgba_with_scale(
+                        &editor,
+                        window,
+                        scale_factor,
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+            .expect("HiDPI Page RGBA");
+        assert_eq!(decoded.dimensions(), rgba.rgba().dimensions());
+        assert_eq!(decoded.as_raw(), rgba.rgba().as_raw());
+        assert_eq!(
+            page_app.app.update(|cx| editor.read(cx).scroll_offset()),
+            before_scroll
+        );
+
+        // 2. Edgeless mode at 2x / 3x: physical bounds scale cleanly without 4x/9x or clipping.
+        let mut edgeless_state = page_state_with_doc(
+            "doc-hidpi-edgeless",
+            "HiDPI Edgeless",
+            DocMode::Edgeless,
+            |page| {
+                page.add_block("surface", BlockSpec::Surface, Some("root"), None, 2)
+                    .unwrap();
+                page.add_surface_element(
+                    "surface",
+                    "near-shape",
+                    "a0",
+                    SurfaceElementSpec::Shape {
+                        shape_type: "rect".into(),
+                        xywh: "[20,20,120,80]".into(),
+                        seed: 11,
+                        filled: true,
+                        text: None,
+                    },
+                    3,
+                )
+                .unwrap();
+                page.add_surface_element(
+                    "surface",
+                    "far-shape",
+                    "a1",
+                    SurfaceElementSpec::Shape {
+                        shape_type: "rect".into(),
+                        xywh: "[1100,1050,180,120]".into(),
+                        seed: 22,
+                        filled: true,
+                        text: None,
+                    },
+                    4,
+                )
+                .unwrap();
+            },
+        );
+        edgeless_state.settings.enable_mobile_edgeless_editing = true;
+        let edgeless_app = ExportTestApp::new_with_scale(390, 844, scale_factor, edgeless_state);
+        edgeless_app.open_export_sheet(true);
+        assert!(edgeless_app.update_shell(|shell, cx| {
+            shell.perform_a11y_action("mobile.sheet.export.png", MobileA11yAction::Activate, cx)
+        }));
+        let edgeless_payload = edgeless_app
+            .update_shell(|shell, _| shell.take_native_export())
+            .expect("HiDPI Edgeless PNG payload");
+        let (ew, eh) = ihdr_dimensions(&edgeless_payload.bytes);
+        assert!(
+            ew > 1100 * scale && ew < 1500 * scale,
+            "expected scaled Edgeless width in ({}, {}), got {ew}",
+            1100 * scale,
+            1500 * scale
+        );
+        assert!(
+            eh > 1050 * scale && eh < 1400 * scale,
+            "expected scaled Edgeless height in ({}, {}), got {eh}",
+            1050 * scale,
+            1400 * scale
+        );
+        let edgeless_decoded =
+            image::load_from_memory_with_format(&edgeless_payload.bytes, image::ImageFormat::Png)
+                .expect("decode HiDPI Edgeless PNG")
+                .to_rgba8();
+        let e_bg = *edgeless_decoded.get_pixel(0, 0);
+        assert!(
+            edgeless_decoded
+                .enumerate_pixels()
+                .any(|(x, y, px)| x > 1000 * scale && y > 1000 * scale && *px != e_bg),
+            "expected out-of-bounds shape pixels at {scale}x"
+        );
     }
 }

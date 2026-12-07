@@ -650,9 +650,16 @@ impl Platform for AndroidEditorPlatform {
         _handle: AnyWindowHandle,
         options: WindowParams,
     ) -> Result<Box<dyn PlatformWindow>> {
+        let scale_factor = self
+            .opened_window
+            .borrow()
+            .as_ref()
+            .map_or(self.initial_scale, |window| {
+                window.state.borrow().scale_factor
+            });
         let window = AndroidEditorWindow::new(
             options.bounds,
-            self.initial_scale,
+            scale_factor,
             #[cfg(target_os = "android")]
             Rc::clone(&self.gpu_context),
         );

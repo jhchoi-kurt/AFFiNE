@@ -5,7 +5,10 @@ use crate::{
     tests::{Session, open},
 };
 
-use super::{CaptureError, PaperSize, render::capture_dimensions};
+use super::{
+    CaptureError, PaperSize,
+    render::{capture_dimensions, capture_dimensions_with_scale, sanitize_scale_factor},
+};
 
 fn capture(session: &Session) -> Result<super::DocumentCapture, CaptureError> {
     session.app.update(|cx| {
@@ -366,4 +369,261 @@ fn streaming_png_matches_rgba_across_long_page_edgeless_and_dpi() {
         assert_eq!(w, 640);
         assert!(h > 600);
     }
+}
+
+#[test]
+fn scale_factor_clamps_invalid_and_extreme_values_and_64mp_cap() {
+    for (input, expected) in [
+        (0.0_f32, 1.0_f32),
+        (-1.0, 1.0),
+        (0.5, 1.0),
+        (f32::NAN, 1.0),
+        (f32::INFINITY, 1.0),
+        (f32::NEG_INFINITY, 1.0),
+        (1.0, 1.0),
+        (2.0, 2.0),
+        (2.625, 2.625),
+        (3.0, 3.0),
+        (10.0, 3.0),
+    ] {
+        assert_eq!(sanitize_scale_factor(input), expected, "input={input}");
+    }
+
+    assert_eq!(
+        capture_dimensions_with_scale(390.0, 844.0, 2.0).unwrap(),
+        ((780, 1688), 2.0)
+    );
+    assert_eq!(
+        capture_dimensions_with_scale(390.0, 844.0, 3.0).unwrap(),
+        ((1170, 2532), 3.0)
+    );
+    for invalid_scale in [0.0_f32, -1.0, f32::NAN] {
+        assert_eq!(
+            capture_dimensions_with_scale(390.0, 844.0, invalid_scale).unwrap(),
+            ((390, 844), 1.0)
+        );
+    }
+    assert_eq!(
+        capture_dimensions_with_scale(390.0, 844.0, 10.0).unwrap(),
+        ((1170, 2532), 3.0)
+    );
+
+    for (w, h, scale) in [
+        (4_000.0_f32, 4_000.0_f32, 3.0_f32),
+        (3_000.0, 3_000.0, 3.0),
+        (390.0, 60_000.0, 3.0),
+        (8_000.0, 8_000.0, 3.0),
+    ] {
+        let ((pw, ph), effective) = capture_dimensions_with_scale(w, h, scale).unwrap();
+        assert!(
+            u64::from(pw) * u64::from(ph) <= 64_000_000,
+            "{w}x{h}@{scale} -> {pw}x{ph} exceeded 64 MP"
+        );
+        assert!((1.0..=3.0).contains(&effective));
+        assert!(pw >= w.ceil() as u32 && ph >= h.ceil() as u32);
+    }
+
+    for (w, h, scale) in [(9_000.0_f32, 9_000.0_f32, 3.0_f32), (8_000.0, 8_000.5, 2.0)] {
+        assert!(matches!(
+            capture_dimensions_with_scale(w, h, scale),
+            Err(CaptureError::CaptureLimitExceeded)
+        ));
+    }
+}
+
+struct ScaledSession {
+    app: ui::ApplicationHandle,
+    window: ui::WindowHandle<PlaygroundView>,
+}
+
+fn open_scaled(
+    width: u32,
+    height: u32,
+    scale_factor: f32,
+    options: PlaygroundOptions,
+) -> ScaledSession {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use ui::{
+        Application, Bounds, HeadlessPlatform, WindowBounds, WindowHandle, WindowOptions, point,
+        px, size,
+    };
+
+    let platform = HeadlessPlatform::new(width, height, scale_factor);
+    let handle_cell: Rc<RefCell<Option<WindowHandle<PlaygroundView>>>> =
+        Rc::new(RefCell::new(None));
+    let handle_out = handle_cell.clone();
+    let app = Application::with_platform(platform).run_embedded(move |cx| {
+        crate::theme::register_bundled_fonts(cx).unwrap();
+        let window = cx
+            .open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(width as f32), px(height as f32)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|cx| PlaygroundView::with_options(options, cx)),
+            )
+            .unwrap();
+        *handle_out.borrow_mut() = Some(window);
+    });
+    let window = handle_cell.borrow_mut().take().unwrap();
+    ScaledSession { app, window }
+}
+
+fn append_scaled_paragraphs(session: &ScaledSession, count: usize) {
+    use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+
+    session.app.update(|cx| {
+        session
+            .window
+            .update(cx, |view, _, _| {
+                let page = view.page_mut().unwrap();
+                for index in 0..count {
+                    page.add_block(
+                        &format!("stream-p-{index}"),
+                        BlockSpec::Paragraph {
+                            paragraph_type: ParagraphType::Text,
+                            text: format!(
+                                "Paragraph {index}: streaming PNG band verification sample text."
+                            ),
+                        },
+                        Some("showcase-note"),
+                        None,
+                        10_000 + index as u64,
+                    )
+                    .unwrap();
+                }
+                view.refresh_document();
+            })
+            .unwrap();
+    });
+}
+
+fn capture_with_scale(
+    session: &ScaledSession,
+    scale_factor: f32,
+) -> Result<super::DocumentCapture, CaptureError> {
+    session.app.update(|cx| {
+        let editor = session.window.entity(cx).unwrap();
+        cx.update_window(session.window.into(), |_, window, cx| {
+            PlaygroundView::capture_full_document_rgba_with_scale(&editor, window, scale_factor, cx)
+        })
+        .unwrap()
+    })
+}
+
+fn capture_png_with_scale(
+    session: &ScaledSession,
+    scale_factor: f32,
+) -> Result<Vec<u8>, CaptureError> {
+    session.app.update(|cx| {
+        let editor = session.window.entity(cx).unwrap();
+        cx.update_window(session.window.into(), |_, window, cx| {
+            PlaygroundView::capture_full_document_png_with_scale(&editor, window, scale_factor, cx)
+        })
+        .unwrap()
+    })
+}
+
+#[test]
+fn high_dpi_capture_scales_physical_pixels_sharply_across_bands_and_modes() {
+    let page_1x = open_scaled(640, 300, 1.0, PlaygroundOptions::default());
+    append_scaled_paragraphs(&page_1x, 40);
+    let rgba_1x = capture_with_scale(&page_1x, 1.0).unwrap().into_rgba();
+    assert_eq!(rgba_1x.width(), 640);
+    assert!(rgba_1x.height() > 1200);
+
+    for scale in [2.0_f32, 3.0] {
+        let page = open_scaled(640, 300, scale, PlaygroundOptions::default());
+        append_scaled_paragraphs(&page, 40);
+        let rgba = capture_with_scale(&page, scale).unwrap().into_rgba();
+        let png = capture_png_with_scale(&page, scale).unwrap();
+        let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(decoded.dimensions(), rgba.dimensions());
+        assert_eq!(decoded.as_raw(), rgba.as_raw());
+
+        let s = scale as u32;
+        assert_eq!(rgba.width(), 640 * s);
+        assert!(
+            rgba.height() >= rgba_1x.height() * s - s && rgba.height() <= rgba_1x.height() * s + s,
+            "unexpected height {} vs 1x {} at {scale}x",
+            rgba.height(),
+            rgba_1x.height()
+        );
+        let bg = *rgba.get_pixel(0, 0);
+        let band_seam = 512 * s;
+        assert!(
+            (0..band_seam)
+                .any(|y| (50 * s..rgba.width() - 50 * s).any(|x| *rgba.get_pixel(x, y) != bg)),
+            "missing ink in first band at {scale}x"
+        );
+        assert!(
+            (band_seam..rgba.height())
+                .any(|y| (50 * s..rgba.width() - 50 * s).any(|x| *rgba.get_pixel(x, y) != bg)),
+            "missing ink in second band at {scale}x"
+        );
+        // Verify no solid black seam line at the band boundary.
+        assert!(
+            (0..rgba.width()).any(|x| *rgba.get_pixel(x, band_seam) == bg),
+            "unexpected full-width seam at row {band_seam}"
+        );
+        // Verify native rasterization differs from upscaling the 1x raster.
+        let upscaled_1x = image::imageops::resize(
+            &rgba_1x,
+            rgba.width(),
+            rgba.height(),
+            image::imageops::FilterType::Triangle,
+        );
+        assert_ne!(rgba.as_raw(), upscaled_1x.as_raw());
+    }
+
+    // Clamping abnormal scale factors through the full PNG path.
+    let clamped_session = open_scaled(640, 300, 2.0, PlaygroundOptions::default());
+    for (input, expected_width) in [
+        (0.0_f32, 640_u32),
+        (-1.0, 640),
+        (f32::NAN, 640),
+        (10.0, 1920),
+    ] {
+        let png = capture_png_with_scale(&clamped_session, input).unwrap();
+        let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(decoded.width(), expected_width, "scale={input}");
+    }
+
+    // Edgeless 2x capture doubles dimensions over 1x without clipping.
+    let edgeless_1x = open_scaled(
+        320,
+        240,
+        1.0,
+        PlaygroundOptions {
+            mode: PlaygroundMode::Edgeless,
+            ..Default::default()
+        },
+    );
+    let e1 = capture_with_scale(&edgeless_1x, 1.0).unwrap().into_rgba();
+    let edgeless_2x = open_scaled(
+        320,
+        240,
+        2.0,
+        PlaygroundOptions {
+            mode: PlaygroundMode::Edgeless,
+            ..Default::default()
+        },
+    );
+    let e2_rgba = capture_with_scale(&edgeless_2x, 2.0).unwrap().into_rgba();
+    let e2_png = capture_png_with_scale(&edgeless_2x, 2.0).unwrap();
+    let e2_decoded = image::load_from_memory_with_format(&e2_png, image::ImageFormat::Png)
+        .unwrap()
+        .into_rgba8();
+    assert_eq!(e2_decoded.dimensions(), e2_rgba.dimensions());
+    assert_eq!(e2_decoded.as_raw(), e2_rgba.as_raw());
+    assert_eq!(e2_rgba.width(), e1.width() * 2);
+    assert_eq!(e2_rgba.height(), e1.height() * 2);
 }

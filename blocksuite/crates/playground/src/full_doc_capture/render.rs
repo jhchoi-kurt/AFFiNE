@@ -16,6 +16,8 @@ use crate::{
 };
 
 const MAX_PIXELS: u64 = 64_000_000;
+const MIN_SCALE_FACTOR: f32 = 1.0;
+const MAX_SCALE_FACTOR: f32 = 3.0;
 const TILE_WIDTH: u32 = 1024;
 const TILE_HEIGHT: u32 = 512;
 const CANVAS_MARGIN: f32 = 24.0;
@@ -35,7 +37,7 @@ enum Content {
 struct CaptureView {
     view: Entity<PlaygroundView>,
     content: Content,
-    tile: Rc<Cell<(u32, u32)>>,
+    tile: Rc<Cell<(f32, f32)>>,
 }
 
 impl Render for CaptureView {
@@ -49,9 +51,9 @@ impl Render for CaptureView {
                 layout,
                 Vec::new(),
                 PageViewport {
-                    column_x: *column_x - x as f32,
+                    column_x: *column_x - x,
                     height: viewport.height.into(),
-                    scroll_y: y as f32,
+                    scroll_y: y,
                 },
                 &PagePaint::default(),
             ),
@@ -60,8 +62,8 @@ impl Render for CaptureView {
                 origin,
                 snapshot,
             } => {
-                state.camera.pan_x = origin.0 + x as f32;
-                state.camera.pan_y = origin.1 + y as f32;
+                state.camera.pan_x = origin.0 + x;
+                state.camera.pan_y = origin.1 + y;
                 let input = EdgelessRenderInput {
                     viewport_width: viewport.width.into(),
                     viewport_height: viewport.height.into(),
@@ -118,7 +120,11 @@ fn canvas_input<'a>(
 }
 
 impl Content {
-    fn prepare(view: &PlaygroundView, window: &Window) -> Result<(Self, (u32, u32)), CaptureError> {
+    fn prepare(
+        view: &PlaygroundView,
+        window: &Window,
+        scale_factor: f32,
+    ) -> Result<(Self, (u32, u32), f32), CaptureError> {
         let snapshot = view.snapshot.as_ref().ok_or(CaptureError::EmptyDocument)?;
         if snapshot.root.is_none() {
             return Err(CaptureError::EmptyDocument);
@@ -155,13 +161,15 @@ impl Content {
                     },
                     window,
                 ));
-                let dimensions = capture_dimensions(width, layout.height.max(1.0))?;
+                let (dimensions, effective_scale) =
+                    capture_dimensions_with_scale(width, layout.height.max(1.0), scale_factor)?;
                 Ok((
                     Self::Page {
                         layout,
                         column_x: geometry.column_x,
                     },
                     dimensions,
+                    effective_scale,
                 ))
             }
             PlaygroundMode::Edgeless => {
@@ -216,8 +224,11 @@ impl Content {
                 }
                 let padded = visible.dilate(CANVAS_MARGIN);
                 let origin = (padded.x.floor(), padded.y.floor());
-                let dimensions =
-                    capture_dimensions(padded.right() - origin.0, padded.bottom() - origin.1)?;
+                let (dimensions, effective_scale) = capture_dimensions_with_scale(
+                    padded.right() - origin.0,
+                    padded.bottom() - origin.1,
+                    scale_factor,
+                )?;
                 state.capture_keep_ids = Some(ids);
                 Ok((
                     Self::Canvas {
@@ -226,19 +237,86 @@ impl Content {
                         snapshot: Rc::clone(snapshot),
                     },
                     dimensions,
+                    effective_scale,
                 ))
             }
         }
     }
 }
 
+pub(super) fn sanitize_scale_factor(scale_factor: f32) -> f32 {
+    if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor.clamp(MIN_SCALE_FACTOR, MAX_SCALE_FACTOR)
+    } else {
+        MIN_SCALE_FACTOR
+    }
+}
+
+#[cfg(test)]
 pub(super) fn capture_dimensions(width: f32, height: f32) -> Result<(u32, u32), CaptureError> {
-    let width = width.ceil() as u32;
-    let height = height.ceil() as u32;
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PIXELS {
+    capture_dimensions_with_scale(width, height, 1.0).map(|(dimensions, _)| dimensions)
+}
+
+pub(super) fn capture_dimensions_with_scale(
+    width: f32,
+    height: f32,
+    scale_factor: f32,
+) -> Result<((u32, u32), f32), CaptureError> {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return Err(CaptureError::CaptureLimitExceeded);
     }
-    Ok((width, height))
+    let base_width = width.ceil();
+    let base_height = height.ceil();
+    if base_width > u32::MAX as f32 || base_height > u32::MAX as f32 {
+        return Err(CaptureError::CaptureLimitExceeded);
+    }
+    let base_width = base_width as u32;
+    let base_height = base_height as u32;
+    if base_width == 0
+        || base_height == 0
+        || u64::from(base_width) * u64::from(base_height) > MAX_PIXELS
+    {
+        return Err(CaptureError::CaptureLimitExceeded);
+    }
+
+    let requested_scale = sanitize_scale_factor(scale_factor);
+    if requested_scale == MIN_SCALE_FACTOR {
+        return Ok(((base_width, base_height), MIN_SCALE_FACTOR));
+    }
+
+    let lw = f64::from(width);
+    let lh = f64::from(height);
+    let desired = f64::from(requested_scale);
+    let raw_w = (lw * desired).ceil();
+    let raw_h = (lh * desired).ceil();
+    if raw_w <= f64::from(u32::MAX) && raw_h <= f64::from(u32::MAX) {
+        let w = raw_w as u32;
+        let h = raw_h as u32;
+        if u64::from(w) * u64::from(h) <= MAX_PIXELS {
+            return Ok(((w, h), requested_scale));
+        }
+    }
+
+    // Scale down proportionally when the 1x logical area fits within 64 MP
+    // but multiplying by `scale_factor` would exceed the raster budget.
+    let max_scale = (MAX_PIXELS as f64 / (lw * lh)).sqrt().min(desired);
+    let mut w = (lw * max_scale).floor() as u64;
+    let mut h = (lh * max_scale).floor() as u64;
+    if w < u64::from(base_width) || h < u64::from(base_height) {
+        w = u64::from(base_width);
+        h = u64::from(base_height);
+    }
+    while w * h > MAX_PIXELS {
+        if w > u64::from(base_width) {
+            w -= 1;
+        } else if h > u64::from(base_height) {
+            h -= 1;
+        } else {
+            return Err(CaptureError::CaptureLimitExceeded);
+        }
+    }
+    let effective_scale = ((w as f64 / lw).min(h as f64 / lh)).clamp(1.0, desired) as f32;
+    Ok(((w as u32, h as u32), effective_scale))
 }
 
 fn png_encode_error(error: png::EncodingError) -> CaptureError {
@@ -253,8 +331,9 @@ fn png_encode_error(error: png::EncodingError) -> CaptureError {
 fn prepare_capture(
     view: &Entity<PlaygroundView>,
     source: &Window,
+    scale_factor: f32,
     cx: &App,
-) -> Result<(Content, (u32, u32)), CaptureError> {
+) -> Result<(Content, (u32, u32), f32), CaptureError> {
     let view_state = view.read(cx);
     if cx.has_active_drag()
         || (view_state.mode == PlaygroundMode::Edgeless
@@ -274,7 +353,7 @@ fn prepare_capture(
     {
         return Err(CaptureError::DragInProgress);
     }
-    Content::prepare(view_state, source)
+    Content::prepare(view_state, source, scale_factor)
 }
 
 fn render_bands(
@@ -283,12 +362,17 @@ fn render_bands(
     cx: &mut App,
     content: Content,
     (width, height): (u32, u32),
+    effective_scale: f32,
     mut on_band: impl FnMut(u32, u32, &[u8]) -> Result<(), CaptureError>,
 ) -> Result<(), CaptureError> {
-    let tile_width = width.min(TILE_WIDTH);
-    let tile_height = height.min(TILE_HEIGHT);
+    let max_tile_width = ((TILE_WIDTH as f32) * effective_scale).round().max(1.0) as u32;
+    let max_tile_height = ((TILE_HEIGHT as f32) * effective_scale).round().max(1.0) as u32;
+    let tile_width = width.min(max_tile_width);
+    let tile_height = height.min(max_tile_height);
+    let window_width = tile_width as f32 / effective_scale;
+    let window_height = tile_height as f32 / effective_scale;
     let direction = source.layout_direction();
-    let tile_position = Rc::new(Cell::new((0, 0)));
+    let tile_position = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
     let window = cx
         .open_window(
             WindowOptions {
@@ -297,7 +381,7 @@ fn render_bands(
                 focus: false,
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     point(px(-6000.0), px(-6000.0)),
-                    size(px(tile_width as f32), px(tile_height as f32)),
+                    size(px(window_width.ceil()), px(window_height.ceil())),
                 ))),
                 ..Default::default()
             },
@@ -327,29 +411,29 @@ fn render_bands(
             for y in (0..height).step_by(tile_height as usize) {
                 let band_height = tile_height.min(height - y);
                 let band_len = band_height as usize * row_bytes;
+                let y_logical = y as f32 / effective_scale;
                 if width == tile_width {
                     let pixels = render_tile(
                         window,
                         cx,
                         &tile_position,
                         &mut first_tile,
-                        0,
-                        y,
-                        tile_width,
-                        tile_height,
+                        (0.0, y_logical),
+                        (window_width, window_height),
+                        (tile_width, tile_height),
                     )?;
                     on_band(y, band_height, &pixels.as_raw()[..band_len])?;
                 } else {
                     for x in (0..width).step_by(tile_width as usize) {
+                        let x_logical = x as f32 / effective_scale;
                         let pixels = render_tile(
                             window,
                             cx,
                             &tile_position,
                             &mut first_tile,
-                            x,
-                            y,
-                            tile_width,
-                            tile_height,
+                            (x_logical, y_logical),
+                            (window_width, window_height),
+                            (tile_width, tile_height),
                         )?;
                         let copy_bytes = tile_width.min(width - x) as usize * 4;
                         let dst_x = x as usize * 4;
@@ -372,21 +456,19 @@ fn render_bands(
     .map_err(CaptureError::Render)?
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_tile(
     window: &mut Window,
     cx: &mut App,
-    tile_position: &Cell<(u32, u32)>,
+    tile_position: &Cell<(f32, f32)>,
     first_tile: &mut Option<RgbaImage>,
-    x: u32,
-    y: u32,
-    tile_width: u32,
-    tile_height: u32,
+    tile_logical: (f32, f32),
+    window_logical: (f32, f32),
+    tile_pixels: (u32, u32),
 ) -> Result<RgbaImage, CaptureError> {
     let buffer = if let Some(first) = first_tile.take() {
         Ok(first)
     } else {
-        tile_position.set((x, y));
+        tile_position.set(tile_logical);
         window.refresh();
         let clear = window.draw(cx);
         let image = window.render_to_image();
@@ -397,16 +479,39 @@ fn render_tile(
     let viewport = window.viewport_size();
     let viewport_width = f32::from(viewport.width);
     let viewport_height = f32::from(viewport.height);
-    if viewport_width < tile_width as f32 || viewport_height < tile_height as f32 {
+    let (window_width, window_height) = window_logical;
+    let (tile_width, tile_height) = tile_pixels;
+    if viewport_width + 0.01 < window_width || viewport_height + 0.01 < window_height {
         return Err(CaptureError::Render(anyhow::anyhow!(
             "The capture window is smaller than the tile."
         )));
     }
-    let read_width = (tile_width as f32 * buffer.width() as f32 / viewport_width).round() as u32;
-    let read_height =
-        (tile_height as f32 * buffer.height() as f32 / viewport_height).round() as u32;
-    if buffer.dimensions() == (tile_width, tile_height) {
+    let win_scale = window.scale_factor();
+    let (read_width, read_height) = if win_scale.is_finite() && win_scale > 0.0 {
+        (
+            (window_width * win_scale)
+                .round()
+                .clamp(1.0, buffer.width() as f32) as u32,
+            (window_height * win_scale)
+                .round()
+                .clamp(1.0, buffer.height() as f32) as u32,
+        )
+    } else {
+        (
+            (window_width * buffer.width() as f32 / viewport_width)
+                .round()
+                .clamp(1.0, buffer.width() as f32) as u32,
+            (window_height * buffer.height() as f32 / viewport_height)
+                .round()
+                .clamp(1.0, buffer.height() as f32) as u32,
+        )
+    };
+    if buffer.dimensions() == (tile_width, tile_height)
+        && (read_width, read_height) == (tile_width, tile_height)
+    {
         Ok(buffer)
+    } else if (read_width, read_height) == (tile_width, tile_height) {
+        Ok(image::imageops::crop_imm(&buffer, 0, 0, read_width, read_height).to_image())
     } else {
         let crop = image::imageops::crop_imm(&buffer, 0, 0, read_width, read_height);
         Ok(image::imageops::resize(
@@ -421,9 +526,11 @@ fn render_tile(
 pub(super) fn capture_rgba(
     view: &Entity<PlaygroundView>,
     source: &Window,
+    scale_factor: f32,
     cx: &mut App,
 ) -> Result<DocumentCapture, CaptureError> {
-    let (content, (width, height)) = prepare_capture(view, source, cx)?;
+    let (content, (width, height), effective_scale) =
+        prepare_capture(view, source, scale_factor, cx)?;
     let row_bytes = width as usize * 4;
     let byte_count = row_bytes * height as usize;
     let mut pixels = Vec::new();
@@ -437,6 +544,7 @@ pub(super) fn capture_rgba(
         cx,
         content,
         (width, height),
+        effective_scale,
         |y, _band_height, band| {
             let start = y as usize * row_bytes;
             pixels[start..start + band.len()].copy_from_slice(band);
@@ -451,9 +559,11 @@ pub(super) fn capture_rgba(
 pub(super) fn capture_png(
     view: &Entity<PlaygroundView>,
     source: &Window,
+    scale_factor: f32,
     cx: &mut App,
 ) -> Result<Vec<u8>, CaptureError> {
-    let (content, (width, height)) = prepare_capture(view, source, cx)?;
+    let (content, (width, height), effective_scale) =
+        prepare_capture(view, source, scale_factor, cx)?;
     let mut bytes = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut bytes, width, height);
@@ -467,6 +577,7 @@ pub(super) fn capture_png(
             cx,
             content,
             (width, height),
+            effective_scale,
             |_y, _band_height, band| {
                 stream
                     .write_all(band)

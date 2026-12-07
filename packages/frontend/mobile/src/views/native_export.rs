@@ -143,8 +143,11 @@ impl MobileShellView {
                     .ok_or(ExportError::CaptureUnavailable)
                     .and_then(|window| {
                         cx.update_window(window, |_, window, app| {
-                            playground::PlaygroundView::capture_full_document_png(
-                                &editor, window, app,
+                            playground::PlaygroundView::capture_full_document_png_with_scale(
+                                &editor,
+                                window,
+                                window.scale_factor(),
+                                app,
                             )
                         })
                         .map_err(|_| ExportError::CaptureUnavailable)?

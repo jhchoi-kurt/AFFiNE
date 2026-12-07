@@ -634,11 +634,18 @@ impl Platform for IosEditorPlatform {
         } else {
             self.initial_bounds
         };
+        let scale_factor = self
+            .opened_window
+            .borrow()
+            .as_ref()
+            .map_or(self.initial_scale, |window| {
+                window.state.borrow().scale_factor
+            });
         let window = IosEditorWindow::new(
             #[cfg(target_os = "ios")]
             self.instance_buffer_pool.clone(),
             bounds,
-            self.initial_scale,
+            scale_factor,
             !options.show,
         )?;
         if options.show {

@@ -47,7 +47,7 @@ pub enum PaperSize {
     Letter,
 }
 
-/// A document raster with one pixel per logical pixel.
+/// A document raster captured from the document content.
 #[derive(Debug)]
 pub struct DocumentCapture {
     rgba: RgbaImage,
@@ -92,36 +92,58 @@ impl DocumentCapture {
 }
 
 impl PlaygroundView {
-    /// Capture committed content in the current mode. Call outside a view update.
+    /// Capture committed content in the current mode at `1.0x` scale. Call outside a view update.
     pub fn capture_full_document_rgba(
         view: &Entity<Self>,
         source_window: &Window,
         cx: &mut App,
     ) -> Result<DocumentCapture, CaptureError> {
+        Self::capture_full_document_rgba_with_scale(view, source_window, 1.0, cx)
+    }
+
+    /// Capture committed content in the current mode at `scale_factor` (clamped to `1.0..=3.0`
+    /// and bounded by the 64 MP raster cap). Call outside a view update.
+    pub fn capture_full_document_rgba_with_scale(
+        view: &Entity<Self>,
+        source_window: &Window,
+        scale_factor: f32,
+        cx: &mut App,
+    ) -> Result<DocumentCapture, CaptureError> {
         #[cfg(not(target_family = "wasm"))]
         {
-            render::capture_rgba(view, source_window, cx)
+            render::capture_rgba(view, source_window, scale_factor, cx)
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = (view, source_window, cx);
+            let _ = (view, source_window, scale_factor, cx);
             Err(CaptureError::Unsupported)
         }
     }
 
-    /// Capture the current document as PNG. Call outside a view update.
+    /// Capture the current document as PNG at `1.0x` scale. Call outside a view update.
     pub fn capture_full_document_png(
         view: &Entity<Self>,
         source_window: &Window,
         cx: &mut App,
     ) -> Result<Vec<u8>, CaptureError> {
+        Self::capture_full_document_png_with_scale(view, source_window, 1.0, cx)
+    }
+
+    /// Capture the current document as PNG at `scale_factor` (clamped to `1.0..=3.0` and
+    /// bounded by the 64 MP raster cap). Call outside a view update.
+    pub fn capture_full_document_png_with_scale(
+        view: &Entity<Self>,
+        source_window: &Window,
+        scale_factor: f32,
+        cx: &mut App,
+    ) -> Result<Vec<u8>, CaptureError> {
         #[cfg(not(target_family = "wasm"))]
         {
-            render::capture_png(view, source_window, cx)
+            render::capture_png(view, source_window, scale_factor, cx)
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = (view, source_window, cx);
+            let _ = (view, source_window, scale_factor, cx);
             Err(CaptureError::Unsupported)
         }
     }
