@@ -104,6 +104,16 @@ impl Shell {
         self.update(|_, window, _| window.frame_snapshot().elements.get(id).map(|el| el.bounds))
     }
 
+    fn text(&self, id: &str) -> Option<String> {
+        self.update(|_, window, _| {
+            window
+                .frame_snapshot()
+                .elements
+                .get(id)
+                .and_then(|el| el.text.clone())
+        })
+    }
+
     fn bounds(&self, id: &str) -> SnapshotRect {
         self.find(id)
             .unwrap_or_else(|| panic!("missing element {id}"))
@@ -463,4 +473,100 @@ fn template_and_mode_rows_edit_the_document_and_config_opens_the_properties_side
     shell.update(|view, _, _| {
         assert_eq!(view.state.inspector_tab, Some(DocInspectorTab::Info));
     });
+}
+
+#[test]
+fn journal_checkbox_toggles_journal_date_and_respects_lock() {
+    let shell = Shell::open(1280, |_, _| {});
+    shell.click(TOGGLE);
+    shell.click("desktop.page_header.properties.more");
+    let journal_date = |shell: &Shell| {
+        shell.update(|view, _, _| {
+            view.state
+                .store
+                .get_doc(&shell.doc)
+                .and_then(|doc| doc.meta.journal_date.clone())
+        })
+    };
+    assert_eq!(journal_date(&shell), None);
+
+    shell.click("desktop.page_header.prop.journal.value");
+    assert_eq!(journal_date(&shell).as_deref(), Some(TODAY));
+
+    // Locking the page must prevent toggling journal_date off.
+    shell.toggle_lock();
+    shell.click("desktop.page_header.prop.journal.value");
+    assert_eq!(journal_date(&shell).as_deref(), Some(TODAY));
+
+    // Unlocking restores click toggling back to None.
+    shell.toggle_lock();
+    shell.click("desktop.page_header.prop.journal.value");
+    assert_eq!(journal_date(&shell), None);
+}
+
+#[test]
+fn page_header_and_lock_pill_localize_in_zh_hans_and_restore_en() {
+    let shell = Shell::open(1280, |state, doc| {
+        assert!(state.store.set_doc_is_template(doc, true));
+    });
+    assert_eq!(shell.text(ADD_ICON).as_deref(), Some("Add icon"));
+    assert_eq!(shell.text(TOGGLE).as_deref(), Some("Info"));
+    assert_eq!(
+        shell.text("desktop.page_header.use_template").as_deref(),
+        Some("Use this template")
+    );
+
+    shell.click(TOGGLE);
+    assert_eq!(
+        shell.text("desktop.page_header.properties.more").as_deref(),
+        Some("4 more properties")
+    );
+    shell.click("desktop.page_header.properties.more");
+    assert_eq!(
+        shell.text("desktop.page_header.properties.more").as_deref(),
+        Some("hide 4 properties")
+    );
+    assert_eq!(
+        shell.text("desktop.page_header.properties.add").as_deref(),
+        Some("Add property")
+    );
+    assert_eq!(
+        shell.text("desktop.page_header.add_tag").as_deref(),
+        Some("+ Tag")
+    );
+
+    // Switch live to zh-Hans and lock the pane.
+    shell.update(|view, _, cx| {
+        view.state.display_language = "zh-Hans".into();
+        cx.notify();
+    });
+    shell.draw();
+    shell.toggle_lock();
+    assert_eq!(shell.text(TOGGLE).as_deref(), Some("信息"));
+    assert_eq!(
+        shell.text("desktop.page_header.use_template").as_deref(),
+        Some("使用此模板")
+    );
+    assert_eq!(
+        shell.text("desktop.page_header.properties.more").as_deref(),
+        Some("隐藏了 4 个属性")
+    );
+    assert_eq!(
+        shell.text("desktop.topbar.lock_toggle").as_deref(),
+        Some("已锁定")
+    );
+
+    // Unlock and switch back to en.
+    shell.toggle_lock();
+    shell.update(|view, _, cx| {
+        view.state.display_language = "en".into();
+        cx.notify();
+    });
+    shell.draw();
+    assert_eq!(shell.text(ADD_ICON).as_deref(), Some("Add icon"));
+    assert_eq!(shell.text(TOGGLE).as_deref(), Some("Info"));
+    assert_eq!(
+        shell.text("desktop.page_header.properties.more").as_deref(),
+        Some("hide 4 properties")
+    );
 }

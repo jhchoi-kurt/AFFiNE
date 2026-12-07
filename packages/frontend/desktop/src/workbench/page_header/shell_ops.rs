@@ -2,7 +2,7 @@
 //! Page Header expansion, overlays, and inline document tag toggling.
 
 use ui::{
-    AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use ui_tokens::icons;
@@ -150,7 +150,7 @@ impl DesktopShellView {
     ) -> Option<PropertiesTableState> {
         self.page_header_expanded
             .get(&self.pane_doc_key(pane_id, tab_id, doc_id))
-            .copied()
+            .map(|entry| entry.state)
     }
 
     pub(super) fn set_properties_table(
@@ -162,9 +162,13 @@ impl DesktopShellView {
     ) {
         let key = self.pane_doc_key(pane_id, tab_id, doc_id);
         match state {
-            Some(state) => self.page_header_expanded.insert(key, state),
-            None => self.page_header_expanded.remove(&key),
-        };
+            Some(state) => {
+                self.page_header_expanded.entry(key).or_default().state = state;
+            }
+            None => {
+                self.page_header_expanded.remove(&key);
+            }
+        }
     }
 
     pub(super) fn new_page_header_search(
@@ -377,35 +381,13 @@ pub(in crate::workbench) fn render_topbar_lock_control(
         ui::snap_id!("desktop.pane.{index}.topbar.lock_toggle")
     };
     if pane_locked {
-        div()
-            .id(("lock_toggle", index))
-            .snapshot(snapshot, Some("desktop.workbench.topbar"))
-            .snapshot_text("Locked")
-            .h(px(26.0))
-            .px(px(8.0))
-            .gap(px(4.0))
-            .rounded(px(6.0))
-            .flex_shrink(0.0)
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(palette.bg_pill)
-            .border_1()
-            .border_color(palette.accent)
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(palette.accent)
-            .cursor_pointer()
-            .hover(move |s| s.bg(palette.bg_hover))
-            .on_click(on_click)
-            .child(
-                svg()
-                    .data(icons::LOCK.svg.as_bytes())
-                    .size(px(14.0))
-                    .text_color(palette.accent),
-            )
-            .child("Locked")
-            .into_any_element()
+        ui::ViewElement::new(TopbarLockPill {
+            index,
+            snapshot,
+            palette,
+            on_click: Box::new(on_click),
+        })
+        .into_any_element()
     } else {
         div()
             .id(("lock_toggle", index))
@@ -428,6 +410,54 @@ pub(in crate::workbench) fn render_topbar_lock_control(
                     .text_color(palette.text_secondary),
             )
             .into_any_element()
+    }
+}
+
+struct TopbarLockPill {
+    index: usize,
+    snapshot: ui::SnapshotId,
+    palette: DesktopPalette,
+    on_click: Box<dyn Fn(&ui::ClickEvent, &mut Window, &mut ui::App)>,
+}
+
+impl RenderOnce for TopbarLockPill {
+    fn render(self, window: &mut Window, cx: &mut ui::App) -> impl IntoElement {
+        let lang = window
+            .root::<DesktopShellView>()
+            .flatten()
+            .map(|view| view.read(cx).state.display_language.as_str())
+            .unwrap_or("en");
+        let label = crate::i18n::page_header(lang).locked;
+        let palette = self.palette;
+        let on_click = self.on_click;
+        div()
+            .id(("lock_toggle", self.index))
+            .snapshot(self.snapshot, Some("desktop.workbench.topbar"))
+            .snapshot_text(label)
+            .h(px(26.0))
+            .px(px(8.0))
+            .gap(px(4.0))
+            .rounded(px(6.0))
+            .flex_shrink(0.0)
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(palette.bg_pill)
+            .border_1()
+            .border_color(palette.accent)
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.accent)
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.bg_hover))
+            .on_click(move |event, window, cx| on_click(event, window, cx))
+            .child(
+                svg()
+                    .data(icons::LOCK.svg.as_bytes())
+                    .size(px(14.0))
+                    .text_color(palette.accent),
+            )
+            .child(label)
     }
 }
 

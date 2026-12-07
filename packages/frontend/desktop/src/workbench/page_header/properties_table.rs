@@ -7,47 +7,88 @@ use std::{
     sync::LazyLock,
 };
 
-use affine_store::directory::DocMode;
+use affine_store::directory::DocId;
 use playground::PageSlot;
 use ui::{
     AnyElement, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, canvas, div, fill,
-    prelude::FluentBuilder as _, px, size, svg,
+    px, size,
 };
 use ui_tokens::icons;
 
 use super::{
-    HeaderTarget, PageHeaderOverlayKind, PropertiesTableState,
-    property_rows::{PropertyRow, RowValue, property_rows},
+    HeaderTarget, PropertiesTableEntry, PropertiesTableState,
+    property_cells::{Edit, row_icon, toggle_icon},
+    property_rows::{PropertyRow, build_property_rows, resolve_custom_rows},
 };
 use crate::{
     DesktopFlexExt, DocInspectorTab,
-    doc_store::{DesktopDocStore, PageWidth},
-    theme_color, theme_shadow, theme_tokens_for,
+    doc_store::{CustomRows, DesktopDocStore},
+    i18n::{
+        Locale, PageHeaderStrings, page_header_for, page_header_hide_properties,
+        page_header_more_properties,
+    },
+    theme_color, theme_tokens_for,
+    views_extra::LocalZone,
     workbench::DesktopShellView,
 };
 
-const ROW_HEIGHT: f32 = 30.0;
+pub(super) const ROW_HEIGHT: f32 = 30.0;
 const ROW_GAP: f32 = 8.0;
 const NAME_WIDTH: f32 = 160.0;
-const CELL_PADDING: f32 = 4.0;
+pub(super) const CELL_PADDING: f32 = 4.0;
 /// Space of the 0.5 px web line, on the pixel grid.
 const DIVIDER_HEIGHT: f32 = 1.0;
 /// `Info` label row, gap, divider, and gap.
 const HEADER_HEIGHT: f32 = ROW_HEIGHT + ROW_GAP + DIVIDER_HEIGHT + ROW_GAP;
 const BOTTOM_PADDING: f32 = 18.0;
-const TAG_HEIGHT: f32 = 22.0;
-const TAG_MAX_WIDTH: f32 = 128.0;
-const TAG_REMOVE_SIZE: f32 = 24.0;
 
 /// `ToggleDownIcon` with the 90 degree turn that the web table gives a closed section.
-static TOGGLE_CLOSED: LazyLock<String> = LazyLock::new(|| {
+pub(super) static TOGGLE_CLOSED: LazyLock<String> = LazyLock::new(|| {
     icons::TOGGLE_DOWN
         .svg
         .replacen("<path ", "<path transform=\"rotate(90 12 12)\" ", 1)
 });
 
-type Edit = Rc<dyn Fn(&mut DesktopDocStore, &str) -> bool>;
+/// Cached expanded/collapsed property rows, measured height, and content key for one open table.
+pub(in crate::workbench) struct CachedPropertyRows {
+    meta_rev: u64,
+    rows_builds: u64,
+    today_date: String,
+    display_language: String,
+    readonly: bool,
+    collapsed: bool,
+    show_hidden: bool,
+    doc_meta_hash: u64,
+    rows: Rc<[PropertyRow]>,
+    height: f32,
+    content_key: u64,
+    pub(super) builds: u64,
+}
+
+impl CachedPropertyRows {
+    #[allow(clippy::too_many_arguments)]
+    fn matches(
+        &self,
+        meta_rev: u64,
+        rows_builds: u64,
+        today_date: &str,
+        display_language: &str,
+        readonly: bool,
+        collapsed: bool,
+        show_hidden: bool,
+        doc_meta_hash: u64,
+    ) -> bool {
+        self.meta_rev == meta_rev
+            && self.rows_builds == rows_builds
+            && self.today_date == today_date
+            && self.display_language == display_language
+            && self.readonly == readonly
+            && self.collapsed == collapsed
+            && self.show_hidden == show_hidden
+            && self.doc_meta_hash == doc_meta_hash
+    }
+}
 
 /// Height of a table whose values all fit on one line.
 fn expected_height(state: Option<PropertiesTableState>, rows: &[PropertyRow]) -> f32 {
@@ -77,31 +118,184 @@ pub(super) fn slot(
     cx: &Context<DesktopShellView>,
 ) -> (PageSlot, bool) {
     let state = shell.properties_table(target.pane_id, target.tab_id, &target.doc_id);
-    let (rows, settled) = if state.is_some_and(|state| !state.section_collapsed) {
-        let today = shell.state.today_date.clone();
-        let cache = shell
-            .page_header_property_rows
-            .entry(target.doc_id.clone())
-            .or_default();
-        let local_zone = &shell.local_zone;
-        property_rows(&shell.state.store, cache, &target.doc_id, &today, &|ms| {
-            local_zone.offset_minutes(ms)
-        })
-    } else {
-        (Vec::new(), true)
+    let locale = Locale::parse(&shell.state.display_language);
+    let Some(state) = state else {
+        let height = expected_height(None, &[]);
+        let content = closed_content_key(target.readonly, locale);
+        let slot = target.slot(height, content, cx, move |target, shell, cx| {
+            Table::new(target, shell, cx).render(None, &[])
+        });
+        return (slot, true);
     };
-    let height = expected_height(state, &rows);
-    let content = content_key(&shell.state.store, target, &rows);
+
+    let (definitions, rows_builds, settled) = if !state.section_collapsed {
+        let custom_cache =
+            if let Some(cache) = shell.page_header_property_rows.get_mut(&target.doc_id) {
+                cache
+            } else {
+                shell
+                    .page_header_property_rows
+                    .entry(target.doc_id.clone())
+                    .or_default()
+            };
+        resolve_custom_rows(&shell.state.store, custom_cache, &target.doc_id)
+    } else {
+        (Rc::from([]), 0, true)
+    };
+
+    let doc_meta_hash = doc_meta_hash(&shell.state.store, &target.doc_id);
+    let key = (
+        shell.state.store.active_workspace().id.clone(),
+        target.pane_id,
+        target.tab_id,
+        target.doc_id.clone(),
+    );
+
+    let (rows, height, content) = resolve_table_rows(
+        shell.page_header_expanded.entry(key).or_default(),
+        &shell.state.store,
+        &shell.local_zone,
+        &definitions,
+        rows_builds,
+        settled,
+        &shell.state.today_date,
+        &shell.state.display_language,
+        locale,
+        target,
+        state,
+        doc_meta_hash,
+    );
+
     let slot = target.slot(height, content, cx, move |target, shell, cx| {
-        Table::new(target, shell, cx).render(state, &rows)
+        Table::new(target, shell, cx).render(Some(state), &rows)
     });
     (slot, settled)
 }
 
-/// What the rows show, as far as it can wrap: values, tag names, and the edit controls.
-fn content_key(store: &DesktopDocStore, target: &HeaderTarget, rows: &[PropertyRow]) -> u64 {
+#[allow(clippy::too_many_arguments)]
+fn resolve_table_rows(
+    entry: &mut PropertiesTableEntry,
+    store: &DesktopDocStore,
+    local_zone: &LocalZone,
+    definitions: &CustomRows,
+    rows_builds: u64,
+    settled: bool,
+    today_date: &str,
+    display_language: &str,
+    locale: Locale,
+    target: &HeaderTarget,
+    state: PropertiesTableState,
+    doc_meta_hash: u64,
+) -> (Rc<[PropertyRow]>, f32, u64) {
+    let meta_rev = store.derived.meta_rev;
+    if settled
+        && let Some(cached) = entry.cached.as_ref()
+        && cached.matches(
+            meta_rev,
+            rows_builds,
+            today_date,
+            display_language,
+            target.readonly,
+            state.section_collapsed,
+            state.show_hidden,
+            doc_meta_hash,
+        )
+    {
+        return (Rc::clone(&cached.rows), cached.height, cached.content_key);
+    }
+
+    let rows = if state.section_collapsed {
+        Rc::from([])
+    } else {
+        build_property_rows(
+            store,
+            definitions,
+            &target.doc_id,
+            today_date,
+            locale,
+            &|ms| local_zone.offset_minutes(ms),
+        )
+    };
+    let height = expected_height(Some(state), &rows);
+    let content = content_key(store, target, state, locale, &rows);
+    if settled {
+        if let Some(cached) = entry.cached.as_mut() {
+            cached.meta_rev = meta_rev;
+            cached.rows_builds = rows_builds;
+            cached.today_date.clear();
+            cached.today_date.push_str(today_date);
+            cached.display_language.clear();
+            cached.display_language.push_str(display_language);
+            cached.readonly = target.readonly;
+            cached.collapsed = state.section_collapsed;
+            cached.show_hidden = state.show_hidden;
+            cached.doc_meta_hash = doc_meta_hash;
+            cached.rows = Rc::clone(&rows);
+            cached.height = height;
+            cached.content_key = content;
+            cached.builds += 1;
+        } else {
+            entry.cached = Some(CachedPropertyRows {
+                meta_rev,
+                rows_builds,
+                today_date: today_date.to_owned(),
+                display_language: display_language.to_owned(),
+                readonly: target.readonly,
+                collapsed: state.section_collapsed,
+                show_hidden: state.show_hidden,
+                doc_meta_hash,
+                rows: Rc::clone(&rows),
+                height,
+                content_key: content,
+                builds: 1,
+            });
+        }
+    }
+    (rows, height, content)
+}
+
+fn doc_meta_hash(store: &DesktopDocStore, doc_id: &str) -> u64 {
+    let Some(entry) = store.get_doc(doc_id) else {
+        return 0;
+    };
+    let create_date_ms = DocId::new(doc_id)
+        .ok()
+        .and_then(|id| store.directory.get_doc(&id).ok().flatten())
+        .map(|doc| doc.create_date_ms);
+    let is_template = store.doc_is_template(doc_id);
     let mut hasher = DefaultHasher::new();
-    target.readonly.hash(&mut hasher);
+    entry.meta.tags.hash(&mut hasher);
+    entry.meta.journal_date.hash(&mut hasher);
+    entry.meta.default_mode.as_str().hash(&mut hasher);
+    entry.meta.page_width.map(|w| w.as_wire()).hash(&mut hasher);
+    entry.meta.updated_at_ms.hash(&mut hasher);
+    create_date_ms.hash(&mut hasher);
+    is_template.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn closed_content_key(readonly: bool, locale: Locale) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (readonly, locale).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What the rows show, as far as it can wrap: values, tag names, and the edit controls.
+fn content_key(
+    store: &DesktopDocStore,
+    target: &HeaderTarget,
+    state: PropertiesTableState,
+    locale: Locale,
+    rows: &[PropertyRow],
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (
+        target.readonly,
+        state.section_collapsed,
+        state.show_hidden,
+        locale,
+    )
+        .hash(&mut hasher);
     for row in rows {
         (&row.id, &row.label, &row.value, row.hidden).hash(&mut hasher);
     }
@@ -116,15 +310,17 @@ fn content_key(store: &DesktopDocStore, target: &HeaderTarget, rows: &[PropertyR
     hasher.finish()
 }
 
-struct Table<'a, 'b> {
-    target: &'a HeaderTarget,
-    shell: &'a DesktopShellView,
-    cx: &'a Context<'b, DesktopShellView>,
-    text_secondary: Hsla,
-    text_tertiary: Hsla,
-    icon_primary: Hsla,
-    icon_secondary: Hsla,
-    divider: Hsla,
+pub(super) struct Table<'a, 'b> {
+    pub(super) target: &'a HeaderTarget,
+    pub(super) shell: &'a DesktopShellView,
+    pub(super) cx: &'a Context<'b, DesktopShellView>,
+    pub(super) locale: Locale,
+    pub(super) copy: &'static PageHeaderStrings,
+    pub(super) text_secondary: Hsla,
+    pub(super) text_tertiary: Hsla,
+    pub(super) icon_primary: Hsla,
+    pub(super) icon_secondary: Hsla,
+    pub(super) divider: Hsla,
 }
 
 impl<'a, 'b> Table<'a, 'b> {
@@ -135,10 +331,13 @@ impl<'a, 'b> Table<'a, 'b> {
     ) -> Self {
         let tokens = theme_tokens_for(shell.state.theme);
         let color = |name| theme_color(tokens, name, tokens.text_secondary);
+        let locale = Locale::parse(&shell.state.display_language);
         Self {
             target,
             shell,
             cx,
+            locale,
+            copy: page_header_for(locale),
             text_secondary: color("--affine-v2-text-secondary"),
             text_tertiary: color("--affine-v2-text-tertiary"),
             icon_primary: color("--affine-v2-icon-primary"),
@@ -158,12 +357,14 @@ impl<'a, 'b> Table<'a, 'b> {
             .text_color(self.target.palette.text_primary)
             .child(self.header(state));
         if let Some(state) = state {
-            let body = self.target.snapshot("properties");
             root = root
                 .child(
                     div()
-                        .id(body.clone())
-                        .snapshot(body, Some("desktop.workbench"))
+                        .id(self.target.element_id("page_header.properties"))
+                        .snapshot(
+                            self.target.snapshot("properties"),
+                            Some("desktop.workbench"),
+                        )
                         .flex()
                         .flex_col()
                         .w_full()
@@ -198,11 +399,10 @@ impl<'a, 'b> Table<'a, 'b> {
     }
 
     /// An element with a pane-scoped ID that takes part in frame snapshots.
-    fn part(&self, part: &str) -> Stateful<Div> {
-        let id = self.target.snapshot(part);
+    pub(super) fn part(&self, part: &'static str) -> Stateful<Div> {
         div()
-            .id(id.clone())
-            .snapshot(id.clone(), Some("desktop.workbench"))
+            .id(self.target.element_id(part))
+            .snapshot(self.target.snapshot(part), Some("desktop.workbench"))
     }
 
     /// Store `next` as the table state on a click.
@@ -221,7 +421,7 @@ impl<'a, 'b> Table<'a, 'b> {
     }
 
     /// Change the document on a click, unless the page became read-only.
-    fn edit_on_click(&self, element: Stateful<Div>, edit: Edit) -> Stateful<Div> {
+    pub(super) fn edit_on_click(&self, element: Stateful<Div>, edit: Edit) -> Stateful<Div> {
         let target = self.target.clone();
         element
             .cursor_pointer()
@@ -237,7 +437,7 @@ impl<'a, 'b> Table<'a, 'b> {
             }))
     }
 
-    fn open_sidebar_on_click(&self, element: Stateful<Div>) -> Stateful<Div> {
+    pub(super) fn open_sidebar_on_click(&self, element: Stateful<Div>) -> Stateful<Div> {
         let pane_id = self.target.pane_id;
         element
             .cursor_pointer()
@@ -254,7 +454,7 @@ impl<'a, 'b> Table<'a, 'b> {
     fn header(&self, state: Option<PropertiesTableState>) -> AnyElement {
         let toggle = self
             .part("properties_toggle")
-            .snapshot_text("Info")
+            .snapshot_text(self.copy.info)
             .flex()
             .flex_col()
             .w_full()
@@ -269,7 +469,7 @@ impl<'a, 'b> Table<'a, 'b> {
                     .text_size(px(16.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.text_secondary)
-                    .child("Info")
+                    .child(self.copy.info)
                     .child(toggle_icon(state.is_some(), self.text_secondary)),
             )
             .child(self.divider());
@@ -297,7 +497,7 @@ impl<'a, 'b> Table<'a, 'b> {
             .p(px(CELL_PADDING))
             .font_weight(FontWeight::MEDIUM)
             .text_color(text)
-            .child("Workspace properties")
+            .child(self.copy.workspace_properties)
             .child(toggle_icon(open, icon));
         let next = PropertiesTableState {
             section_collapsed: open,
@@ -319,15 +519,16 @@ impl<'a, 'b> Table<'a, 'b> {
             section = section.child(self.actions());
         }
         if hidden > 0 {
-            let noun = if hidden == 1 {
-                "property"
-            } else {
-                "properties"
-            };
             let (label, icon) = if show_all {
-                (format!("hide {hidden} {noun}"), icons::ARROW_UP_SMALL)
+                (
+                    page_header_hide_properties(self.locale, hidden),
+                    icons::ARROW_UP_SMALL,
+                )
             } else {
-                (format!("{hidden} more {noun}"), icons::ARROW_DOWN_SMALL)
+                (
+                    page_header_more_properties(self.locale, hidden),
+                    icons::ARROW_DOWN_SMALL,
+                )
             };
             let button = self.action_button("properties.more", label, icon);
             let next = PropertiesTableState {
@@ -343,8 +544,14 @@ impl<'a, 'b> Table<'a, 'b> {
         section
     }
 
-    fn action_button(&self, part: &str, label: String, icon: icons::IconDef) -> Stateful<Div> {
+    fn action_button(
+        &self,
+        part: &'static str,
+        label: impl Into<SharedString>,
+        icon: icons::IconDef,
+    ) -> Stateful<Div> {
         let hover = self.target.palette.hover_overlay;
+        let label = label.into();
         self.part(part)
             .snapshot_text(label.clone())
             .flex()
@@ -367,14 +574,14 @@ impl<'a, 'b> Table<'a, 'b> {
         let mut actions = div().group(GROUP).flex().w_full().pt(px(2.0));
         if !self.target.readonly {
             let add = self
-                .action_button("properties.add", "Add property".into(), icons::PLUS)
+                .action_button("properties.add", self.copy.add_property, icons::PLUS)
                 .w(px(NAME_WIDTH));
             actions = actions.child(self.open_sidebar_on_click(add));
         }
         let config = self
             .action_button(
                 "properties.config",
-                "Config properties".into(),
+                self.copy.config_properties,
                 icons::PROPERTY,
             )
             .w(px(NAME_WIDTH))
@@ -395,9 +602,11 @@ impl<'a, 'b> Table<'a, 'b> {
             .text_color(self.text_tertiary)
             .child(row_icon(row.icon, self.icon_secondary))
             .child(div().flex_1().min_w_0().truncate().child(row.label.clone()));
-        let id = self.target.snapshot(&format!("prop.{}", row.id));
         div()
-            .snapshot(id.clone(), Some("desktop.workbench"))
+            .snapshot(
+                self.target.snapshot_prop(&row.id),
+                Some("desktop.workbench"),
+            )
             .flex()
             .items_start()
             .gap(px(4.0))
@@ -406,321 +615,350 @@ impl<'a, 'b> Table<'a, 'b> {
             .child(name)
             .child(self.value(row))
     }
+}
 
-    fn value(&self, row: &PropertyRow) -> AnyElement {
-        let editable = !self.target.readonly;
-        let part = format!("prop.{}.value", row.id);
-        // As `DesktopTagsInlineEditor`, the whole value of an editable Tags row opens the picker.
-        let cell = if editable && row.value == RowValue::Tags {
-            self.target
-                .picker_trigger(&part, PageHeaderOverlayKind::Tag, self.cx)
-                .flex_shrink(1.0)
-                .cursor_default()
-        } else {
-            self.part(&part)
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use ui::{
+        AppContext as _, Application, Bounds, ElementId, HeadlessPlatform, WindowBounds,
+        WindowOptions, point, px, size,
+    };
+    use ui_tokens::ThemeMode;
+
+    use super::*;
+    use crate::{DesktopAppState, palette_for};
+
+    #[test]
+    fn header_target_element_ids_stay_unique_across_panes_and_parts() {
+        let make = |pane_idx| HeaderTarget {
+            pane_idx,
+            pane_id: pane_idx as u64 + 1,
+            tab_id: 1,
+            doc_id: "doc-arch".into(),
+            readonly: false,
+            palette: palette_for(ThemeMode::Light),
         };
-        let cell = cell
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap(px(6.0))
-            .min_h(px(ROW_HEIGHT))
-            .p(px(CELL_PADDING))
-            .rounded(px(4.0));
-        let hover = self.target.palette.hover_overlay;
-        let hoverable = |cell: Stateful<Div>| cell.hover(move |style| style.bg(hover));
-        match &row.value {
-            RowValue::Tags => {
-                // The picker trigger of an editable row has the hover style already.
-                let cell = if editable { cell } else { hoverable(cell) };
-                cell.flex_wrap().children(self.tags()).into_any_element()
+        let mut seen = BTreeSet::new();
+        for pane_idx in [0, 1] {
+            let t = make(pane_idx);
+            let static_ids = [
+                "page_header.use_template",
+                "page_header.template_banner",
+                "page_header.icon",
+                "page_header.add_icon",
+                "page_header.properties",
+                "properties_toggle",
+                "properties.section",
+                "properties.more",
+                "properties.add",
+                "properties.config",
+                "prop.doc_mode.page",
+                "prop.doc_mode.edgeless",
+                "prop.width.standard",
+                "prop.width.full",
+                "add_tag",
+            ];
+            for part in static_ids {
+                let id = t.element_id(part);
+                assert_ne!(id, ElementId::Name(SharedString::new_static("")));
+                assert!(
+                    seen.insert(id.to_string()),
+                    "duplicate element id for {part} pane {pane_idx}"
+                );
             }
-            RowValue::Text(text) => hoverable(cell)
-                .child(self.text_or_empty(text))
-                .into_any_element(),
-            RowValue::Custom(text) => {
-                let cell = hoverable(cell).child(self.text_or_empty(text));
-                if editable {
-                    self.open_sidebar_on_click(cell).into_any_element()
-                } else {
-                    cell.into_any_element()
-                }
+            for prop in ["tags", "journal", "template", "custom-1"] {
+                let id = t.keyed_element_id("page_header.prop_value", prop);
+                assert!(
+                    seen.insert(id.to_string()),
+                    "duplicate prop_value id {prop}"
+                );
             }
-            RowValue::Journal(date) => hoverable(cell)
-                .child(self.checkbox(date.is_some()))
-                .children(date.clone())
-                .into_any_element(),
-            RowValue::Template(checked) => {
-                let next = !checked;
-                let cell = hoverable(cell).child(self.checkbox(*checked));
-                let edit: Edit = Rc::new(move |store, doc| store.set_doc_is_template(doc, next));
-                if editable {
-                    self.edit_on_click(cell, edit).into_any_element()
-                } else {
-                    cell.into_any_element()
-                }
-            }
-            RowValue::Checkbox(checked) => {
-                let (next, id) = ((!checked).to_string(), row.id.clone());
-                let cell = hoverable(cell).child(self.checkbox(*checked));
-                let edit: Edit =
-                    Rc::new(move |store, doc| store.set_custom_property_value(doc, &id, &next));
-                if editable {
-                    self.edit_on_click(cell, edit).into_any_element()
-                } else {
-                    cell.into_any_element()
-                }
-            }
-            RowValue::DocMode => {
-                let current = self
-                    .shell
-                    .state
-                    .store
-                    .get_doc(&self.target.doc_id)
-                    .map(|entry| entry.meta.default_mode);
-                let option = |part, label, mode| {
-                    let edit: Edit =
-                        Rc::new(move |store, doc| store.set_doc_default_mode(doc, mode));
-                    (part, label, current == Some(mode), edit)
-                };
-                cell.p(px(3.0))
-                    .px(px(CELL_PADDING))
-                    .child(self.radio_group([
-                        option("prop.doc_mode.page", "Page", DocMode::Page),
-                        option("prop.doc_mode.edgeless", "Edgeless", DocMode::Edgeless),
-                    ]))
-                    .into_any_element()
-            }
-            RowValue::PageWidth => {
-                let full = self
-                    .shell
-                    .state
-                    .store
-                    .effective_page_full_width(&self.target.doc_id);
-                let option = |part, label, width| {
-                    let edit: Edit =
-                        Rc::new(move |store, doc| store.set_doc_page_width(doc, width));
-                    (part, label, full == (width == PageWidth::Full), edit)
-                };
-                cell.p(px(3.0))
-                    .px(px(CELL_PADDING))
-                    .child(self.radio_group([
-                        option("prop.width.standard", "Standard", PageWidth::Standard),
-                        option("prop.width.full", "Full width", PageWidth::Full),
-                    ]))
-                    .into_any_element()
+            for tag in ["rust", "ui"] {
+                let tag_id = t.keyed_element_id("page_header.tag", tag);
+                let rm_id = t.keyed_element_id("page_header.tag_remove", tag);
+                assert!(seen.insert(tag_id.to_string()), "duplicate tag id {tag}");
+                assert!(
+                    seen.insert(rm_id.to_string()),
+                    "duplicate tag_remove id {tag}"
+                );
             }
         }
     }
 
-    fn text_or_empty(&self, text: &str) -> Div {
-        let value = div().flex_1().min_w_0();
-        if text.is_empty() {
-            value.text_color(self.text_tertiary).child("Empty")
-        } else {
-            value.child(text.to_owned())
-        }
-    }
-
-    fn checkbox(&self, checked: bool) -> impl IntoElement + use<> {
-        let (icon, color) = if checked {
-            (icons::CHECKBOX_CHECKED_SOLID, self.target.palette.accent)
-        } else {
-            (icons::CHECKBOX_UNCHECKED, self.icon_primary)
-        };
-        svg()
-            .data(icon.svg.as_bytes())
-            .size(px(22.0))
-            .flex_shrink(0.0)
-            .text_color(color)
-    }
-
-    /// `PropertyRadioGroup`: 20 px options in a 194 px track.
-    fn radio_group(&self, options: [(&'static str, &'static str, bool, Edit); 2]) -> Div {
-        let mode = self.shell.state.theme;
-        let tokens = theme_tokens_for(mode);
-        let color = |name| theme_color(tokens, name, tokens.text_primary);
-        let active = color("--affine-v2-switch-buttonBackground-active");
-        let hover = color("--affine-v2-switch-buttonBackground-hover");
-        let text = color("--affine-v2-switch-fontColor-tertiary");
-        let text_selected = color("--affine-v2-switch-fontColor-primary");
-        let mut track = div()
-            .flex()
-            .w(px(194.0))
-            .h(px(24.0))
-            .px(px(2.0))
-            .gap(px(4.0))
-            .rounded(px(8.0))
-            .bg(color("--affine-v2-switch-switchBackground-background"));
-        track.style().max_size.width = Some(ui::relative(1.0).into());
-        for (part, label, selected, edit) in options {
-            let editable = !self.target.readonly && !selected;
-            let group = self.target.snapshot(part);
-            let pill = div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .h(px(20.0))
-                .items_center()
-                .justify_center()
-                .rounded(px(6.0))
-                .text_size(px(12.0))
-                .whitespace_nowrap()
-                .text_color(if selected { text_selected } else { text })
-                .when(selected, |pill| {
-                    pill.bg(active)
-                        .shadow(theme_shadow(mode, "--affine-button-shadow"))
-                })
-                .when(editable, |pill| {
-                    pill.group_hover(group.clone(), move |style| style.bg(hover))
-                })
-                .child(label);
-            let option = self
-                .part(part)
-                .snapshot_text(label)
-                .group(group)
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .h(px(24.0))
-                .items_center()
-                .child(pill);
-            track = track.child(if editable {
-                self.edit_on_click(option, edit)
-            } else {
-                option
-            });
-        }
-        track
-    }
-
-    fn tags(&self) -> Vec<AnyElement> {
-        let store = &self.shell.state.store;
-        let Some(entry) = store.get_doc(&self.target.doc_id) else {
-            return Vec::new();
-        };
-        let mut tags: Vec<AnyElement> = entry
-            .meta
-            .tags
-            .iter()
-            .map(|tag| self.tag(tag).into_any_element())
-            .collect();
-        if !self.target.readonly {
-            let hover = self.target.palette.hover_overlay;
-            // The click goes on to the value cell, which opens the picker.
-            tags.push(
-                self.part("add_tag")
-                    .snapshot_text("+ Tag")
-                    .flex_shrink(0.0)
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .h(px(24.0))
-                    // The 24 px target keeps the 22 px line of the tags.
-                    .my(px(-1.0))
-                    .px(px(6.0))
-                    .rounded(px(4.0))
-                    .text_color(self.text_tertiary)
-                    .child("+ Tag")
-                    .into_any_element(),
-            );
-        } else if tags.is_empty() {
-            tags.push(self.text_or_empty("").into_any_element());
-        }
-        tags
-    }
-
-    fn tag(&self, tag: &str) -> Stateful<Div> {
-        let palette = self.target.palette;
-        let store = &self.shell.state.store;
-        let views = store.views();
-        let color = views
-            .tag(tag)
-            .map(|tag| tag.color(theme_tokens_for(self.shell.state.theme)))
-            .or_else(|| store.tag_colors.get(tag).copied())
-            .unwrap_or(DesktopDocStore::FALLBACK_TAG_RGB);
-        let label: SharedString = views.tag_label(tag).to_owned().into();
-        let mut pill = self
-            .part(&format!("tag.{tag}"))
-            .snapshot_text(label.clone())
-            .flex()
-            .flex_shrink(0.0)
-            .items_center()
-            .gap(px(4.0))
-            .h(px(TAG_HEIGHT))
-            .pl(px(8.0))
-            .pr(px(if self.target.readonly { 8.0 } else { 0.0 }))
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(palette.border)
-            .bg(palette.bg_canvas)
-            .child(
-                div()
-                    .size(px(8.0))
-                    .flex_shrink(0.0)
-                    .rounded(px(4.0))
-                    .bg(ui::rgb(color)),
-            )
-            .child(div().min_w_0().truncate().child(label));
-        let remove_width = if self.target.readonly {
-            0.0
-        } else {
-            TAG_REMOVE_SIZE
-        };
-        pill.style().max_size.width = Some(px(TAG_MAX_WIDTH + remove_width).into());
-        if self.target.readonly {
-            return pill;
-        }
-        let target = self.target.clone();
-        let removed = tag.to_owned();
-        pill.child(
-            self.part(&format!("tag.remove.{tag}"))
-                .size(px(TAG_REMOVE_SIZE))
-                .flex_shrink(0.0)
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(12.0))
-                .cursor_pointer()
-                .hover(move |style| style.bg(palette.hover_color))
-                .child(
-                    svg()
-                        .data(icons::CLOSE.svg.as_bytes())
-                        .size(px(12.0))
-                        .text_color(self.icon_primary),
+    #[test]
+    fn expanded_property_rows_cache_hits_on_steady_frames_and_invalidates_on_any_input_change() {
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-07");
+        let doc_id = state
+            .split
+            .active()
+            .active_route()
+            .doc_id()
+            .expect("active doc")
+            .to_owned();
+        let platform = HeadlessPlatform::new(1280, 800, 1.0);
+        let handle_cell = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let handle_out = handle_cell.clone();
+        let state_cell = std::cell::RefCell::new(Some(state));
+        let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+            crate::register_desktop_fonts(cx).expect("fonts");
+            let initial = state_cell.borrow_mut().take().expect("state");
+            *handle_out.borrow_mut() = Some(
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(1280.0), px(800.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| cx.new(|cx| DesktopShellView::new(initial, cx)),
                 )
-                .on_click(self.cx.listener(move |this, _, _, cx| {
-                    // The value cell around the tag opens the picker on a click.
-                    cx.stop_propagation();
-                    if !this.is_pane_readonly(target.pane_id, target.tab_id, &target.doc_id)
-                        && this.toggle_doc_tag(&target.doc_id, &removed)
-                    {
-                        this.flush_persistence();
-                        cx.notify();
-                    }
-                })),
-        )
+                .expect("window"),
+            );
+        });
+        let handle = handle_cell.borrow_mut().take().expect("handle");
+        let window = platform.windows().into_iter().next().expect("window");
+
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let pane = shell.state.split.active();
+                    let (pane_id, tab_id) = (pane.id, pane.active_tab().id);
+                    shell.set_properties_table(
+                        pane_id,
+                        tab_id,
+                        &doc_id,
+                        Some(PropertiesTableState::default()),
+                    );
+                })
+                .expect("open table");
+        });
+        platform.run_until_parked();
+        window.request_frame();
+
+        let counts = || {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| {
+                        let ws = shell.state.store.active_workspace().id.clone();
+                        let pane = shell.state.split.active();
+                        let key = (ws, pane.id, pane.active_tab().id, doc_id.clone());
+                        let table_builds = shell
+                            .page_header_expanded
+                            .get(&key)
+                            .and_then(|e| e.cached.as_ref())
+                            .map_or(0, |c| c.builds);
+                        let custom_builds = shell
+                            .page_header_property_rows
+                            .get(&doc_id)
+                            .map_or(0, |c| c.builds);
+                        (table_builds, custom_builds)
+                    })
+                    .expect("read counts")
+            })
+        };
+
+        let (b0, c0) = counts();
+        assert_eq!((b0, c0), (1, 1), "initial expanded render builds once");
+
+        // Steady-state frames must hit both caches with zero rebuilds.
+        for _ in 0..5 {
+            window.request_frame();
+        }
+        assert_eq!(
+            counts(),
+            (1, 1),
+            "steady-state frames must reuse cached rows"
+        );
+
+        // 1. Invalidate on today_date change.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell.state.today_date = "2026-12-08".into();
+                    cx.notify();
+                })
+                .expect("today");
+        });
+        platform.run_until_parked();
+        window.request_frame();
+        assert_eq!(counts(), (2, 1), "today_date change invalidates row cache");
+
+        // 2. Invalidate on display_language change.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    shell.state.display_language = "zh-Hans".into();
+                    cx.notify();
+                })
+                .expect("lang");
+        });
+        platform.run_until_parked();
+        window.request_frame();
+        assert_eq!(
+            counts(),
+            (3, 1),
+            "display_language change invalidates row cache"
+        );
+
+        // 3. Invalidate on readonly change.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let pane = shell.state.split.active();
+                    let (pane_id, tab_id) = (pane.id, pane.active_tab().id);
+                    assert!(shell.toggle_pane_lock(pane_id, tab_id, &doc_id));
+                    cx.notify();
+                })
+                .expect("readonly");
+        });
+        platform.run_until_parked();
+        window.request_frame();
+        assert_eq!(counts(), (4, 1), "readonly change invalidates cache");
+
+        // 4. Invalidate on show_hidden change.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let pane = shell.state.split.active();
+                    let (pane_id, tab_id) = (pane.id, pane.active_tab().id);
+                    shell.set_properties_table(
+                        pane_id,
+                        tab_id,
+                        &doc_id,
+                        Some(PropertiesTableState {
+                            section_collapsed: false,
+                            show_hidden: true,
+                        }),
+                    );
+                    cx.notify();
+                })
+                .expect("show_hidden");
+        });
+        platform.run_until_parked();
+        window.request_frame();
+        assert_eq!(counts(), (5, 1), "show_hidden change invalidates cache");
+
+        // 5. Invalidate on is_template change (both rendered table and direct doc_meta_hash).
+        let hash_before_template = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| doc_meta_hash(&shell.state.store, &doc_id))
+                .expect("hash before template")
+        });
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    assert!(shell.state.store.set_doc_is_template(&doc_id, true));
+                    cx.notify();
+                })
+                .expect("meta");
+        });
+        let hash_after_template = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| doc_meta_hash(&shell.state.store, &doc_id))
+                .expect("hash after template")
+        });
+        assert_ne!(
+            hash_before_template, hash_after_template,
+            "doc_meta_hash must reflect is_template changes"
+        );
+        platform.run_until_parked();
+        window.request_frame();
+        assert_eq!(
+            counts(),
+            (6, 2),
+            "is_template change invalidates both caches"
+        );
+
+        // 6. Invalidate on section_collapsed change.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let pane = shell.state.split.active();
+                    let (pane_id, tab_id) = (pane.id, pane.active_tab().id);
+                    shell.set_properties_table(
+                        pane_id,
+                        tab_id,
+                        &doc_id,
+                        Some(PropertiesTableState {
+                            section_collapsed: true,
+                            show_hidden: true,
+                        }),
+                    );
+                    cx.notify();
+                })
+                .expect("collapsed");
+        });
+        platform.run_until_parked();
+        window.request_frame();
+        assert_eq!(counts(), (7, 2), "collapsed change invalidates row cache");
+
+        // 7. Unsettled frames must rebuild fresh rows instead of returning stale cache,
+        // and must not overwrite the clean cached entry.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let ws = shell.state.store.active_workspace().id.clone();
+                    let pane = shell.state.split.active();
+                    let target = HeaderTarget {
+                        pane_idx: 0,
+                        pane_id: pane.id,
+                        tab_id: pane.active_tab().id,
+                        doc_id: doc_id.clone(),
+                        readonly: false,
+                        palette: palette_for(ThemeMode::Light),
+                    };
+                    let key = (ws, target.pane_id, target.tab_id, doc_id.clone());
+                    let defs = Rc::from([]);
+                    let mut entry = shell
+                        .page_header_expanded
+                        .remove(&key)
+                        .expect("cached entry");
+                    let prev_builds = entry.cached.as_ref().expect("cached").builds;
+                    let unsettled_hash = doc_meta_hash(&shell.state.store, &doc_id);
+                    let (rows, height, _) = resolve_table_rows(
+                        &mut entry,
+                        &shell.state.store,
+                        &shell.local_zone,
+                        &defs,
+                        2,
+                        false,
+                        "2026-12-08",
+                        "en",
+                        Locale::En,
+                        &target,
+                        PropertiesTableState {
+                            section_collapsed: false,
+                            show_hidden: true,
+                        },
+                        unsettled_hash,
+                    );
+                    assert!(
+                        !rows.is_empty(),
+                        "unsettled expand must rebuild instead of returning collapsed cache"
+                    );
+                    assert_eq!(
+                        rows.iter()
+                            .find(|r| r.id.as_ref() == "tags")
+                            .map(|r| r.label.as_ref()),
+                        Some("Tags"),
+                        "unsettled frame must use latest locale instead of cached zh-Hans"
+                    );
+                    assert!(
+                        height > HEADER_HEIGHT + ROW_HEIGHT,
+                        "unsettled frame must measure expanded height"
+                    );
+                    let cached_after = entry.cached.as_ref().expect("clean cache kept");
+                    assert!(
+                        cached_after.collapsed,
+                        "unsettled rebuild must not overwrite settled collapsed cache"
+                    );
+                    assert_eq!(cached_after.builds, prev_builds);
+                    shell.page_header_expanded.insert(key, entry);
+                })
+                .expect("unsettled check");
+        });
     }
-}
-
-fn toggle_icon(open: bool, color: Hsla) -> impl IntoElement {
-    svg()
-        .data(if open {
-            icons::TOGGLE_DOWN.svg.as_bytes()
-        } else {
-            TOGGLE_CLOSED.as_bytes()
-        })
-        .size(px(20.0))
-        .flex_shrink(0.0)
-        .text_color(color)
-}
-
-fn row_icon(icon: icons::IconDef, color: Hsla) -> impl IntoElement {
-    svg()
-        .data(icon.svg.as_bytes())
-        .size(px(16.0))
-        .flex_shrink(0.0)
-        .text_color(color)
 }

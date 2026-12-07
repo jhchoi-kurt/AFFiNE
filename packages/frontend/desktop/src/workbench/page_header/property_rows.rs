@@ -1,12 +1,16 @@
 //! Rows of the workspace properties table in the order and visibility of
 //! `modules/workspace-property` and `WorkspacePropertyTypes` in JS `0.27.5`.
 
+use std::rc::Rc;
+
 use affine_store::{directory::DocId, workspace_db::DocCustomPropertyInfoRow};
 use blocksuite_editor::block_flow::civil_from_days;
+use ui::SharedString;
 use ui_tokens::icons::{self, IconDef};
 
 use crate::{
-    doc_store::{CustomPropertyRowsCache, DesktopDocStore},
+    doc_store::{CustomPropertyRowsCache, CustomRows, DesktopDocStore},
+    i18n::{Locale, page_header_for},
     state::parse_day,
     views_extra::normalize_timestamp,
 };
@@ -17,63 +21,93 @@ const DAY_MS: i64 = 86_400_000;
 pub(super) enum RowValue {
     Tags,
     DocMode,
-    Journal(Option<String>),
+    Journal(Option<SharedString>),
     Template(bool),
-    Text(String),
+    Text(SharedString),
     PageWidth,
     Checkbox(bool),
     /// A custom text, number, or date value, which the properties sidebar edits.
-    Custom(String),
+    Custom(SharedString),
 }
 
 pub(super) struct PropertyRow {
-    pub(super) id: String,
-    pub(super) label: String,
+    pub(super) id: SharedString,
+    pub(super) label: SharedString,
     pub(super) icon: IconDef,
     pub(super) value: RowValue,
     pub(super) hidden: bool,
 }
 
-/// `(id, label, icon, index, always hidden by default)` of `BUILT_IN_CUSTOM_PROPERTY_TYPE`.
-/// The desktop store has no data for `createdBy` and `edgelessTheme`.
-const BUILTINS: [(&str, &str, IconDef, &str, bool); 7] = [
-    ("tags", "Tags", icons::TAG, "a0000001", false),
-    ("docPrimaryMode", "Doc mode", icons::FILE, "a0000002", true),
-    ("journal", "Journal", icons::TODAY, "a0000003", true),
-    ("template", "Template", icons::TEMPLATE, "a00000031", true),
-    ("createdAt", "Created", icons::HISTORY, "a0000004", false),
-    ("updatedAt", "Updated", icons::DATE_TIME, "a0000005", false),
-    (
-        "pageWidth",
-        "Page width",
-        icons::PAGE_WIDTH,
-        "a0000008",
-        true,
-    ),
-];
-
-/// `today` is the local calendar day. `offset_minutes` gives the minutes that the local time
-/// zone runs ahead of UTC at a time.
-pub(super) fn property_rows(
+/// Resolve custom property definitions for `doc_id`, returning `(definitions, builds, settled)`.
+pub(super) fn resolve_custom_rows(
     store: &DesktopDocStore,
     cache: &mut CustomPropertyRowsCache,
     doc_id: &str,
-    today: &str,
-    offset_minutes: &dyn Fn(i64) -> i32,
-) -> (Vec<PropertyRow>, bool) {
+) -> (CustomRows, u64, bool) {
     let (definitions, settled) = cache.resolve(store, doc_id);
+    (definitions, cache.builds, settled)
+}
+
+/// Build the ordered property rows for `doc_id` using localized labels for `locale`.
+/// `today` is the local calendar day. `offset_minutes` gives the minutes that the local time
+/// zone runs ahead of UTC at a time.
+pub(super) fn build_property_rows(
+    store: &DesktopDocStore,
+    definitions: &CustomRows,
+    doc_id: &str,
+    today: &str,
+    locale: Locale,
+    offset_minutes: &dyn Fn(i64) -> i32,
+) -> Rc<[PropertyRow]> {
     let Some(entry) = store.get_doc(doc_id) else {
-        return (Vec::new(), settled);
+        return Rc::from([]);
     };
+    let copy = page_header_for(locale);
+    let builtins: [(&str, &str, IconDef, &str, bool); 7] = [
+        ("tags", copy.tags, icons::TAG, "a0000001", false),
+        (
+            "docPrimaryMode",
+            copy.doc_mode,
+            icons::FILE,
+            "a0000002",
+            true,
+        ),
+        ("journal", copy.journal, icons::TODAY, "a0000003", true),
+        (
+            "template",
+            copy.template,
+            icons::TEMPLATE,
+            "a00000031",
+            true,
+        ),
+        ("createdAt", copy.created, icons::HISTORY, "a0000004", false),
+        (
+            "updatedAt",
+            copy.updated,
+            icons::DATE_TIME,
+            "a0000005",
+            false,
+        ),
+        (
+            "pageWidth",
+            copy.page_width,
+            icons::PAGE_WIDTH,
+            "a0000008",
+            true,
+        ),
+    ];
     let meta = &entry.meta;
     let created = DocId::new(doc_id)
         .ok()
         .and_then(|id| store.directory.get_doc(&id).ok().flatten())
         .and_then(|entry| normalize_timestamp(entry.create_date_ms));
     let date = |ms: Option<i64>| {
-        RowValue::Text(ms.map_or_else(String::new, |ms| relative_date(ms, today, offset_minutes)))
+        RowValue::Text(ms.map_or_else(
+            || SharedString::new_static(""),
+            |ms| relative_date(ms, today, copy.today, offset_minutes),
+        ))
     };
-    let mut rows: Vec<(String, PropertyRow)> = BUILTINS
+    let mut rows: Vec<(String, PropertyRow)> = builtins
         .into_iter()
         .filter_map(|(id, label, icon, index, hidden)| {
             let stored = definitions
@@ -86,7 +120,7 @@ pub(super) fn property_rows(
             let value = match id {
                 "tags" => RowValue::Tags,
                 "docPrimaryMode" => RowValue::DocMode,
-                "journal" => RowValue::Journal(meta.journal_date.clone()),
+                "journal" => RowValue::Journal(meta.journal_date.clone().map(SharedString::from)),
                 "template" => RowValue::Template(store.doc_is_template(doc_id)),
                 "createdAt" => date(created),
                 "updatedAt" => date(normalize_timestamp(meta.updated_at_ms)),
@@ -103,8 +137,8 @@ pub(super) fn property_rows(
                     |row| row.index.clone().unwrap_or_default(),
                 ),
                 PropertyRow {
-                    id: id.to_owned(),
-                    label: stored.map_or(label, |row| name_or(row, label)).to_owned(),
+                    id: SharedString::new_static(id),
+                    label: label_or_static(stored, label),
                     icon,
                     value,
                     hidden: stored.map_or(hidden, |row| is_hidden(row, empty)),
@@ -117,37 +151,42 @@ pub(super) fn property_rows(
             return None;
         }
         let (label, icon) = match row.property_type.as_str() {
-            "text" => ("Text", icons::TEXT),
-            "number" => ("Number", icons::NUMBER),
-            "checkbox" => ("Checkbox", icons::CHECKBOX_CHECKED_LINEAR),
-            "date" => ("Date", icons::DATE_TIME),
+            "text" => (copy.prop_text, icons::TEXT),
+            "number" => (copy.prop_number, icons::NUMBER),
+            "checkbox" => (copy.prop_checkbox, icons::CHECKBOX_CHECKED_LINEAR),
+            "date" => (copy.prop_date, icons::DATE_TIME),
             _ => return None,
         };
         let checkbox = row.property_type == "checkbox";
         Some((
             row.index.clone().unwrap_or_default(),
             PropertyRow {
-                id: row.id.clone(),
-                label: name_or(row, label).to_owned(),
+                id: SharedString::from(row.id.clone()),
+                label: label_or_static(Some(row), label),
                 icon,
                 value: if checkbox {
                     RowValue::Checkbox(value == "true")
                 } else {
-                    RowValue::Custom(value.clone())
+                    RowValue::Custom(SharedString::from(value.clone()))
                 },
                 hidden: is_hidden(row, !checkbox && value.is_empty()),
             },
         ))
     }));
     rows.sort_by(|(a_index, a), (b_index, b)| (a_index, &a.id).cmp(&(b_index, &b.id)));
-    (rows.into_iter().map(|(_, row)| row).collect(), settled)
+    rows.into_iter()
+        .map(|(_, row)| row)
+        .collect::<Vec<_>>()
+        .into()
 }
 
-fn name_or<'a>(row: &'a DocCustomPropertyInfoRow, label: &'a str) -> &'a str {
-    row.name
-        .as_deref()
+fn label_or_static(row: Option<&DocCustomPropertyInfoRow>, fallback: &'static str) -> SharedString {
+    row.and_then(|row| row.name.as_deref())
         .filter(|name| !name.is_empty())
-        .unwrap_or(label)
+        .map_or_else(
+            || SharedString::new_static(fallback),
+            |name| SharedString::from(name.to_owned()),
+        )
 }
 
 fn is_hidden(row: &DocCustomPropertyInfoRow, empty: bool) -> bool {
@@ -159,18 +198,23 @@ fn is_hidden(row: &DocCustomPropertyInfoRow, empty: bool) -> bool {
 }
 
 /// `i18nTime` with `relative: { max: [1, 'day'], accuracy: 'day' }` and `absolute: { accuracy:
-/// 'day' }`: `today` on the local calendar day of `today`, else the local day as `Nov 24, 2026`.
-fn relative_date(ms: i64, today: &str, offset_minutes: &dyn Fn(i64) -> i32) -> String {
+/// 'day' }`: localized `today` on the local calendar day of `today`, else `Nov 24, 2026`.
+fn relative_date(
+    ms: i64,
+    today: &str,
+    today_label: &'static str,
+    offset_minutes: &dyn Fn(i64) -> i32,
+) -> SharedString {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     let day = (ms + i64::from(offset_minutes(ms)) * 60_000).div_euclid(DAY_MS);
     if parse_day(today) == Some(day) {
-        return "today".into();
+        return SharedString::new_static(today_label);
     }
     let (year, month, day) = civil_from_days(day);
     let month = MONTHS[(month.clamp(1, 12) - 1) as usize];
-    format!("{month} {day}, {year}")
+    SharedString::from(format!("{month} {day}, {year}"))
 }
 
 #[cfg(test)]
@@ -182,12 +226,31 @@ mod tests {
 
     const DOC: &str = "doc-arch";
 
+    fn property_rows(
+        store: &DesktopDocStore,
+        cache: &mut CustomPropertyRowsCache,
+        doc_id: &str,
+        today: &str,
+        offset_minutes: &dyn Fn(i64) -> i32,
+    ) -> (Rc<[PropertyRow]>, bool) {
+        let (definitions, _, settled) = resolve_custom_rows(store, cache, doc_id);
+        let rows = build_property_rows(
+            store,
+            &definitions,
+            doc_id,
+            today,
+            Locale::En,
+            offset_minutes,
+        );
+        (rows, settled)
+    }
+
     fn rows(store: &DesktopDocStore) -> Vec<(String, bool)> {
         let mut cache = CustomPropertyRowsCache::default();
         property_rows(store, &mut cache, DOC, "2026-12-07", &|_| 0)
             .0
-            .into_iter()
-            .map(|row| (row.id, row.hidden))
+            .iter()
+            .map(|row| (row.id.to_string(), row.hidden))
             .collect()
     }
 
@@ -250,12 +313,15 @@ mod tests {
             (0, "2026-12-06T23:59", "Dec 6, 2026"),
         ] {
             assert_eq!(
-                relative_date(local_ms(local, zone), "2026-12-07", &|_| zone),
+                relative_date(local_ms(local, zone), "2026-12-07", "today", &|_| zone).as_ref(),
                 expected,
                 "{local} at {zone}"
             );
         }
-        assert_eq!(relative_date(0, "invalid", &|_| 0), "Jan 1, 1970");
+        assert_eq!(
+            relative_date(0, "invalid", "today", &|_| 0).as_ref(),
+            "Jan 1, 1970"
+        );
     }
 
     #[test]
@@ -271,7 +337,7 @@ mod tests {
         ] {
             let ms = local_ms(local, TOKYO);
             assert_eq!(
-                relative_date(ms, &state.today_date, tokyo),
+                relative_date(ms, &state.today_date, "today", tokyo).as_ref(),
                 expected,
                 "{local}"
             );
@@ -318,7 +384,7 @@ mod tests {
         assert!(
             initial
                 .iter()
-                .any(|row| row.id == id && row.value == RowValue::Custom("7".into()))
+                .any(|row| row.id.as_ref() == id && row.value == RowValue::Custom("7".into()))
         );
 
         let (locked_tx, locked_rx) = mpsc::channel();
@@ -342,7 +408,7 @@ mod tests {
         assert!(
             cached
                 .iter()
-                .any(|row| row.id == id && row.value == RowValue::Custom("7".into()))
+                .any(|row| row.id.as_ref() == id && row.value == RowValue::Custom("7".into()))
         );
 
         let (updated, settled) = property_rows(store, &mut cache, DOC, "2026-12-07", &|_| 0);
@@ -350,7 +416,7 @@ mod tests {
         assert!(
             updated
                 .iter()
-                .any(|row| row.id == id && row.value == RowValue::Custom("42".into()))
+                .any(|row| row.id.as_ref() == id && row.value == RowValue::Custom("42".into()))
         );
     }
 }

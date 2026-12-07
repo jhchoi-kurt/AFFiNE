@@ -7,6 +7,7 @@
 pub(crate) mod doc_icon;
 mod icon_picker;
 mod properties_table;
+mod property_cells;
 mod property_rows;
 mod shell_ops;
 mod tag_picker;
@@ -17,8 +18,9 @@ use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 use playground::PageSlot;
 use ui::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, canvas, div, prelude::FluentBuilder as _, px,
+    AnyElement, Context, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, SnapshotId, StatefulInteractiveElement, Styled, canvas, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use super::DesktopShellView;
@@ -28,12 +30,18 @@ pub(crate) const TEMPLATE_BANNER_HEIGHT: f32 = 40.0;
 
 /// Open properties tables by workspace, pane, tab, and document. A closed table has no entry.
 pub(in crate::workbench) type OpenPropertiesTables =
-    BTreeMap<(String, PaneId, u64, String), PropertiesTableState>;
+    BTreeMap<(String, PaneId, u64, String), PropertiesTableEntry>;
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::workbench) struct PropertiesTableState {
     section_collapsed: bool,
     show_hidden: bool,
+}
+
+#[derive(Default)]
+pub(in crate::workbench) struct PropertiesTableEntry {
+    state: PropertiesTableState,
+    cached: Option<properties_table::CachedPropertyRows>,
 }
 
 /// Elements that one pane adds to its editor.
@@ -58,11 +66,61 @@ struct HeaderTarget {
 }
 
 impl HeaderTarget {
-    fn snapshot(&self, part: &str) -> SharedString {
+    #[inline]
+    fn element_id(&self, part: &'static str) -> ElementId {
+        (part, self.pane_idx).into()
+    }
+
+    #[inline]
+    fn keyed_element_id(&self, part: &'static str, key: impl Into<SharedString>) -> ElementId {
+        (self.element_id(part), key.into()).into()
+    }
+
+    #[inline]
+    fn snapshot(&self, part: &str) -> SnapshotId {
         if self.pane_idx == 0 {
-            format!("desktop.page_header.{part}").into()
+            ui::snap_id!("desktop.page_header.{part}")
         } else {
-            format!("desktop.pane.{}.page_header.{part}", self.pane_idx).into()
+            ui::snap_id!("desktop.pane.{}.page_header.{part}", self.pane_idx)
+        }
+    }
+
+    #[inline]
+    fn snapshot_prop(&self, id: &str) -> SnapshotId {
+        if self.pane_idx == 0 {
+            ui::snap_id!("desktop.page_header.prop.{id}")
+        } else {
+            ui::snap_id!("desktop.pane.{}.page_header.prop.{id}", self.pane_idx)
+        }
+    }
+
+    #[inline]
+    fn snapshot_prop_value(&self, id: &str) -> SnapshotId {
+        if self.pane_idx == 0 {
+            ui::snap_id!("desktop.page_header.prop.{id}.value")
+        } else {
+            ui::snap_id!("desktop.pane.{}.page_header.prop.{id}.value", self.pane_idx)
+        }
+    }
+
+    #[inline]
+    fn snapshot_tag(&self, tag: &str) -> SnapshotId {
+        if self.pane_idx == 0 {
+            ui::snap_id!("desktop.page_header.tag.{tag}")
+        } else {
+            ui::snap_id!("desktop.pane.{}.page_header.tag.{tag}", self.pane_idx)
+        }
+    }
+
+    #[inline]
+    fn snapshot_tag_remove(&self, tag: &str) -> SnapshotId {
+        if self.pane_idx == 0 {
+            ui::snap_id!("desktop.page_header.tag.remove.{tag}")
+        } else {
+            ui::snap_id!(
+                "desktop.pane.{}.page_header.tag.remove.{tag}",
+                self.pane_idx
+            )
         }
     }
 
@@ -92,18 +150,18 @@ impl HeaderTarget {
     /// An element that opens a picker 4 px below its bottom left corner.
     fn picker_trigger(
         &self,
-        part: &str,
+        id: ElementId,
+        snapshot: SnapshotId,
         kind: PageHeaderOverlayKind,
         cx: &Context<DesktopShellView>,
     ) -> ui::Stateful<ui::Div> {
-        let id = self.snapshot(part);
         let anchor = Rc::new(Cell::new((0.0, 0.0)));
         let probe = anchor.clone();
         let target = self.clone();
         let hover = self.palette.hover_overlay;
         div()
-            .id(id.clone())
-            .snapshot(id.clone(), Some("desktop.workbench"))
+            .id(id)
+            .snapshot(snapshot, Some("desktop.workbench"))
             .relative()
             .flex_shrink(0.0)
             .flex()
@@ -202,12 +260,13 @@ fn render_template_banner(
 ) -> AnyElement {
     let palette = target.palette;
     let tokens = theme_tokens_for(shell.state.theme);
+    let copy = crate::i18n::page_header(&shell.state.display_language);
     let can_use = !shell.is_workspace_readonly();
     let template = target.doc_id.clone();
     let use_button = div()
-        .id(target.snapshot("use_template"))
+        .id(target.element_id("page_header.use_template"))
         .snapshot(target.snapshot("use_template"), Some("desktop.workbench"))
-        .snapshot_text("Use this template")
+        .snapshot_text(copy.use_this_template)
         .h(px(26.0))
         .px(px(10.0))
         .rounded(px(6.0))
@@ -227,9 +286,9 @@ fn render_template_banner(
                     this.use_template_doc(&template, cx);
                 }))
         })
-        .child("Use this template");
+        .child(copy.use_this_template);
     div()
-        .id(target.snapshot("template_banner"))
+        .id(target.element_id("page_header.template_banner"))
         .snapshot(
             target.snapshot("template_banner"),
             Some("desktop.workbench"),
@@ -258,7 +317,7 @@ fn render_template_banner(
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.text_primary)
-                        .child("This document is a template."),
+                        .child(copy.template_banner_notice),
                 )
                 .child(use_button),
         )

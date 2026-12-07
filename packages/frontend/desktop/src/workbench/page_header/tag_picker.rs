@@ -1,7 +1,7 @@
 //! Lightweight inline Tag Picker popover for the Page Header.
 
 use ui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px, svg,
 };
 use ui_tokens::icons;
@@ -46,13 +46,17 @@ pub(super) fn render(
         .anchor_y
         .clamp(8.0, (vp_h - PICKER_MAX_HEIGHT - 8.0).max(8.0));
 
+    let locale = crate::i18n::Locale::parse(&shell.state.display_language);
+    let copy = crate::i18n::page_header_for(locale);
+
     let search_bar = picker_search_bar(
         &overlay.search,
         (
-            "desktop.page_header.tag_picker.search",
+            "page_header.tag_picker.search",
+            ui::snap_id!("desktop.page_header.tag_picker.search"),
             "desktop.page_header.tag_picker",
         ),
-        "Search or create tag…",
+        copy.search_or_create_tag,
         icons::TAG.svg,
         28.0,
         palette,
@@ -61,7 +65,8 @@ pub(super) fn render(
 
     let list = results.viewport(
         &overlay.search,
-        "desktop.page_header.tag_picker.results",
+        "page_header.tag_picker.results",
+        ui::snap_id!("desktop.page_header.tag_picker.results"),
         cx,
         |rows| {
             let mut list = div().flex().flex_col().gap(px(results.gap));
@@ -78,9 +83,10 @@ pub(super) fn render(
                 let tid = tag_id.clone();
                 list = list.child(
                     div()
-                        .id(SharedString::from(format!(
-                            "desktop.page_header.tag_picker.item.{tag_id}"
-                        )))
+                        .id((
+                            ElementId::from("page_header.tag_picker.item"),
+                            SharedString::from(tag_id.clone()),
+                        ))
                         .snapshot(
                             ui::snap_id!("desktop.page_header.tag_picker.item.{tag_id}"),
                             Some("desktop.page_header.tag_picker"),
@@ -144,9 +150,9 @@ pub(super) fn render(
                 let name = trimmed.to_owned();
                 list = list.child(
                     div()
-                        .id("desktop.page_header.tag_picker.create")
+                        .id("page_header.tag_picker.create")
                         .snapshot(
-                            "desktop.page_header.tag_picker.create",
+                            ui::snap_id!("desktop.page_header.tag_picker.create"),
                             Some("desktop.page_header.tag_picker"),
                         )
                         .h(px(results.row_height))
@@ -165,7 +171,7 @@ pub(super) fn render(
                         .hover(move |s| s.bg(palette.bg_hover))
                         .text_size(px(12.0))
                         .text_color(palette.accent)
-                        .child(format!("Create \"{trimmed}\""))
+                        .child(crate::i18n::page_header_create_tag(locale, trimmed))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if !this.is_pane_readonly(pane_id, tab_id, &doc_id)
                                 && this.create_and_attach_doc_tag(&doc_id, &name)
@@ -181,8 +187,11 @@ pub(super) fn render(
         },
     );
     let card = div()
-        .id("desktop.page_header.tag_picker")
-        .snapshot("desktop.page_header.tag_picker", Some("desktop.shell.root"))
+        .id("page_header.tag_picker")
+        .snapshot(
+            ui::snap_id!("desktop.page_header.tag_picker"),
+            Some("desktop.shell.root"),
+        )
         .track_focus(&shell.page_header_focus)
         .absolute()
         .left(px(left))

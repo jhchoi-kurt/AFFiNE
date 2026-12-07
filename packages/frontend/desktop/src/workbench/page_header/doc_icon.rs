@@ -170,9 +170,8 @@ fn render_icon(
     });
     let label = icon.display_glyph().unwrap_or_default().to_owned();
     if target.readonly {
-        let id = target.snapshot("icon");
         div()
-            .snapshot(id.clone(), Some("desktop.workbench"))
+            .snapshot(target.snapshot("icon"), Some("desktop.workbench"))
             .snapshot_text(label)
             .size(px(ICON_SIZE))
             .flex()
@@ -182,7 +181,12 @@ fn render_icon(
             .into_any_element()
     } else {
         target
-            .picker_trigger("icon", PageHeaderOverlayKind::Icon, cx)
+            .picker_trigger(
+                target.element_id("page_header.icon"),
+                target.snapshot("icon"),
+                PageHeaderOverlayKind::Icon,
+                cx,
+            )
             .snapshot_text(label)
             .size(px(ICON_SIZE))
             .justify_center()
@@ -198,9 +202,15 @@ fn render_add_icon(
     cx: &Context<DesktopShellView>,
 ) -> AnyElement {
     let tokens = theme_tokens_for(shell.state.theme);
+    let copy = crate::i18n::page_header(&shell.state.display_language);
     target
-        .picker_trigger("add_icon", PageHeaderOverlayKind::Icon, cx)
-        .snapshot_text("Add icon")
+        .picker_trigger(
+            target.element_id("page_header.add_icon"),
+            target.snapshot("add_icon"),
+            PageHeaderOverlayKind::Icon,
+            cx,
+        )
+        .snapshot_text(copy.add_icon)
         .h(px(ADD_ICON_HEIGHT))
         .px(px(4.0))
         .gap(px(4.0))
@@ -222,7 +232,7 @@ fn render_add_icon(
                     tokens.text_secondary,
                 )),
         )
-        .child("Add icon")
+        .child(copy.add_icon)
         .into_any_element()
 }
 

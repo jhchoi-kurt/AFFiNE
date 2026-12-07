@@ -9,7 +9,7 @@ use blocksuite_editor::{
 use ui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Div, ElementInputHandler, Entity, EntityId,
     EntityInputHandler, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Point, ShapedLine, SharedString,
+    MouseButton, ParentElement, Pixels, Point, ShapedLine, SharedString, SnapshotId,
     StatefulInteractiveElement, Styled, TextAlign, TextRun, UTF16Selection, Window, canvas, div,
     fill, point, prelude::FluentBuilder as _, px, size, svg,
 };
@@ -55,13 +55,15 @@ pub(super) fn render(
         gap: 4.0,
         max_height: PICKER_HEIGHT - 100.0,
     };
+    let copy = crate::i18n::page_header(&shell.state.display_language);
     let search_bar = picker_search_bar(
         &overlay.search,
         (
-            "desktop.page_header.icon_picker.search",
+            "page_header.icon_picker.search",
+            ui::snap_id!("desktop.page_header.icon_picker.search"),
             "desktop.page_header.icon_picker",
         ),
-        "Search emoji…",
+        copy.search_emoji,
         icons::SEARCH.svg,
         30.0,
         palette,
@@ -75,12 +77,13 @@ pub(super) fn render(
             .justify_center()
             .text_size(px(12.0))
             .text_color(palette.text_muted)
-            .child("No matching icons")
+            .child(copy.no_matching_icons)
             .into_any_element()
     } else {
         results.viewport(
             &overlay.search,
-            "desktop.page_header.icon_picker.results",
+            "page_header.icon_picker.results",
+            ui::snap_id!("desktop.page_header.icon_picker.results"),
             cx,
             |rows| {
                 let emoji_cell_font = emoji_font();
@@ -99,9 +102,7 @@ pub(super) fn render(
                         let tab_id = overlay.tab_id;
                         row = row.child(
                             div()
-                                .id(SharedString::from(format!(
-                                    "desktop.page_header.icon_picker.emoji.{idx}"
-                                )))
+                                .id(("page_header.icon_picker.emoji", idx))
                                 .snapshot(
                                     ui::snap_id!("desktop.page_header.icon_picker.emoji.{idx}"),
                                     Some("desktop.page_header.icon_picker"),
@@ -155,16 +156,16 @@ pub(super) fn render(
             div()
                 .text_size(px(11.0))
                 .text_color(palette.text_muted)
-                .child("Emoji"),
+                .child(copy.emoji),
         )
         .child(
             div()
-                .id("desktop.page_header.icon_picker.remove")
+                .id("page_header.icon_picker.remove")
                 .snapshot(
-                    "desktop.page_header.icon_picker.remove",
+                    ui::snap_id!("desktop.page_header.icon_picker.remove"),
                     Some("desktop.page_header.icon_picker"),
                 )
-                .snapshot_text("Remove icon")
+                .snapshot_text(copy.remove_icon)
                 .h(px(24.0))
                 .px(px(8.0))
                 .rounded(px(4.0))
@@ -193,13 +194,13 @@ pub(super) fn render(
                             );
                         }))
                 })
-                .child("Remove icon"),
+                .child(copy.remove_icon),
         );
 
     let card = div()
-        .id("desktop.page_header.icon_picker")
+        .id("page_header.icon_picker")
         .snapshot(
-            "desktop.page_header.icon_picker",
+            ui::snap_id!("desktop.page_header.icon_picker"),
             Some("desktop.shell.root"),
         )
         .track_focus(&shell.page_header_focus)
@@ -392,7 +393,7 @@ impl PickerLine {
 
 pub(super) fn picker_search_bar(
     entity: &Entity<PickerSearch>,
-    (id, parent): (&'static str, &'static str),
+    (id, snapshot, parent): (&'static str, SnapshotId, &'static str),
     placeholder: &'static str,
     icon: &'static str,
     height: f32,
@@ -410,7 +411,7 @@ pub(super) fn picker_search_bar(
     let mouse = entity.clone();
     div()
         .id(id)
-        .snapshot(id, Some(parent))
+        .snapshot(snapshot, Some(parent))
         .h(px(height))
         .flex_shrink(0.0)
         .px(px(8.0))
@@ -636,6 +637,7 @@ impl PickerResults {
         self,
         search: &Entity<PickerSearch>,
         id: &'static str,
+        snapshot: SnapshotId,
         cx: &App,
         render_rows: impl FnOnce(Range<usize>) -> Div,
     ) -> AnyElement {
@@ -652,7 +654,7 @@ impl PickerResults {
         let search = search.clone();
         div()
             .id(id)
-            .snapshot(id, None)
+            .snapshot(snapshot, None)
             .relative()
             .h(px(height))
             .flex_shrink(0.0)
