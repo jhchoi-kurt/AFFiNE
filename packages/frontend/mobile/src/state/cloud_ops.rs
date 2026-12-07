@@ -465,6 +465,23 @@ impl MobileAppState {
         self.apply_sign_in_step_result(res, None, now_ms)
     }
 
+    pub(crate) async fn request_magic_link_for_client(
+        flow: &mut affine_client::SignInFlow,
+        port: &mut dyn SessionPort,
+        native_client: bool,
+        client_nonce: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), AuthError> {
+        let nonce = match client_nonce {
+            Some(nonce) => Some(nonce.to_owned()),
+            None if native_client => {
+                Some(affine_client::random_uuid_v4().map_err(AuthError::Random)?)
+            }
+            None => None,
+        };
+        flow.request_magic_link(port, nonce, now_ms).await
+    }
+
     pub async fn resend_magic_link_with_port(
         &mut self,
         port: &mut dyn SessionPort,
@@ -474,9 +491,15 @@ impl MobileAppState {
         let Some(mut flow) = self.cloud.sign_in_flow.take() else {
             return Err("no active sign-in flow".to_string());
         };
-        let res = flow
-            .request_magic_link(port, client_nonce.map(str::to_string), now_ms)
-            .await;
+        let native_client = self.cloud.is_native_host();
+        let res = Self::request_magic_link_for_client(
+            &mut flow,
+            port,
+            native_client,
+            client_nonce,
+            now_ms,
+        )
+        .await;
         self.cloud.sign_in_flow = Some(flow);
         self.apply_sign_in_step_result(res, None, now_ms)
     }

@@ -184,6 +184,7 @@ struct CountingSessionPort {
     methods: Vec<LoginMethod>,
     pending_preflight: Option<Arc<Mutex<PendingReply<LoginPreflight>>>>,
     pending_oauth: Option<Arc<Mutex<PendingReply<OAuthStart>>>>,
+    magic_link_nonces: Option<Arc<Mutex<Vec<Option<String>>>>>,
 }
 
 impl SessionPort for CountingSessionPort {
@@ -217,9 +218,12 @@ impl SessionPort for CountingSessionPort {
         &'a mut self,
         _origin: &'a CanonicalOrigin,
         _login: &'a str,
-        _client_nonce: Option<&'a str>,
+        client_nonce: Option<&'a str>,
         _captcha: Option<CaptchaProof>,
     ) -> RemoteFuture<'a, ()> {
+        if let Some(log) = &self.magic_link_nonces {
+            log.lock().unwrap().push(client_nonce.map(str::to_owned));
+        }
         Box::pin(ready(Ok(())))
     }
 
@@ -365,6 +369,7 @@ fn sign_in_email_validation_blocks_invalid_and_dynamic_oauth_providers() {
                 methods: vec![LoginMethod::Password],
                 pending_preflight: None,
                 pending_oauth: None,
+                magic_link_nonces: None,
             },
             oauth_authorizations: None,
         }));
@@ -957,6 +962,7 @@ fn sign_in_preflight_receipts_follow_the_sheet_that_submitted_them() {
                     methods: vec![LoginMethod::VerificationCode],
                     pending_preflight: Some(Arc::clone(&pending)),
                     pending_oauth: None,
+                    magic_link_nonces: None,
                 },
                 oauth_authorizations: None,
             }));
@@ -1138,6 +1144,7 @@ fn sign_in_replies_follow_the_server_that_submitted_them() {
                         pending_preflight: (!matches!(reply, Reply::OAuth))
                             .then(|| Arc::clone(&email)),
                         pending_oauth: matches!(reply, Reply::OAuth).then(|| Arc::clone(&oauth)),
+                        magic_link_nonces: None,
                     },
                     oauth_authorizations: Some(Arc::clone(&authorizations)),
                 }));
@@ -1236,4 +1243,97 @@ fn sign_in_replies_follow_the_server_that_submitted_them() {
             }
         }
     }
+}
+
+#[test]
+fn sign_in_magic_link_resend_sends_fresh_csprng_client_nonce_on_native() {
+    use affine_client::PlatformKind;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-07");
+    state.cloud.set_platform(PlatformKind::Ios);
+    state.open_sign_in_sheet(None, None, None, 0.0);
+    state.settle_animations(500.0);
+
+    let magic_link_nonces = Arc::new(Mutex::new(Vec::new()));
+    let app = TestApp::launch_with_state(390, 844, state);
+    app.update(|v, cx| {
+        v.set_cloud_host(Box::new(CountingCloudHost {
+            port: CountingSessionPort {
+                preflight_calls: Arc::new(AtomicUsize::new(0)),
+                code_calls: Arc::new(AtomicUsize::new(0)),
+                methods: vec![LoginMethod::Password],
+                pending_preflight: None,
+                pending_oauth: None,
+                magic_link_nonces: Some(Arc::clone(&magic_link_nonces)),
+            },
+            oauth_authorizations: None,
+        }));
+        v.state.cloud.email_field.set("lin@example.com");
+        cx.notify();
+    });
+
+    app.click_id("mobile.sheet.sign_in.continue_btn");
+    assert!(app.read(|v| matches!(
+        v.state.cloud.sign_in_flow.as_ref().map(|f| f.step()),
+        Some(SignInStep::EnteringPassword { email }) if email == "lin@example.com"
+    )));
+
+    // Initial magic-link send through MobileAppState on native sets a CSPRNG client_nonce.
+    app.update(|v, cx| {
+        let now_ms = v.clock_ms(cx) as i64;
+        let mut port = CountingSessionPort {
+            preflight_calls: Arc::new(AtomicUsize::new(0)),
+            code_calls: Arc::new(AtomicUsize::new(0)),
+            methods: vec![LoginMethod::Password],
+            pending_preflight: None,
+            pending_oauth: None,
+            magic_link_nonces: Some(Arc::clone(&magic_link_nonces)),
+        };
+        rt.block_on(v.state.resend_magic_link_with_port(&mut port, None, now_ms))
+            .expect("initial magic link");
+        cx.notify();
+    });
+    assert!(app.has_element("mobile.sheet.sign_in.resend_btn"));
+
+    // Wait past the 60s resend cooldown, repaint so the button re-enables, and click resend.
+    app.platform.advance_clock(Duration::from_secs(61));
+    app.update(|_, cx| cx.notify());
+    app.click_id("mobile.sheet.sign_in.resend_btn");
+
+    let recorded = magic_link_nonces.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 2);
+    let first = recorded[0].as_deref().expect("first native nonce");
+    let second = recorded[1].as_deref().expect("second native nonce");
+    assert_eq!(first.len(), 36);
+    assert_eq!(second.len(), 36);
+    assert_ne!(first, second);
+    assert!(app.read(|v| matches!(
+        v.state.cloud.sign_in_flow.as_ref().map(|f| f.step()),
+        Some(SignInStep::WaitingMagicLink { client_nonce: Some(nonce), .. }) if nonce == second
+    )));
+
+    // Web platform keeps `client_nonce` as `None` for cross-device compatibility.
+    app.update(|v, _| {
+        v.state.cloud.set_platform(PlatformKind::Web);
+        let mut port = CountingSessionPort {
+            preflight_calls: Arc::new(AtomicUsize::new(0)),
+            code_calls: Arc::new(AtomicUsize::new(0)),
+            methods: vec![LoginMethod::Password],
+            pending_preflight: None,
+            pending_oauth: None,
+            magic_link_nonces: Some(Arc::clone(&magic_link_nonces)),
+        };
+        rt.block_on(
+            v.state
+                .resend_magic_link_with_port(&mut port, None, 125_000),
+        )
+        .expect("web magic link resend");
+    });
+    let recorded = magic_link_nonces.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[2], None);
 }

@@ -429,6 +429,13 @@ impl CloudShellState {
         self.registry.can_add_self_hosted()
     }
 
+    pub fn is_native_host(&self) -> bool {
+        matches!(
+            self.registry.platform().host_kind(),
+            affine_client::HostKind::Native
+        )
+    }
+
     pub fn candidate_display_label(&self, id: &str) -> String {
         let short: String = id.chars().take(12).collect();
         if let Some(name) = self.enable_cloud_candidate_labels.get(id)

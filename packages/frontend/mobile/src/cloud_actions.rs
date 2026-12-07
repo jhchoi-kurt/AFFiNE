@@ -549,9 +549,17 @@ impl MobileShellView {
             self.dispatch_native_auth(NativeAuthAction::RequestMagicLink);
             return;
         }
+        let native_client = self.state.cloud.is_native_host();
         self.spawn_flow_step(now_ms, cx, move |flow, port| {
             Box::pin(async move {
-                let res = flow.request_magic_link(port, None, now_ms).await;
+                let res = crate::MobileAppState::request_magic_link_for_client(
+                    flow,
+                    port,
+                    native_client,
+                    None,
+                    now_ms,
+                )
+                .await;
                 let next_field = matches!(flow.step(), SignInStep::SolvingCaptcha { .. })
                     .then_some(SignInField::Captcha);
                 (res, next_field)
