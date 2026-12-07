@@ -67,6 +67,30 @@ impl BearerPorts {
     }
 }
 
+impl ByteStreamPort for BearerPorts {
+    fn open_stream<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        request: StreamRequest,
+    ) -> RemoteFuture<'a, ByteStream> {
+        self.prepare(Some(scope));
+        let notices = self.notices.clone();
+        let opened = self.adapter.open_stream(scope, request);
+        Box::pin(async move {
+            let opened = opened.await;
+            if let Err(error @ (RemoteError::SessionExpired | RemoteError::AccountDeleted)) =
+                &opened
+            {
+                notices
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((scope.clone(), None, error.clone()));
+            }
+            opened
+        })
+    }
+}
+
 // Keep the adapter's sign-in flow across calls. Bind a scope before each scoped call.
 macro_rules! forward {
     ($trait:ident; $($name:ident($first:ident: $first_ty:ty $(, $arg:ident: $ty:ty)*) -> $ret:ty;)*) => {

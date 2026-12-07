@@ -1,9 +1,10 @@
 use std::{cell::RefCell, rc::Rc};
 
-use affine_client::remote::{RemoteError, RemoteFuture, RemoteResult};
+use affine_client::remote::{ByteStream, ChunkSource, RemoteError, RemoteFuture, RemoteResult};
 use affine_compat_v027::{
     api_client::ApiHttpMethod,
     http::{CredentialsMode, RawHttpRequest, RawHttpResponse, RawHttpTransport},
+    stream::RawStreamTransport,
 };
 use js_sys::{Array, Object, Promise, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast as _, prelude::*};
@@ -16,6 +17,46 @@ extern "C" {
 
     #[wasm_bindgen(method, catch)]
     fn request(this: &WebHttpTransport, options: &Object) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = openStream)]
+    fn open_stream(this: &WebHttpTransport, options: &Object) -> Result<WebStreamBody, JsValue>;
+
+    /// A streamed response (`openStream` of `cloud-transport.js`).
+    type WebStreamBody;
+
+    #[wasm_bindgen(method, getter)]
+    fn head(this: &WebStreamBody) -> Promise;
+
+    #[wasm_bindgen(method, catch)]
+    fn read(this: &WebStreamBody) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(method)]
+    fn cancel(this: &WebStreamBody);
+}
+
+/// Cancels its fetch when dropped, also before the response head arrives.
+struct WebChunks(WebStreamBody);
+
+impl Drop for WebChunks {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+impl ChunkSource for WebChunks {
+    fn next_chunk(&mut self) -> RemoteFuture<'_, Option<Vec<u8>>> {
+        Box::pin(async move {
+            let promise = self.0.read().map_err(|_| RemoteError::TransientNetwork)?;
+            let chunk = JsFuture::from(promise)
+                .await
+                .map_err(|_| RemoteError::TransientNetwork)?;
+            if chunk.is_null() {
+                return Ok(None);
+            }
+            let chunk = chunk.dyn_into::<Uint8Array>().map_err(|_| bridge_error())?;
+            Ok(Some(chunk.to_vec()))
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -34,6 +75,30 @@ impl RawHttpTransport for WebHttp {
     fn send(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, RawHttpResponse> {
         let account = self.account.borrow().clone();
         request_http(&self.transport, request, account)
+    }
+}
+
+impl RawStreamTransport for WebHttp {
+    fn open_stream(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, ByteStream> {
+        let account = self.account.borrow().clone();
+        let transport = &self.transport;
+        Box::pin(async move {
+            let options = request_options(request)?;
+            if let Some(id) = account {
+                Reflect::set(&options, &"accountId".into(), &id.as_str().into())
+                    .map_err(|_| bridge_error())?;
+            }
+            let body = WebChunks(
+                transport
+                    .open_stream(&options)
+                    .map_err(|_| RemoteError::TransientNetwork)?,
+            );
+            let head = JsFuture::from(body.0.head())
+                .await
+                .map_err(|_| RemoteError::TransientNetwork)?;
+            let (status, headers) = decode_head(&head)?;
+            Ok(ByteStream::new(status, headers, Box::new(body)))
+        })
     }
 }
 
@@ -91,8 +156,11 @@ fn request_options(request: RawHttpRequest) -> RemoteResult<Object> {
     Ok(options)
 }
 
-fn decode_response(response: JsValue) -> RemoteResult<RawHttpResponse> {
-    let get = |key: &str| Reflect::get(&response, &key.into()).map_err(|_| bridge_error());
+type Head = (u16, Vec<(String, String)>);
+
+/// The status and the headers of a response. Fetch gives lowercase header names.
+fn decode_head(response: &JsValue) -> RemoteResult<Head> {
+    let get = |key: &str| Reflect::get(response, &key.into()).map_err(|_| bridge_error());
     let status = get("status")?
         .as_f64()
         .filter(|status| (100.0..=599.0).contains(status) && status.fract() == 0.0)
@@ -111,7 +179,13 @@ fn decode_response(response: JsValue) -> RemoteResult<RawHttpResponse> {
             Ok((name, value))
         })
         .collect::<RemoteResult<_>>()?;
-    let body = get("body")?
+    Ok((status, headers))
+}
+
+fn decode_response(response: JsValue) -> RemoteResult<RawHttpResponse> {
+    let (status, headers) = decode_head(&response)?;
+    let body = Reflect::get(&response, &"body".into())
+        .map_err(|_| bridge_error())?
         .dyn_into::<Uint8Array>()
         .map_err(|_| bridge_error())?
         .to_vec();

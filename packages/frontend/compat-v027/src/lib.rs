@@ -16,6 +16,7 @@ mod probe_api;
 pub mod public_reader;
 mod publication;
 mod session_api;
+pub mod stream;
 pub mod sync;
 
 use affine_store::{error, id_converter};

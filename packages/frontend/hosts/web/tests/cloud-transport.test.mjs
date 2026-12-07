@@ -515,3 +515,85 @@ void test('Desktop cloud and public transports enforce separate cookie and CSRF 
     ['/graphql', 'same-origin', [['x-affine-csrf-token', 'verified']]],
   ]);
 });
+
+void test('HTTP streams give each chunk as it arrives and cancel the fetch', async () => {
+  let controller;
+  const calls = [];
+  const transport = createWebHttpTransport({
+    origin,
+    document: { cookie: 'affine_user_id=lin; affine_csrf_token=verified' },
+    credentialsMode: 'same-origin',
+    async fetchImpl(url, init) {
+      calls.push({ url: url.href, ...init, headers: [...init.headers] });
+      const body = new ReadableStream({
+        start(c) {
+          controller = c;
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    },
+  });
+  const request = {
+    url: '/api/items',
+    method: 'POST',
+    headers: { accept: 'text/event-stream', authorization: 'unexpected' },
+    body: Uint8Array.of(1),
+  };
+  const other = transport.openStream({ ...request, accountId: 'another-user' });
+  assert.equal((await other.head).status, 401);
+  assert.equal(await other.read(), null);
+  assert.equal(calls.length, 0);
+  const stream = transport.openStream({ ...request, accountId: 'lin' });
+  const head = await stream.head;
+  assert.equal(head.status, 200);
+  assert.deepEqual(head.headers, [['content-type', 'text/event-stream']]);
+  const [call] = calls;
+  assert.equal(call.url, origin + '/api/items');
+  assert.equal(call.redirect, 'error');
+  assert.equal(call.mode, 'same-origin');
+  assert.deepEqual(call.headers, [
+    ['accept', 'text/event-stream'],
+    ['x-affine-csrf-token', 'verified'],
+  ]);
+  // Each read waits for the next chunk that the server sends.
+  const first = stream.read();
+  controller.enqueue(new TextEncoder().encode('one'));
+  assert.equal(new TextDecoder().decode(await first), 'one');
+  controller.enqueue(new Uint8Array());
+  controller.enqueue(new TextEncoder().encode('two'));
+  assert.equal(new TextDecoder().decode(await stream.read()), 'two');
+  controller.close();
+  assert.equal(await stream.read(), null);
+  assert.equal(call.signal.aborted, false);
+  stream.cancel();
+  assert.equal(call.signal.aborted, true);
+  assert.throws(
+    () => transport.openStream({ ...request, url: '//other.example/' }),
+    /same-origin/
+  );
+});
+
+void test('HTTP streams cancel the fetch before the response head arrives', async () => {
+  let signal;
+  const transport = createWebHttpTransport({
+    origin,
+    fetchImpl(_, init) {
+      signal = init.signal;
+      return new Promise((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason))
+      );
+    },
+  });
+  const stream = transport.openStream({
+    url: '/api/items',
+    credentials: 'omit',
+  });
+  assert.equal(signal.aborted, false);
+  stream.cancel();
+  assert.equal(signal.aborted, true);
+  await assert.rejects(stream.head);
+  await assert.rejects(stream.read());
+});

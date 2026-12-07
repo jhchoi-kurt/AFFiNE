@@ -49,11 +49,13 @@ pub const DEFAULT_ENTRY: bool = cfg!(feature = "entry");
 
 #[cfg(target_arch = "wasm32")]
 mod mount {
+    use std::rc::Rc;
+
     use affine_client::{
         host::PlatformKind,
         remote::{
-            PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocHead, PublicDocReader,
-            RemoteFuture,
+            ByteStreamPort, PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocHead,
+            PublicDocReader, RemoteFuture,
         },
     };
     use affine_compat_v027::{CompatV027PublicReader, api_client::ApiClientKind};
@@ -234,6 +236,12 @@ mod mount {
                         ports.history = Some(Box::new(services()));
                         ports.comments = Some(Box::new(services()));
                         ports.notifications = Some(Box::new(services()));
+                        let stream = (http.clone(), origin.clone(), notices.clone());
+                        ports.stream_ports = Some(Rc::new(move || {
+                            let (http, origin, notices) = stream.clone();
+                            Box::new(CookiePorts::new(http, origin, notices))
+                                as Box<dyn ByteStreamPort>
+                        }));
                         ports.local_copy_host = Some(Box::new(CopyHost {
                             sink: browser.local_copy(),
                             browser: browser.clone(),

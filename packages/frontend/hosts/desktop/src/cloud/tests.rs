@@ -35,8 +35,8 @@ use super::{
     host::{CloudShared, NativeCloudHost},
     ports::{AccountTokens, BearerPorts, SessionNotices},
     transport::{
-        ByteHttp, ByteHttpError, ByteHttpFuture, ByteRequest, ByteSocket, NativeHttp,
-        SocketCommand, SocketEvent,
+        ByteHttp, ByteHttpError, ByteHttpFuture, ByteRequest, ByteSocket, ByteStreamFuture,
+        NativeHttp, SocketCommand, SocketEvent,
     },
     vault::BoundRecordCipher,
 };
@@ -69,15 +69,15 @@ pub(super) fn runtime() -> Runtime {
         .expect("runtime")
 }
 
-struct Sent {
-    method: &'static str,
-    url: String,
-    headers: Vec<(String, String)>,
-    body: Option<Value>,
+pub(super) struct Sent {
+    pub(super) method: &'static str,
+    pub(super) url: String,
+    pub(super) headers: Vec<(String, String)>,
+    pub(super) body: Option<Value>,
 }
 
 impl Sent {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(super) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
@@ -88,8 +88,8 @@ impl Sent {
 /// Answers each request with the next scripted response.
 #[derive(Default)]
 pub(super) struct Tape {
-    sent: Mutex<Vec<Sent>>,
-    replies: Mutex<VecDeque<(u16, Value)>>,
+    pub(super) sent: Mutex<Vec<Sent>>,
+    pub(super) replies: Mutex<VecDeque<(u16, Value)>>,
 }
 
 impl Tape {
@@ -102,6 +102,10 @@ impl Tape {
 }
 
 impl ByteHttp for Tape {
+    fn open_stream(&self, request: ByteRequest) -> ByteStreamFuture {
+        self.stream(request)
+    }
+
     fn send(&self, request: ByteRequest) -> ByteHttpFuture {
         let body = request
             .body
@@ -125,7 +129,11 @@ impl ByteHttp for Tape {
     }
 }
 
-fn ports(tape: &Arc<Tape>, tokens: &AccountTokens, notices: &SessionNotices) -> BearerPorts {
+pub(super) fn ports(
+    tape: &Arc<Tape>,
+    tokens: &AccountTokens,
+    notices: &SessionNotices,
+) -> BearerPorts {
     BearerPorts::new(
         NativeHttp(tape.clone()),
         "install".into(),

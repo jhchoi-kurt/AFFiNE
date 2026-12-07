@@ -31,6 +31,8 @@ mod replica_tests;
 #[cfg(test)]
 mod shell_tests;
 #[cfg(test)]
+mod stream_tests;
+#[cfg(test)]
 mod tests;
 
 use std::{
@@ -42,8 +44,8 @@ use std::{
 use affine_client::{
     host::PlatformKind,
     remote::{
-        PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocHead, PublicDocReader,
-        RemoteFuture,
+        ByteStreamPort, PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocHead,
+        PublicDocReader, RemoteFuture,
     },
 };
 use affine_compat_v027::{CompatV027PublicReader, api_client::ApiClientKind};
@@ -51,7 +53,7 @@ use affine_desktop::{
     DesktopShellView,
     cloud::{
         DesktopAuthCallback, DesktopCloud, DesktopCollabPorts, DesktopCredentialCipher,
-        DesktopFileCredentialVault, DesktopReleaseChannel,
+        DesktopFileCredentialVault, DesktopReleaseChannel, StreamPorts,
     },
 };
 use anyhow::{Context as _, Result};
@@ -120,6 +122,15 @@ pub struct NativeCloud {
     shared: Rc<CloudShared>,
 }
 
+fn bearer_ports(http: &Arc<dyn ByteHttp>, shared: &CloudShared) -> BearerPorts {
+    BearerPorts::new(
+        NativeHttp(http.clone()),
+        shared.installation_id.clone(),
+        shared.tokens.clone(),
+        shared.notices.clone(),
+    )
+}
+
 /// The installation ID of this data directory, created on the first start.
 fn installation_id(data_dir: &Path) -> Result<String> {
     let path = data_dir.join("cloud-installation-id");
@@ -151,13 +162,14 @@ impl NativeCloud {
     }
 
     fn ports(&self) -> BearerPorts {
-        let shared = &self.shared;
-        BearerPorts::new(
-            NativeHttp(self.http.clone()),
-            shared.installation_id.clone(),
-            shared.tokens.clone(),
-            shared.notices.clone(),
-        )
+        bearer_ports(&self.http, &self.shared)
+    }
+
+    /// The ports that open streamed responses on the server of a signed-in account, with the
+    /// access token of that account.
+    fn stream_ports(&self) -> StreamPorts {
+        let (http, shared) = (self.http.clone(), self.shared.clone());
+        Rc::new(move || Box::new(bearer_ports(&http, &shared)) as Box<dyn ByteStreamPort>)
     }
 
     /// Give `shell` its cloud accounts, collaboration ports, and replica clock.
@@ -194,6 +206,7 @@ impl NativeCloud {
                     unix_ms(),
                 )))),
                 local_copy_host: None,
+                stream_ports: Some(self.stream_ports()),
             },
             cx,
         );

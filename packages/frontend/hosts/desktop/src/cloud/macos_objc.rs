@@ -17,13 +17,13 @@ use std::{
     collections::HashMap,
     ffi::{CStr, c_char, c_void},
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Mutex, MutexGuard, OnceLock},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
 use affine_compat_v027::http::RawHttpResponse;
 use futures::channel::{mpsc::UnboundedSender, oneshot};
 
-use super::transport::{ByteHttpError, SocketEvent};
+use super::transport::{ByteHttpError, ChunkQueue, Flow, SocketEvent};
 
 pub(super) type Id = *mut c_void;
 type Sel = *const c_void;
@@ -244,6 +244,24 @@ pub(super) enum Entry {
         task: Owned,
         events: UnboundedSender<SocketEvent>,
     },
+    /// A data task whose body goes to `body` as it arrives. `head` takes the status and the
+    /// headers once.
+    Stream {
+        task: Owned,
+        head: Option<oneshot::Sender<Result<Head, ByteHttpError>>>,
+        body: Arc<ChunkQueue>,
+    },
+}
+
+/// The status and the headers (with lowercase names) of a response.
+pub(super) type Head = (u16, Vec<(String, String)>);
+
+impl Entry {
+    pub(super) fn task(&self) -> &Owned {
+        match self {
+            Self::Http { task, .. } | Self::Socket { task, .. } | Self::Stream { task, .. } => task,
+        }
+    }
 }
 
 /// The running tasks of the session, by task identifier.
@@ -328,7 +346,14 @@ fn delegate_class() -> Option<Id> {
         if class.is_null() {
             return None;
         }
-        let methods: [(&'static str, Imp, &CStr); 4] = [
+        let methods: [(&'static str, Imp, &CStr); 5] = [
+            (
+                "URLSession:dataTask:didReceiveResponse:completionHandler:\0",
+                std::mem::transmute::<unsafe extern "C" fn(Id, Sel, Id, Id, Id, Id), Imp>(
+                    did_receive_response,
+                ),
+                c"v@:@@@@?",
+            ),
             (
                 "URLSession:dataTask:didReceiveData:\0",
                 std::mem::transmute::<unsafe extern "C" fn(Id, Sel, Id, Id, Id), Imp>(
@@ -364,32 +389,65 @@ fn delegate_class() -> Option<Id> {
     }
 }
 
+/// Call the completion handler of a delegate method with one integer argument.
+///
+/// # Safety
+///
+/// `handler` is nil or a block that takes one argument of the size of `isize`.
+unsafe fn call_handler(handler: Id, argument: isize) {
+    if handler.is_null() {
+        return;
+    }
+    // SAFETY: the invoke function of a block follows its header (isa, flags, reserved).
+    unsafe {
+        let invoke = *handler
+            .cast::<u8>()
+            .add(16)
+            .cast::<unsafe extern "C" fn(Id, isize)>();
+        invoke(handler, argument);
+    }
+}
+
+/// Give a streamed task its status and headers, and take the body.
+unsafe extern "C" fn did_receive_response(_: Id, _: Sel, _: Id, task: Id, _: Id, handler: Id) {
+    guarded(|| {
+        // SAFETY: Foundation passes a live task.
+        let id = unsafe { task_id(task) };
+        if let Some(Entry::Stream { head, .. }) = tasks().as_mut().and_then(|all| all.get_mut(&id))
+            && let Some(head) = head.take()
+        {
+            // SAFETY: the task has its response now.
+            let _ = head.send(unsafe { response_head(task) });
+        }
+    });
+    // `NSURLSessionResponseAllow`. The handler runs also after a panic, so the task goes on.
+    // SAFETY: the handler takes an `NSURLSessionResponseDisposition`.
+    unsafe { call_handler(handler, 1) };
+}
+
 unsafe extern "C" fn did_receive_data(_: Id, _: Sel, _: Id, task: Id, data: Id) {
     guarded(|| {
         // SAFETY: Foundation passes a live task and data.
         let (id, bytes) = unsafe { (task_id(task), rust_bytes(data)) };
-        if let Some(Entry::Http { body, .. }) = tasks().as_mut().and_then(|all| all.get_mut(&id)) {
-            body.extend_from_slice(&bytes);
+        match tasks().as_mut().and_then(|all| all.get_mut(&id)) {
+            Some(Entry::Http { body, .. }) => body.extend_from_slice(&bytes),
+            // The push and the suspend hold the task table lock (`macos_http::StreamBody`).
+            Some(Entry::Stream { body, task, .. }) => {
+                if body.push(bytes) == Flow::Pause {
+                    // SAFETY: the task is live; a suspended task reads nothing more from
+                    // its connection until it resumes.
+                    unsafe { msg![task.id(), "suspend"; ()] };
+                }
+            }
+            _ => {}
         }
     });
 }
 
 /// Refuse every redirect: the task completes with the redirect response.
 unsafe extern "C" fn will_redirect(_: Id, _: Sel, _: Id, _: Id, _: Id, _: Id, handler: Id) {
-    guarded(|| {
-        if handler.is_null() {
-            return;
-        }
-        // SAFETY: `handler` is a block that takes one `NSURLRequest`; its invoke function
-        // follows the block header.
-        unsafe {
-            let invoke = *handler
-                .cast::<u8>()
-                .add(16)
-                .cast::<unsafe extern "C" fn(Id, Id)>();
-            invoke(handler, std::ptr::null_mut());
-        }
-    });
+    // SAFETY: `handler` takes one `NSURLRequest`, which is pointer-sized; nil refuses.
+    guarded(|| unsafe { call_handler(handler, 0) });
 }
 
 unsafe extern "C" fn did_complete(_: Id, _: Sel, _: Id, task: Id, error: Id) {
@@ -405,6 +463,22 @@ unsafe extern "C" fn did_complete(_: Id, _: Sel, _: Id, task: Id, error: Id) {
                     Err(ByteHttpError::Network)
                 };
                 let _ = done.send(response);
+            }
+            Some(Entry::Stream { head, body, .. }) => {
+                if let Some(head) = head {
+                    let response = if error.is_null() {
+                        // SAFETY: a completed data task has its response, or nil.
+                        unsafe { response_head(task) }
+                    } else {
+                        Err(ByteHttpError::Network)
+                    };
+                    let _ = head.send(response);
+                }
+                body.finish(if error.is_null() {
+                    Ok(())
+                } else {
+                    Err(ByteHttpError::Network)
+                });
             }
             Some(Entry::Socket { events, .. }) => {
                 let reason = if error.is_null() {
@@ -431,7 +505,18 @@ unsafe extern "C" fn did_open(_: Id, _: Sel, _: Id, task: Id, _: Id) {
 
 /// The status, the headers (with lowercase names), and the body of a completed data task.
 unsafe fn http_response(task: Id, body: Vec<u8>) -> Result<RawHttpResponse, ByteHttpError> {
-    // SAFETY: `task` is a completed `NSURLSessionDataTask`; its response is an
+    // SAFETY: the caller passes a completed data task.
+    let (status, headers) = unsafe { response_head(task) }?;
+    Ok(RawHttpResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+/// The status and the headers of a data task that has its response.
+unsafe fn response_head(task: Id) -> Result<Head, ByteHttpError> {
+    // SAFETY: `task` is an `NSURLSessionDataTask` with its response; the response is an
     // `NSHTTPURLResponse` for an HTTP URL, and the header dictionary maps strings to strings.
     unsafe {
         let response: Id = msg![task, "response"; Id];
@@ -452,11 +537,8 @@ unsafe fn http_response(task: Id, body: Vec<u8>) -> Result<RawHttpResponse, Byte
                 headers.push((name.to_ascii_lowercase(), value));
             }
         }
-        Ok(RawHttpResponse {
-            status: u16::try_from(status).map_err(|_| ByteHttpError::Network)?,
-            headers,
-            body,
-        })
+        let status = u16::try_from(status).map_err(|_| ByteHttpError::Network)?;
+        Ok((status, headers))
     }
 }
 

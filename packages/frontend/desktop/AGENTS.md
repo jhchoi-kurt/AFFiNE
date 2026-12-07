@@ -27,7 +27,7 @@ On native desktop the file vault serializes generation checks with one file lock
 
 ## Collaboration surfaces
 
-The composition root attaches optional collaboration ports (`DesktopCollabPorts`) for `WorkspaceMembersPort`, `DocPublicationPort`, `DocHistoryPort`, `DesktopLocalCopyHost`, and `PublicDocReader`.
+The composition root attaches optional collaboration ports (`DesktopCollabPorts`) for `WorkspaceMembersPort`, `DocPublicationPort`, `DocHistoryPort`, `DesktopLocalCopyHost`, and `PublicDocReader`. It also attaches `stream_ports` (`StreamPorts`), which makes a `ByteStreamPort` for each caller. The shell uses no stream itself: an app root reads the maker with `WindowContributions::stream_ports`.
 
 - `settings_modal/members.rs` and `cloud/{members_ops.rs,leave_ops.rs}` manage paginated workspace members, email invitations, TTL invite links, role updates, ownership transfer, member removal, and leave-workspace unsynced-edit guards scoped strictly by `(AccountScope, workspace_id)` with globally unique local copy IDs.
 - `views_extra/invite_modal.rs` and `cloud/invite_ops.rs` handle signed-out invite prompts (`A workspace on <host>`), automatic preview resumption after sign-in, and all invite acceptance outcomes.

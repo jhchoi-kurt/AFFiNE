@@ -64,7 +64,7 @@ impl Drop for Closing {
 fn live_task(id: u64) -> Option<Owned> {
     match tasks().as_ref()?.get(&id)? {
         Entry::Socket { task, .. } => Some(task.clone()),
-        Entry::Http { .. } => None,
+        Entry::Http { .. } | Entry::Stream { .. } => None,
     }
 }
 

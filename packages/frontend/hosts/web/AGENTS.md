@@ -16,6 +16,10 @@ Quick Search of the Workbench asks `searchBlocks(workspaceId, query)` of the des
 - A cloud workspace has the shell workspace ID `cloud-<hash>` (`cloud_shell_workspace_id`) and searches the replica store that `desktop/cloud.js` opened for that ID, with the remote workspace ID as its root document. Without an open replica it has no store to search.
 - `searchBlocks` never rejects: without Web Workers, when the worker cannot load its module, or when a search fails, it resolves `null` and Quick Search shows title results only.
 
+## Cloud transport
+
+`createWebHttpTransport` gives `request` for complete responses and `openStream` for streamed ones. Both send same-origin requests only and follow no redirect. A transport with a credentials mode strips the credential headers of the caller. `openStream` returns `{ head, read, cancel }` at once. `head` resolves with the status and the headers, `read()` resolves each body chunk as it arrives and `null` at the end, and `cancel()` aborts the fetch, also before `head` resolves. A stream has no time limit.
+
 ## Storage invariants
 
 - Keep the database name of a local space `local:${type}:${id}` (the `0.27.5` name). A cloud space with an `account` uses `${flavour}@${formatAccountScope(account)}:${type}:${id}`, so two servers or two users never share a database. The scope holds the canonical origin (lower-case scheme and host, no default port) and the user ID.

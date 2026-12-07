@@ -1,33 +1,72 @@
 //! HTTP over the system `NSURLSession`: TLS with the trust roots, proxies, and HTTP/2 of the
 //! system.
 //!
-//! The session sends no cookies and follows no redirect. A dropped request cancels its task.
+//! The session sends no cookies and follows no redirect. A dropped request or stream cancels
+//! its task.
 
-use futures::channel::oneshot;
+use std::sync::Arc;
+
+use affine_client::remote::{ByteStream, ChunkSource, RemoteFuture};
+use futures::{channel::oneshot, future::poll_fn};
 
 use super::{
     macos_objc::{
         Entry, Id, Owned, autoreleased, insert_task, msg, ns_data, ns_string, remove_task, session,
-        task_id, url_request,
+        task_id, tasks, url_request,
     },
-    transport::{ByteHttp, ByteHttpError, ByteHttpFuture, ByteRequest},
+    transport::{
+        ByteHttp, ByteHttpError, ByteHttpFuture, ByteRequest, ByteStreamFuture, ChunkQueue, Flow,
+        remote_error,
+    },
 };
 
 pub struct UrlSessionHttp;
 
-/// Cancels the task of a request that its caller dropped before the response.
+/// Cancels the task of a request or a stream that its caller dropped.
 struct Running(u64);
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if let Some(Entry::Http { task, .. }) = remove_task(self.0) {
+        if let Some(entry) = remove_task(self.0) {
             // SAFETY: the task is live; a cancel releases what the session keeps for it.
-            autoreleased(|| unsafe { msg![task.id(), "cancel"; ()] });
+            autoreleased(|| unsafe { msg![entry.task().id(), "cancel"; ()] });
         }
     }
 }
 
-fn start(request: ByteRequest) -> Result<(Running, oneshot::Receiver<HttpResult>), ByteHttpError> {
+/// The body of a streamed response. A take that drains a paused queue resumes the task.
+///
+/// The take and the resume run under the task table lock, as the push and the suspend of the
+/// delegate do, so a resume never overtakes the suspend that it answers.
+struct StreamBody {
+    running: Running,
+    queue: Arc<ChunkQueue>,
+}
+
+impl ChunkSource for StreamBody {
+    fn next_chunk(&mut self) -> RemoteFuture<'_, Option<Vec<u8>>> {
+        Box::pin(async move {
+            poll_fn(|cx| {
+                let all = tasks();
+                let (chunk, flow) = std::task::ready!(self.queue.poll_take(cx));
+                if flow == Flow::Resume
+                    && let Some(entry) = all.as_ref().and_then(|all| all.get(&self.running.0))
+                {
+                    // SAFETY: the task is live; a resume of a suspended task reads on.
+                    autoreleased(|| unsafe { msg![entry.task().id(), "resume"; ()] });
+                }
+                std::task::Poll::Ready(chunk.map_err(remote_error))
+            })
+            .await
+        })
+    }
+}
+
+/// Make and start the task of `request`, with the entry that `entry` makes from the task.
+fn start_task(
+    request: ByteRequest,
+    entry: impl FnOnce(Owned) -> Entry,
+) -> Result<Running, ByteHttpError> {
     let unsupported = || ByteHttpError::Unsupported("This URL cannot be reached.".into());
     if !(request.url.starts_with("https://") || request.url.starts_with("http://")) {
         return Err(unsupported());
@@ -54,31 +93,43 @@ fn start(request: ByteRequest) -> Result<(Running, oneshot::Receiver<HttpResult>
             ])
             .ok_or(ByteHttpError::Network)?;
             let id = task_id(task.id());
-            let (done, received) = oneshot::channel();
-            insert_task(
-                id,
-                Entry::Http {
-                    task: task.clone(),
-                    body: Vec::new(),
-                    done,
-                },
-            );
+            insert_task(id, entry(task.clone()));
             msg![task.id(), "resume"; ()];
-            Ok((Running(id), received))
+            Ok(Running(id))
         }
     })
 }
 
-type HttpResult = Result<affine_compat_v027::http::RawHttpResponse, ByteHttpError>;
-
 impl ByteHttp for UrlSessionHttp {
     fn send(&self, request: ByteRequest) -> ByteHttpFuture {
-        let started = start(request);
+        let (done, received) = oneshot::channel();
+        let started = start_task(request, |task| Entry::Http {
+            task,
+            body: Vec::new(),
+            done,
+        });
         Box::pin(async move {
-            let (running, received) = started?;
+            let running = started?;
             let response = received.await.map_err(|_| ByteHttpError::Network)?;
             drop(running);
             response
+        })
+    }
+
+    fn open_stream(&self, request: ByteRequest) -> ByteStreamFuture {
+        let (head, received) = oneshot::channel();
+        let queue = Arc::new(ChunkQueue::default());
+        let body = queue.clone();
+        let started = start_task(request, |task| Entry::Stream {
+            task,
+            head: Some(head),
+            body,
+        });
+        Box::pin(async move {
+            let running = started?;
+            let (status, headers) = received.await.map_err(|_| ByteHttpError::Network)??;
+            let body = StreamBody { running, queue };
+            Ok(ByteStream::new(status, headers, Box::new(body)))
         })
     }
 }
@@ -243,6 +294,11 @@ mod tests {
         assert_eq!(requests.recv().expect("request").line, "GET /hang HTTP/1.1");
         drop(sent);
         assert_eq!(requests.recv().expect("close").line, "closed");
+    }
+
+    #[test]
+    fn url_session_streams_chunks_cancels_on_drop_and_keeps_error_and_redirect_statuses() {
+        crate::cloud::stream_tests::check_streaming(&UrlSessionHttp);
     }
 
     #[test]

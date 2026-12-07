@@ -14,6 +14,7 @@ mod probe;
 mod public_reader;
 mod publication;
 mod session;
+mod stream;
 
 use std::{
     future::Future,
@@ -60,6 +61,7 @@ pub use session::{
     CaptchaProof, LoginExchange, LoginMethod, LoginPreflight, OAuthStart, RefreshAttempt,
     RefreshCredential, SessionCredentials, SessionGrant, SessionInfo, SessionPort,
 };
+pub use stream::{ByteStream, ByteStreamPort, ChunkSource, StreamMethod, StreamRequest};
 
 pub type RemoteResult<T> = Result<T, RemoteError>;
 pub type RemoteFuture<'a, T> = Pin<Box<dyn Future<Output = RemoteResult<T>> + 'a>>;

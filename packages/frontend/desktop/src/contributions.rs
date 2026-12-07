@@ -7,7 +7,7 @@ use affine_store::AccountScope;
 use ui::{AnyView, App};
 use ui_tokens::icons::IconDef;
 
-use crate::{DesktopShellView, DocInspectorTab};
+use crate::{DesktopShellView, DocInspectorTab, cloud::StreamPorts};
 
 /// The start of every contributed ID, so that it never names a built-in element.
 pub const CONTRIBUTED_ID_PREFIX: &str = "contrib.";
@@ -62,6 +62,12 @@ impl WindowContributions<'_> {
         let tabs = &mut self.shell.contributions.tabs;
         tabs.retain(|(known, _)| known.id != tab.id);
         tabs.push((tab, None));
+    }
+
+    /// The maker of streamed-response ports of the signed-in accounts, or `None` when the host
+    /// attached none. A tab keeps it and makes a port when it opens a stream.
+    pub fn stream_ports(&self) -> Option<StreamPorts> {
+        self.shell.collab_runtime.stream_ports.clone()
     }
 }
 
@@ -289,5 +295,83 @@ mod tests {
             doc_id: first,
         };
         assert_eq!(last, expected);
+    }
+
+    thread_local! {
+        static STREAM_PORTS: RefCell<Option<StreamPorts>> = const { RefCell::new(None) };
+        static MADE_PORTS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct NoStreams;
+
+    impl affine_client::remote::ByteStreamPort for NoStreams {
+        fn open_stream<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: affine_client::remote::StreamRequest,
+        ) -> affine_client::remote::RemoteFuture<'a, affine_client::remote::ByteStream> {
+            Box::pin(async { Err(affine_client::remote::RemoteError::ReadOnly) })
+        }
+    }
+
+    fn keep_stream_ports(slots: &mut WindowContributions<'_>) {
+        STREAM_PORTS.with(|kept| *kept.borrow_mut() = slots.stream_ports());
+    }
+
+    #[test]
+    fn window_contributions_give_the_stream_ports_that_the_host_attached() {
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (_, app, handle, _) = open_test_shell(state, 1280, 800);
+        let configured = || {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| shell.configure(keep_stream_ports))
+                    .unwrap()
+            });
+            STREAM_PORTS.with(|kept| kept.borrow_mut().take())
+        };
+        assert!(configured().is_none());
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let ports: StreamPorts = Rc::new(|| {
+                        MADE_PORTS.with(|made| made.set(made.get() + 1));
+                        Box::new(NoStreams)
+                    });
+                    shell.attach_collab_ports(
+                        crate::cloud::DesktopCollabPorts {
+                            stream_ports: Some(ports),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                })
+                .unwrap()
+        });
+        let ports = configured().expect("stream ports");
+        let scope = AccountScope {
+            origin: affine_store::CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+            user_id: "alice".into(),
+        };
+        let request = affine_client::remote::StreamRequest {
+            method: affine_client::remote::StreamMethod::Get,
+            path: "/".into(),
+            headers: Vec::new(),
+            body: None,
+        };
+        // Each call makes a port of its own, which opens through the port of the host.
+        for made in 1..=2 {
+            let mut port = ports();
+            let mut opened = port.open_stream(&scope, request.clone());
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            let std::task::Poll::Ready(opened) = opened.as_mut().poll(&mut cx) else {
+                panic!("the port answers at once");
+            };
+            assert_eq!(
+                opened.err(),
+                Some(affine_client::remote::RemoteError::ReadOnly)
+            );
+            assert_eq!(MADE_PORTS.with(Cell::get), made);
+        }
     }
 }

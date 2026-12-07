@@ -35,55 +35,72 @@ export function createWebHttpTransport({
   document = globalThis.document,
   credentialsMode,
 } = {}) {
+  /** Check a request and give its `fetch` arguments, or `null` for another account. */
+  function prepare({
+    url,
+    method = 'GET',
+    headers,
+    body,
+    credentials = 'same-origin',
+    accountId,
+  }) {
+    if (!['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'].includes(method)) {
+      throw new TypeError('Unsupported HTTP method');
+    }
+    if (method === 'HEAD' && body != null) {
+      throw new TypeError('A HEAD request has no body');
+    }
+    if (
+      (credentials !== 'same-origin' && credentials !== 'omit') ||
+      (credentialsMode && credentialsMode !== credentials)
+    ) {
+      throw new TypeError('Unsupported HTTP credentials mode');
+    }
+    if (
+      body != null &&
+      !(body instanceof ArrayBuffer || body instanceof Uint8Array)
+    ) {
+      throw new TypeError('Expected a byte buffer');
+    }
+    const endpoint = sameOriginUrl(url, origin);
+    if (credentialsMode) {
+      headers = new Headers(headers);
+      for (const name of ['authorization', 'cookie', 'x-affine-csrf-token']) {
+        headers.delete(name);
+      }
+      if (credentials === 'same-origin') {
+        if (
+          accountId &&
+          readCookieValue('affine_user_id', document) !== accountId
+        ) {
+          return null;
+        }
+        if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+          const csrf = readCookieValue('affine_csrf_token', document);
+          if (csrf) headers.set('x-affine-csrf-token', csrf);
+        }
+      }
+    }
+    return {
+      endpoint,
+      init: {
+        method,
+        headers,
+        body,
+        credentials,
+        mode: 'same-origin',
+        redirect: 'error',
+        cache: 'no-store',
+      },
+    };
+  }
+
   return {
-    async request({
-      url,
-      method = 'GET',
-      headers,
-      body,
-      credentials = 'same-origin',
-      signal,
-      accountId,
-    }) {
-      if (
-        !['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'].includes(method)
-      ) {
-        throw new TypeError('Unsupported HTTP method');
-      }
-      if (method === 'HEAD' && body != null) {
-        throw new TypeError('A HEAD request has no body');
-      }
-      if (
-        (credentials !== 'same-origin' && credentials !== 'omit') ||
-        (credentialsMode && credentialsMode !== credentials)
-      ) {
-        throw new TypeError('Unsupported HTTP credentials mode');
-      }
-      if (
-        body != null &&
-        !(body instanceof ArrayBuffer || body instanceof Uint8Array)
-      ) {
-        throw new TypeError('Expected a byte buffer');
-      }
-      const endpoint = sameOriginUrl(url, origin);
-      if (credentialsMode) {
-        headers = new Headers(headers);
-        for (const name of ['authorization', 'cookie', 'x-affine-csrf-token']) {
-          headers.delete(name);
-        }
-        if (credentials === 'same-origin') {
-          if (
-            accountId &&
-            readCookieValue('affine_user_id', document) !== accountId
-          ) {
-            return { status: 401, headers: [], body: new Uint8Array() };
-          }
-          if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
-            const csrf = readCookieValue('affine_csrf_token', document);
-            if (csrf) headers.set('x-affine-csrf-token', csrf);
-          }
-        }
-      }
+    async request(options) {
+      const prepared = prepare(options);
+      if (!prepared)
+        return { status: 401, headers: [], body: new Uint8Array() };
+      const { signal } = options;
       const timeout =
         credentialsMode === 'same-origin' && !signal
           ? new AbortController()
@@ -92,14 +109,8 @@ export function createWebHttpTransport({
         ? setTimeout(() => timeout.abort(), 15_000)
         : undefined;
       try {
-        const response = await fetchImpl(endpoint, {
-          method,
-          headers,
-          body,
-          credentials,
-          mode: 'same-origin',
-          redirect: 'error',
-          cache: 'no-store',
+        const response = await fetchImpl(prepared.endpoint, {
+          ...prepared.init,
           signal: signal ?? timeout?.signal,
         });
         return {
@@ -110,6 +121,47 @@ export function createWebHttpTransport({
       } finally {
         if (timeout) clearTimeout(timer);
       }
+    },
+    /**
+     * Send a request and give its body as it arrives. `head` resolves with the status and the
+     * headers, `read()` resolves the next chunk, or `null` after the last one, and `cancel()`
+     * aborts the transfer, also before `head` resolves. The response has no time limit.
+     */
+    openStream(options) {
+      const prepared = prepare(options);
+      if (!prepared) {
+        return {
+          head: Promise.resolve({ status: 401, headers: [] }),
+          read: async () => null,
+          cancel() {},
+        };
+      }
+      const abort = new AbortController();
+      let reader = null;
+      const head = fetchImpl(prepared.endpoint, {
+        ...prepared.init,
+        signal: abort.signal,
+      }).then(response => {
+        reader = response.body?.getReader() ?? null;
+        return { status: response.status, headers: [...response.headers] };
+      });
+      // A caller that cancels before the head does not wait for it.
+      head.catch(() => {});
+      return {
+        head,
+        async read() {
+          await head;
+          if (!reader) return null;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) return null;
+            if (value.byteLength > 0) return value;
+          }
+        },
+        cancel() {
+          abort.abort();
+        },
+      };
     },
     readCookie: name => readCookieValue(name, document),
   };

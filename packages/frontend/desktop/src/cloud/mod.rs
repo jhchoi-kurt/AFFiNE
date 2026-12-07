@@ -30,7 +30,7 @@ pub mod web_replica;
 pub use collab::{
     DesktopCollabPorts, DesktopCollabState, DesktopCopyBlobs, DesktopLocalCopyHost,
     HistoryModalState, HistoryTab, InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice,
-    MembersPanelState, SharePublishState,
+    MembersPanelState, SharePublishState, StreamPorts,
 };
 pub use controller::{DesktopCloud, DesktopCloudHost, DesktopCloudServices, DesktopSignInAction};
 pub use deployment::DesktopReleaseChannel;

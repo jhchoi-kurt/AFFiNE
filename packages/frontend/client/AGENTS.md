@@ -9,6 +9,7 @@ This crate belongs to the client Cargo workspace rooted at `packages/frontend/Ca
 - Define remote session, catalog, document, blob, member, publication, and history ports in `remote/`.
   The public document reader takes a public address and reads without account credentials.
   A host supplies the document peer. Keep legacy wire formats and HTTP code out of this crate.
+  `ByteStreamPort` opens a streamed response at a path on the server of one account, with the credentials of that account only. A status outside 2xx is an error, and the port follows no redirect. The `ByteStream` holds no borrow of the port, and dropping it stops the transfer.
 - Remain strictly device-neutral: never import `ui::Window`, view elements, or mobile-only shell concepts.
 - Enforce `F3`: only `HostKind::Native` allows adding cross-origin self-hosted servers; `HostKind::Web` rejects self-hosted server addition.
   `ServerRegistry` takes a `PlatformKind`. A self-hosted endpoint is an HTTP or HTTPS origin without user information.

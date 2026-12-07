@@ -4,12 +4,19 @@
 //! A transport sends no cookies and follows no redirects. The composition root picks the
 //! implementation; tests give scripted ones.
 
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{
+    collections::VecDeque,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context, Poll, Waker},
+};
 
-use affine_client::remote::{RemoteError, RemoteFuture};
+use affine_client::remote::{ByteStream, RemoteError, RemoteFuture};
 use affine_compat_v027::{
     api_client::ApiHttpMethod,
     http::{RawHttpRequest, RawHttpResponse, RawHttpTransport},
+    stream::RawStreamTransport,
 };
 use affine_store::CanonicalOrigin;
 use futures::channel::mpsc::UnboundedSender;
@@ -37,9 +44,109 @@ pub enum ByteHttpError {
 pub type ByteHttpFuture =
     Pin<Box<dyn Future<Output = Result<RawHttpResponse, ByteHttpError>> + Send>>;
 
+/// The response of [`ByteHttp::open_stream`]: its status and headers, before the body.
+pub type ByteStreamFuture = Pin<Box<dyn Future<Output = Result<ByteStream, ByteHttpError>>>>;
+
 /// Send one HTTP request and read the complete response.
 pub trait ByteHttp: Send + Sync + 'static {
     fn send(&self, request: ByteRequest) -> ByteHttpFuture;
+
+    /// Send one HTTP request and give the response body in chunks as they arrive. Dropping
+    /// the future or the stream stops the transfer.
+    fn open_stream(&self, request: ByteRequest) -> ByteStreamFuture {
+        let _ = request;
+        Box::pin(async {
+            Err(ByteHttpError::Unsupported(
+                "This transport cannot stream.".into(),
+            ))
+        })
+    }
+}
+
+/// The chunks that a transport received and the consumer did not take yet.
+///
+/// A push past [`ChunkQueue::HIGH`] buffered bytes asks the producer to pause; a take that
+/// brings a paused queue down to [`ChunkQueue::LOW`] bytes asks it to go on. So the buffer of
+/// a slow consumer stays bounded.
+#[derive(Default)]
+pub struct ChunkQueue(Mutex<QueueState>);
+
+#[derive(Default)]
+struct QueueState {
+    chunks: VecDeque<Vec<u8>>,
+    bytes: usize,
+    paused: bool,
+    end: Option<Result<(), ByteHttpError>>,
+    waker: Option<Waker>,
+}
+
+/// What the producer must do after a queue operation.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Flow {
+    Keep,
+    Pause,
+    Resume,
+}
+
+impl ChunkQueue {
+    pub const HIGH: usize = 1024 * 1024;
+    pub const LOW: usize = 256 * 1024;
+
+    fn state(&self) -> std::sync::MutexGuard<'_, QueueState> {
+        self.0.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Add a received chunk.
+    pub fn push(&self, chunk: Vec<u8>) -> Flow {
+        let mut state = self.state();
+        if state.end.is_some() || chunk.is_empty() {
+            return Flow::Keep;
+        }
+        state.bytes += chunk.len();
+        state.chunks.push_back(chunk);
+        if let Some(waker) = state.waker.take() {
+            waker.wake();
+        }
+        if state.bytes > Self::HIGH && !state.paused {
+            state.paused = true;
+            return Flow::Pause;
+        }
+        Flow::Keep
+    }
+
+    /// End the body: `Ok` after the last chunk, or the error of the transfer.
+    pub fn finish(&self, end: Result<(), ByteHttpError>) {
+        let mut state = self.state();
+        state.end.get_or_insert(end);
+        if let Some(waker) = state.waker.take() {
+            waker.wake();
+        }
+    }
+
+    /// Take the next chunk, `None` at the end of the body.
+    pub fn poll_take(
+        &self,
+        cx: &mut Context<'_>,
+    ) -> Poll<(Result<Option<Vec<u8>>, ByteHttpError>, Flow)> {
+        let mut state = self.state();
+        if let Some(chunk) = state.chunks.pop_front() {
+            state.bytes -= chunk.len();
+            let flow = if state.paused && state.bytes <= Self::LOW {
+                state.paused = false;
+                Flow::Resume
+            } else {
+                Flow::Keep
+            };
+            return Poll::Ready((Ok(Some(chunk)), flow));
+        }
+        match &state.end {
+            Some(end) => Poll::Ready((end.clone().map(|()| None), Flow::Keep)),
+            None => {
+                state.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
 }
 
 /// A frame or a state change of one socket.
@@ -90,6 +197,10 @@ impl ByteHttp for ByScheme<Arc<dyn ByteHttp>> {
     fn send(&self, request: ByteRequest) -> ByteHttpFuture {
         self.pick(&request.url).send(request)
     }
+
+    fn open_stream(&self, request: ByteRequest) -> ByteStreamFuture {
+        self.pick(&request.url).open_stream(request)
+    }
 }
 
 impl ByteSocket for ByScheme<Arc<dyn ByteSocket>> {
@@ -128,23 +239,44 @@ fn method_name(method: ApiHttpMethod) -> &'static str {
 #[derive(Clone)]
 pub struct NativeHttp(pub Arc<dyn ByteHttp>);
 
+fn byte_request(request: RawHttpRequest) -> ByteRequest {
+    ByteRequest {
+        method: method_name(request.method),
+        url: request.url,
+        headers: request.headers,
+        body: request.body,
+    }
+}
+
+pub(crate) fn remote_error(error: ByteHttpError) -> RemoteError {
+    match error {
+        ByteHttpError::Network => RemoteError::TransientNetwork,
+        ByteHttpError::Unsupported(reason) => RemoteError::Protocol(reason),
+    }
+}
+
 impl RawHttpTransport for NativeHttp {
     fn send(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, RawHttpResponse> {
-        let sent = self.0.send(ByteRequest {
-            method: method_name(request.method),
-            url: request.url,
-            headers: request.headers,
-            body: request.body,
-        });
+        let sent = self.0.send(byte_request(request));
         Box::pin(async move {
-            let response = sent.await.map_err(|error| match error {
-                ByteHttpError::Network => RemoteError::TransientNetwork,
-                ByteHttpError::Unsupported(reason) => RemoteError::Protocol(reason),
-            })?;
+            let response = sent.await.map_err(remote_error)?;
             if response.status < 100 {
                 return Err(RemoteError::TransientNetwork);
             }
             Ok(response)
+        })
+    }
+}
+
+impl RawStreamTransport for NativeHttp {
+    fn open_stream(&mut self, request: RawHttpRequest) -> RemoteFuture<'_, ByteStream> {
+        let opened = self.0.open_stream(byte_request(request));
+        Box::pin(async move {
+            let stream = opened.await.map_err(remote_error)?;
+            if stream.status < 100 {
+                return Err(RemoteError::TransientNetwork);
+            }
+            Ok(stream)
         })
     }
 }
@@ -266,5 +398,41 @@ mod tests {
             assert_eq!(socket_url(&origin), url);
             assert!(origin.matches_transport_endpoint(url));
         }
+    }
+
+    #[test]
+    fn a_chunk_queue_pauses_above_high_resumes_at_low_and_ends_after_its_chunks() {
+        let waker = futures::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        let queue = ChunkQueue::default();
+        let quarter = ChunkQueue::LOW;
+        assert!(queue.poll_take(&mut cx).is_pending());
+        // Four quarters reach HIGH; the fifth goes past it and pauses the producer once.
+        let pushed: Vec<Flow> = (0..6).map(|_| queue.push(vec![0; quarter])).collect();
+        use Flow::*;
+        assert_eq!(pushed, [Keep, Keep, Keep, Keep, Pause, Keep]);
+        queue.finish(Err(ByteHttpError::Network));
+        // Bytes left after each take: 5, 4, 3, 2, 1, 0 quarters. One quarter is LOW.
+        let taken: Vec<Flow> = (0..6)
+            .map(|_| match queue.poll_take(&mut cx) {
+                Poll::Ready((Ok(Some(chunk)), flow)) if chunk.len() == quarter => flow,
+                _ => panic!("chunk"),
+            })
+            .collect();
+        assert_eq!(taken, [Keep, Keep, Keep, Keep, Resume, Keep]);
+        // The error comes after the chunks that arrived before it, and stays.
+        for _ in 0..2 {
+            assert!(matches!(
+                queue.poll_take(&mut cx),
+                Poll::Ready((Err(ByteHttpError::Network), Keep))
+            ));
+        }
+        let ended = ChunkQueue::default();
+        ended.finish(Ok(()));
+        assert_eq!(ended.push(vec![1]), Keep);
+        assert!(matches!(
+            ended.poll_take(&mut cx),
+            Poll::Ready((Ok(None), Keep))
+        ));
     }
 }
