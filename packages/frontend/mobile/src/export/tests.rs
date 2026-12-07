@@ -393,3 +393,70 @@ fn export_generation_rejects_reentry_and_results_from_old_pages_modes_or_account
     assert!(!export.accepts(first, Some(&scope)));
     assert!(export.accepts(second, Some(&scope)));
 }
+
+#[test]
+fn export_format_png_metadata_gate_and_capture_error_labels() {
+    assert_eq!(
+        ExportFormat::ALL,
+        [ExportFormat::Markdown, ExportFormat::Png, ExportFormat::Pdf]
+    );
+    assert_eq!(ExportFormat::Png.extension(), "png");
+    assert_eq!(ExportFormat::Png.label(), "PNG");
+    assert_eq!(ExportFormat::Png.id(), "mobile.sheet.export.png");
+    assert_eq!(
+        filename("  My / Spec: #1  ", ExportFormat::Png),
+        "My _ Spec_ #1.png"
+    );
+    assert_eq!(filename("..", ExportFormat::Png), "untitled.png");
+
+    let wire = super::ExportPayload {
+        generation: 42,
+        filename: "doc.png".into(),
+        format: ExportFormat::Png,
+        bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
+    }
+    .into_host_bytes();
+    assert_eq!(&wire[..8], &42_u64.to_be_bytes());
+    assert_eq!(wire[8], 7);
+    assert_eq!(&wire[9..16], b"doc.png");
+    assert_eq!(&wire[16..], b"\x89PNG\r\n\x1a\n");
+
+    let mut state =
+        seed_showcase_state(MobileLocale::En, ui_tokens::ThemeMode::Light, "2026-11-28");
+    assert_eq!(
+        state.export_formats().collect::<Vec<_>>(),
+        [ExportFormat::Markdown, ExportFormat::Pdf]
+    );
+    state.export.supports_image = true;
+    assert_eq!(
+        state.export_formats().collect::<Vec<_>>(),
+        [ExportFormat::Markdown, ExportFormat::Png, ExportFormat::Pdf]
+    );
+
+    let strings = MobileLocale::En.strings();
+    for (capture_err, expected_label) in [
+        (
+            playground::CaptureError::EmptyDocument,
+            strings.export_empty,
+        ),
+        (
+            playground::CaptureError::EmptyCanvas,
+            strings.export_canvas_empty,
+        ),
+        (
+            playground::CaptureError::DragInProgress,
+            strings.export_drag_in_progress,
+        ),
+        (
+            playground::CaptureError::CaptureLimitExceeded,
+            strings.export_capture_limit,
+        ),
+        (
+            playground::CaptureError::Unsupported,
+            strings.export_capture_unavailable,
+        ),
+    ] {
+        let export_err = super::ExportError::from(capture_err);
+        assert_eq!(export_err.label(strings), expected_label);
+    }
+}

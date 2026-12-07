@@ -1,5 +1,6 @@
 use ui::{
-    Context, Direction, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
+    Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, div, px,
 };
 use ui_tokens::icons;
 
@@ -9,7 +10,10 @@ use crate::{
     strings::MobileStrings,
 };
 
-use super::{A11yBoundsMap, MobilePalette, MobileShellView, sheet_actions::action_row};
+use super::{
+    A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
+    sheet_actions::action_row,
+};
 
 #[derive(Default)]
 pub(super) struct NativeExport {
@@ -167,13 +171,17 @@ impl MobileShellView {
                     return;
                 }
                 match result {
-                    Ok(bytes) => {
+                    Ok(bytes) if !bytes.is_empty() => {
                         shell.native_export.ready = Some(ExportPayload {
                             generation,
                             filename,
                             format,
                             bytes,
                         })
+                    }
+                    Ok(_) => {
+                        shell.state.export.reset();
+                        shell.state.export.message = Some(ExportError::EmptyDocument);
                     }
                     Err(error) => {
                         shell.state.export.reset();
@@ -237,12 +245,22 @@ pub(super) fn render_sheet(
     if let Some(message) = state.export_status(strings) {
         content = content.child(
             div()
+                .id("mobile.sheet.export.status")
+                .snapshot("mobile.sheet.export.status", Some("mobile.sheet.panel"))
+                .relative()
+                .w_full()
+                .px(px(4.0))
                 .text_size(px(14.0))
                 .text_color(if state.export.busy() {
                     palette.text_secondary
                 } else {
                     palette.danger
                 })
+                .align_start_for(dir)
+                .child(a11y_bounds_probe(
+                    "mobile.sheet.export.status",
+                    a11y_bounds.clone(),
+                ))
                 .child(message),
         );
     }

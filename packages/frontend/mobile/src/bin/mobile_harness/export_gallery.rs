@@ -25,30 +25,39 @@ pub(super) fn run(args: GalleryArgs) -> Result<()> {
             }));
         })?;
         session.draw();
-        for (id, shot) in [
-            ("mobile.page.more_btn", "menu"),
-            ("mobile.sheet.doc_action.export", "panel"),
-        ] {
-            let opened = session.update_view(|shell, cx| {
-                shell.perform_a11y_action(id, MobileA11yAction::Activate, cx)
-            })?;
-            ensure!(opened, "Could not activate {id}.");
-            session.platform.advance_clock(Duration::from_millis(500));
-            session.render_png(
-                &args.out_dir.join(format!("export-{shot}-{name}.png")),
-                args.fast_png,
-            )?;
-        }
-        let markdown = session.update_view(|shell, cx| {
-            for id in [
-                "mobile.sheet.export.markdown",
-                "mobile.sheet.export.pdf",
-                "mobile.sheet.done_btn",
-            ] {
+        let opened_menu = session.update_view(|shell, cx| {
+            shell.perform_a11y_action("mobile.page.more_btn", MobileA11yAction::Activate, cx)
+        })?;
+        ensure!(opened_menu, "Could not activate mobile.page.more_btn.");
+        session.platform.advance_clock(Duration::from_millis(500));
+        session.render_png(
+            &args.out_dir.join(format!("export-menu-{name}.png")),
+            args.fast_png,
+        )?;
+
+        let opened_export = session.update_view(|shell, cx| {
+            shell.perform_a11y_action(
+                "mobile.sheet.doc_action.export",
+                MobileA11yAction::Activate,
+                cx,
+            )
+        })?;
+        ensure!(
+            opened_export,
+            "Could not activate mobile.sheet.doc_action.export."
+        );
+        session.platform.advance_clock(Duration::from_millis(500));
+        session.render_png(
+            &args.out_dir.join(format!("export-panel-before-{name}.png")),
+            args.fast_png,
+        )?;
+
+        let check_bounds = |shell: &affine_mobile::MobileShellView, ids: &[&str]| -> Result<()> {
+            for id in ids {
                 let node = shell
                     .published_a11y_tree()
                     .nodes
-                    .get(id)
+                    .get(*id)
                     .with_context(|| format!("Missing {id}."))?;
                 let bounds = &node.bounds;
                 ensure!(
@@ -60,12 +69,44 @@ pub(super) fn run(args: GalleryArgs) -> Result<()> {
                     "{id} overlaps the bottom safe area: {bounds:?}"
                 );
             }
+            Ok(())
+        };
+
+        session.update_view(|shell, _| {
+            check_bounds(
+                shell,
+                &[
+                    "mobile.sheet.export.markdown",
+                    "mobile.sheet.export.pdf",
+                    "mobile.sheet.done_btn",
+                ],
+            )?;
             ensure!(
                 !shell
                     .published_a11y_tree()
                     .nodes
                     .contains_key("mobile.sheet.export.png")
             );
+            shell.enable_native_export(true);
+            Ok::<_, anyhow::Error>(())
+        })??;
+
+        session.draw();
+        session.render_png(
+            &args.out_dir.join(format!("export-panel-{name}.png")),
+            args.fast_png,
+        )?;
+
+        session.update_view(|shell, cx| {
+            check_bounds(
+                shell,
+                &[
+                    "mobile.sheet.export.markdown",
+                    "mobile.sheet.export.png",
+                    "mobile.sheet.export.pdf",
+                    "mobile.sheet.done_btn",
+                ],
+            )?;
             ensure!(shell.perform_a11y_action(
                 "mobile.sheet.export.markdown",
                 MobileA11yAction::Activate,
@@ -77,8 +118,8 @@ pub(super) fn run(args: GalleryArgs) -> Result<()> {
                 cx
             ));
             Ok::<_, anyhow::Error>(())
-        })?;
-        markdown?;
+        })??;
+
         let markdown = session
             .update_view(|shell, _| shell.take_native_export())?
             .context("Markdown export did not reach the host.")?;
@@ -86,9 +127,18 @@ pub(super) fn run(args: GalleryArgs) -> Result<()> {
         ensure!(String::from_utf8(markdown.bytes)?.starts_with("# "));
         session.update_view(|shell, cx| {
             shell.finish_native_export(markdown.generation, false, cx);
-            shell.enable_native_export(true);
         })?;
         session.draw();
+        session.update_view(|shell, _| {
+            ensure!(
+                shell
+                    .published_a11y_tree()
+                    .nodes
+                    .contains_key("mobile.sheet.export.status")
+            );
+            Ok::<_, anyhow::Error>(())
+        })??;
+
         let png = session.update_view(|shell, cx| {
             shell.perform_a11y_action("mobile.sheet.export.png", MobileA11yAction::Activate, cx)
         })?;
@@ -97,11 +147,16 @@ pub(super) fn run(args: GalleryArgs) -> Result<()> {
             .update_view(|shell, _| shell.take_native_export())?
             .context("PNG export did not reach the host.")?;
         ensure!(png.format == ExportFormat::Png);
+        ensure!(png.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         let image = image::load_from_memory(&png.bytes)?;
         ensure!(image.width() == 390 && image.height() > 0);
         session.update_view(|shell, cx| shell.finish_native_export(png.generation, true, cx))?;
+        session.update_view(|shell, _| {
+            ensure!(shell.state.active_sheet == affine_mobile::MobileSheet::None);
+            Ok::<_, anyhow::Error>(())
+        })??;
         println!(
-            "Export gallery {name}: menu, panel, Markdown, and {}×{} PNG",
+            "Export gallery {name}: menu, before/after panels, Markdown, and {}×{} PNG",
             image.width(),
             image.height()
         );
