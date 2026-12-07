@@ -3,9 +3,22 @@
 //! Each window shell gets a `DesktopCloud` with the bearer-token ports of the legacy cloud
 //! adapter (`affine-compat-v027`), the generation-checked credential vault of
 //! `affine-desktop`, and a [`host::NativeCloudHost`] over the replicas that the windows share.
-//! The byte transports and the credential cipher come from the composition root.
+//! The byte transports and the credential cipher come from the composition root:
+//! [`NativeCloudConfig::system`] gives the transports and the cipher of the system.
 
 pub mod host;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod macos_http;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod macos_keychain;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos_objc;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod macos_ws;
 pub mod plain;
 pub mod ports;
 mod replica;
@@ -59,6 +72,45 @@ pub struct NativeCloudConfig {
     pub cipher: Arc<dyn DesktopCredentialCipher>,
     /// Open the authorization page in the system browser.
     pub open_url: Rc<dyn Fn(&str)>,
+}
+
+impl NativeCloudConfig {
+    /// The transports and the credential cipher of the system. On macOS, `NSURLSession`
+    /// carries `https://` and `wss://` and the Keychain keeps the credential key; the plain
+    /// transports carry `http://` and `ws://`. Elsewhere only the plain transports run, and
+    /// the credential records are bound but not encrypted.
+    pub fn system(data_dir: PathBuf, runtime: Handle, open_url: Rc<dyn Fn(&str)>) -> Result<Self> {
+        let plain_http: Arc<dyn ByteHttp> = Arc::new(plain::PlainHttp::new(runtime.clone())?);
+        let plain_sockets: Arc<dyn ByteSocket> = Arc::new(plain::PlainSocket::new(runtime.clone()));
+        #[cfg(target_os = "macos")]
+        let (http, sockets, cipher): (_, _, Arc<dyn DesktopCredentialCipher>) = (
+            Arc::new(transport::ByScheme::<Arc<dyn ByteHttp>> {
+                plain: plain_http,
+                tls: Arc::new(macos_http::UrlSessionHttp),
+            }),
+            Arc::new(transport::ByScheme::<Arc<dyn ByteSocket>> {
+                plain: plain_sockets,
+                tls: Arc::new(macos_ws::UrlSessionSocket::new(runtime.clone())),
+            }),
+            Arc::new(macos_keychain::KeychainCipher::new(&installation_id(
+                &data_dir,
+            )?)),
+        );
+        #[cfg(not(target_os = "macos"))]
+        let (http, sockets, cipher): (_, _, Arc<dyn DesktopCredentialCipher>) = (
+            plain_http,
+            plain_sockets,
+            Arc::new(vault::BoundRecordCipher),
+        );
+        Ok(Self {
+            data_dir,
+            runtime,
+            http,
+            sockets,
+            cipher,
+            open_url,
+        })
+    }
 }
 
 /// The cloud of the process: its configuration and the state that the windows share.

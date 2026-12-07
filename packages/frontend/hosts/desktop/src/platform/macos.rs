@@ -3,7 +3,6 @@
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
-    sync::Arc,
 };
 
 use affine_desktop::{DesktopShellView, ThemePreference};
@@ -18,12 +17,7 @@ use ui::{
 use ui_tokens::ThemeMode;
 
 use crate::{
-    cloud::{
-        NativeCloud, NativeCloudConfig,
-        plain::{PlainHttp, PlainSocket},
-        route_auth_link, shell_windows,
-        vault::BoundRecordCipher,
-    },
+    cloud::{NativeCloud, NativeCloudConfig, route_auth_link, shell_windows},
     compat_electron_storage,
     deep_link::DeepLink,
     launch::{Boot, LaunchArgs, Running, default_data_dir, open_target},
@@ -113,17 +107,13 @@ fn launch(
 ) -> Result<()> {
     affine_desktop::register_desktop_fonts(cx)?;
     let app = cx.to_async();
-    let runtime = pool.store.runtime_handle();
-    pool.set_cloud(NativeCloud::new(NativeCloudConfig {
-        data_dir: pool.store.data_dir().to_owned(),
-        runtime: runtime.clone(),
-        http: Arc::new(PlainHttp::new(runtime.clone())?),
-        sockets: Arc::new(PlainSocket::new(runtime)),
-        cipher: Arc::new(BoundRecordCipher),
-        open_url: Rc::new(move |url| {
+    pool.set_cloud(NativeCloud::new(NativeCloudConfig::system(
+        pool.store.data_dir().to_owned(),
+        pool.store.runtime_handle(),
+        Rc::new(move |url| {
             let _ = app.update(|cx| cx.open_url(url));
         }),
-    })?);
+    )?)?);
     // An update that one window wrote goes to the other windows on the next turn of the loop.
     let (wake, mut woken) = mpsc::unbounded::<()>();
     pool.set_wake(move || {

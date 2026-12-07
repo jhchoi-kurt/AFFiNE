@@ -1,6 +1,7 @@
 //! Replica ownership: one database for each account, one open for each account workspace, a
-//! discard that leaves nothing on disk, also behind an open that it overtakes, a save that
-//! reports its failure to a quit, and ticks that never outlive their sync epoch.
+//! discard that leaves nothing on disk, also behind an open that it overtakes, an open that its
+//! caller drops and that leaves no open database, a save that reports its failure to a quit, and
+//! ticks that never outlive their sync epoch.
 
 use std::{
     cell::Cell,
@@ -23,7 +24,8 @@ use ui::{
 use super::{
     NativeCloud, NativeCloudConfig,
     host::NativeCloudHost,
-    replica::{account_dir, account_path},
+    replica::{Replica, account_dir, account_path},
+    sockets::SocketHost,
     tests::{NOW, Server, Tape, fresh_dir, resume, runtime, scope, settle, shared},
     vault::BoundRecordCipher,
 };
@@ -160,6 +162,47 @@ fn an_open_that_an_account_discard_overtakes_leaves_no_replica_and_no_database()
         "the dropped replica came back"
     );
     host.0.close_all().expect("close");
+    std::fs::remove_dir_all(dir).expect("clean up");
+}
+
+#[test]
+fn a_replica_open_that_its_caller_drops_closes_its_database() {
+    let dir = fresh_dir("dropped-open");
+    let server = Arc::new(Server::default());
+    // This runtime runs the open only while the test drives it.
+    let paused = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let mut open = Box::pin(Replica::open(
+        dir.clone(),
+        scope("alice"),
+        "ws".into(),
+        SocketHost::new(server, "install".into()),
+        paused.handle().clone(),
+        NOW,
+    ));
+    let waker = noop_waker();
+    assert!(
+        open.as_mut()
+            .poll(&mut TaskContext::from_waker(&waker))
+            .is_pending()
+    );
+    drop(open);
+    let handle = paused.handle().clone();
+    paused.block_on(async {
+        while handle.metrics().num_alive_tasks() > 0 {
+            tokio::task::yield_now().await;
+        }
+    });
+    let database = account_path(&dir, &scope("alice")).join("ws.db");
+    assert!(database.is_file(), "the open never ran");
+    for journal in ["ws.db-wal", "ws.db-shm"] {
+        assert!(
+            !database.with_file_name(journal).exists(),
+            "{journal}: the dropped open left its database open"
+        );
+    }
     std::fs::remove_dir_all(dir).expect("clean up");
 }
 

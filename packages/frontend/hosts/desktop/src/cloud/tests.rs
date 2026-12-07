@@ -10,16 +10,19 @@ use std::{
 use affine_client::{
     EditorDocMode,
     auth::{
-        AccountCredentials, AuthEffect, CredentialVault, PendingRefreshRecord, StoredCredential,
-        VaultError,
+        AccountCredentials, AuthCoordinator, AuthEffect, CredentialVault, PendingRefreshRecord,
+        StoredCredential, VaultError, VaultResult,
     },
     remote::{
         CatalogPort, CommentTarget, CommentsPort, MemberQuery, NotificationsPort, PageQuery,
-        RemoteError, ServerProbePort, SessionInfo, SessionPort, WorkspaceMembersPort,
+        RemoteError, ServerProbePort, SessionCredentials, SessionGrant, SessionInfo, SessionPort,
+        WorkspaceMembersPort,
     },
 };
 use affine_compat_v027::http::RawHttpResponse;
-use affine_desktop::cloud::{DesktopCloudHost, DesktopFileCredentialVault};
+use affine_desktop::cloud::{
+    DesktopCloudHost, DesktopCredentialCipher, DesktopFileCredentialVault,
+};
 use affine_store::{AccountScope, CanonicalOrigin};
 use futures::{
     channel::mpsc::{self, UnboundedReceiver, UnboundedSender},
@@ -387,6 +390,73 @@ fn the_vault_keeps_accounts_apart_across_a_restart_and_a_sign_out_removes_only_i
         block_on(vault().load(&scope("bob"))).map(|_| ()),
         Err(VaultError::NotFound)
     );
+    std::fs::remove_dir_all(dir).expect("clean up");
+}
+
+/// The record cipher with a record of one user that can never open, as after a lost key.
+struct LostKeyOf(&'static str);
+
+impl DesktopCredentialCipher for LostKeyOf {
+    fn seal(&self, record_id: &str, bytes: &[u8]) -> VaultResult<Vec<u8>> {
+        BoundRecordCipher.seal(record_id, bytes)
+    }
+
+    fn open(&self, record_id: &str, sealed: &[u8]) -> VaultResult<Vec<u8>> {
+        let bytes = BoundRecordCipher.open(record_id, sealed)?;
+        match String::from_utf8_lossy(&bytes).contains(self.0) {
+            true => Err(VaultError::Storage("damaged credential record".into())),
+            false => Ok(bytes),
+        }
+    }
+}
+
+#[test]
+fn a_record_that_can_never_open_restores_signed_out_and_a_new_sign_in_replaces_it() {
+    let dir = fresh_dir("lost-key");
+    let runtime = runtime();
+    let vault = |cipher: Arc<dyn DesktopCredentialCipher>| {
+        DesktopFileCredentialVault::new(dir.join("credentials"), cipher, runtime.handle().clone())
+    };
+    let mut first = vault(Arc::new(BoundRecordCipher));
+    block_on(first.compare_and_swap(None, credentials("alice", 1, "lost-alice"))).expect("alice");
+    block_on(first.compare_and_swap(None, credentials("bob", 1, "b1"))).expect("bob");
+    drop(first);
+
+    let mut restarted = vault(Arc::new(LostKeyOf("lost-")));
+    let mut auth = AuthCoordinator::new();
+    let effects = block_on(auth.restore(&mut restarted)).expect("restore");
+    assert_eq!(
+        effects,
+        [AuthEffect::ResumeSync {
+            scope: scope("bob"),
+            access_token: Some("b1".into()),
+        }]
+    );
+    assert_eq!(
+        block_on(restarted.accounts()).expect("accounts"),
+        [scope("bob")]
+    );
+    let effects = block_on(auth.complete_sign_in(
+        &mut restarted,
+        SessionGrant {
+            scope: scope("alice"),
+            session: SessionInfo {
+                id: "alice-session-2".into(),
+                device_name: None,
+                expires_at_ms: None,
+            },
+            credentials: SessionCredentials::Tokens {
+                access_token: "a2".into(),
+                refresh_token: "a2-refresh".into(),
+                access_expires_at_ms: None,
+            },
+        },
+    ))
+    .expect("sign in again");
+    assert_eq!(effects.len(), 1);
+    let alice = block_on(vault(Arc::new(BoundRecordCipher)).load(&scope("alice"))).expect("alice");
+    assert_eq!(alice.credential.access_token(), Some("a2"));
+    assert_eq!(alice.generation, 1);
     std::fs::remove_dir_all(dir).expect("clean up");
 }
 

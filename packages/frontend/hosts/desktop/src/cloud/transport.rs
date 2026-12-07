@@ -69,6 +69,40 @@ pub trait ByteSocket: Send + Sync + 'static {
     ) -> UnboundedSender<SocketCommand>;
 }
 
+/// Transports split by URL scheme: `https://` and `wss://` go to `tls`, and every other URL goes
+/// to `plain`.
+pub struct ByScheme<T> {
+    pub plain: T,
+    pub tls: T,
+}
+
+impl<T> ByScheme<T> {
+    fn pick(&self, url: &str) -> &T {
+        if url.starts_with("https://") || url.starts_with("wss://") {
+            &self.tls
+        } else {
+            &self.plain
+        }
+    }
+}
+
+impl ByteHttp for ByScheme<Arc<dyn ByteHttp>> {
+    fn send(&self, request: ByteRequest) -> ByteHttpFuture {
+        self.pick(&request.url).send(request)
+    }
+}
+
+impl ByteSocket for ByScheme<Arc<dyn ByteSocket>> {
+    fn open(
+        &self,
+        url: String,
+        headers: Vec<(String, String)>,
+        events: UnboundedSender<SocketEvent>,
+    ) -> UnboundedSender<SocketCommand> {
+        self.pick(&url).open(url, headers, events)
+    }
+}
+
 /// The Socket.IO URL of `origin`: `wss://` for an HTTPS origin, else `ws://`.
 pub fn socket_url(origin: &CanonicalOrigin) -> String {
     let base = origin.as_str();
@@ -117,7 +151,104 @@ impl RawHttpTransport for NativeHttp {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use futures::channel::mpsc;
+
     use super::*;
+
+    /// Records the URLs that reach it and answers each request with `status`.
+    struct Named {
+        status: u16,
+        urls: Mutex<Vec<String>>,
+    }
+
+    impl Named {
+        fn new(status: u16) -> Arc<Self> {
+            Arc::new(Self {
+                status,
+                urls: Mutex::default(),
+            })
+        }
+
+        fn urls(&self) -> Vec<String> {
+            self.urls.lock().expect("urls").clone()
+        }
+    }
+
+    impl ByteHttp for Named {
+        fn send(&self, request: ByteRequest) -> ByteHttpFuture {
+            self.urls.lock().expect("urls").push(request.url);
+            let status = self.status;
+            Box::pin(async move {
+                Ok(RawHttpResponse {
+                    status,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                })
+            })
+        }
+    }
+
+    impl ByteSocket for Named {
+        fn open(
+            &self,
+            url: String,
+            _: Vec<(String, String)>,
+            _: UnboundedSender<SocketEvent>,
+        ) -> UnboundedSender<SocketCommand> {
+            self.urls.lock().expect("urls").push(url);
+            mpsc::unbounded().0
+        }
+    }
+
+    #[test]
+    fn tls_urls_go_to_the_tls_transport_and_the_rest_to_the_plain_one() {
+        let (plain, tls) = (Named::new(201), Named::new(202));
+        let http = ByScheme::<Arc<dyn ByteHttp>> {
+            plain: plain.clone(),
+            tls: tls.clone(),
+        };
+        let sockets = ByScheme::<Arc<dyn ByteSocket>> {
+            plain: plain.clone(),
+            tls: tls.clone(),
+        };
+        for (url, status) in [
+            ("https://app.affine.pro/graphql", 202),
+            ("http://127.0.0.1:3010/graphql", 201),
+            ("HTTPS-like://host", 201),
+        ] {
+            let response = futures::executor::block_on(http.send(ByteRequest {
+                method: "GET",
+                url: url.into(),
+                headers: Vec::new(),
+                body: None,
+            }))
+            .expect("response");
+            assert_eq!(response.status, status, "{url}");
+        }
+        for url in [
+            "wss://app.affine.pro/socket.io/",
+            "ws://127.0.0.1:3010/socket.io/",
+        ] {
+            let _ = sockets.open(url.into(), Vec::new(), mpsc::unbounded().0);
+        }
+        assert_eq!(
+            tls.urls(),
+            [
+                "https://app.affine.pro/graphql",
+                "wss://app.affine.pro/socket.io/"
+            ]
+        );
+        assert_eq!(
+            plain.urls(),
+            [
+                "http://127.0.0.1:3010/graphql",
+                "HTTPS-like://host",
+                "ws://127.0.0.1:3010/socket.io/"
+            ]
+        );
+    }
 
     #[test]
     fn socket_url_keeps_the_origin_and_its_tls() {

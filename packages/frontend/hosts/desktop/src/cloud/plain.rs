@@ -1,8 +1,8 @@
 //! Plain-text HTTP and WebSocket transports on the host runtime.
 //!
-//! The client workspace builds no TLS stack, so these transports reach `http://` and `ws://`
-//! servers only (a self-hosted or local server). They refuse `https://` and `wss://` before
-//! they connect.
+//! These transports reach `http://` and `ws://` servers only (a self-hosted or local server).
+//! They refuse `https://` and `wss://` before they connect: on macOS, `NSURLSession` carries
+//! those (`transport::ByScheme`).
 
 use futures::{
     SinkExt as _, StreamExt as _,

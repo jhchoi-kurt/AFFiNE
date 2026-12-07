@@ -56,6 +56,30 @@ pub(crate) fn account_path(data_dir: &Path, scope: &AccountScope) -> PathBuf {
         .join(account_dir(scope))
 }
 
+/// A database that an open made and that no replica took yet. When the caller drops the open,
+/// or the session fails to load, the runtime drops this, and this closes the database there.
+struct Unclaimed {
+    store: Arc<SqliteWorkspaceStore>,
+    runtime: Handle,
+    claimed: bool,
+}
+
+impl Unclaimed {
+    fn claim(mut self) -> Arc<SqliteWorkspaceStore> {
+        self.claimed = true;
+        self.store.clone()
+    }
+}
+
+impl Drop for Unclaimed {
+    fn drop(&mut self) {
+        if !self.claimed {
+            let store = self.store.clone();
+            self.runtime.spawn(async move { store.close().await });
+        }
+    }
+}
+
 /// A tick result and the sync epoch that started the tick.
 type Tick = JoinHandle<(u64, ClientResult<Vec<PeerSyncEvent>>)>;
 
@@ -84,7 +108,8 @@ fn lock<T: ?Sized>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Replica {
-    /// Open the replica on the runtime, load its session, and bind its document peer.
+    /// Open the replica on the runtime, load its session, and bind its document peer. A caller
+    /// that drops the open before it ends leaves no open database: the runtime closes it.
     pub(crate) async fn open(
         data_dir: std::path::PathBuf,
         scope: AccountScope,
@@ -97,16 +122,25 @@ impl Replica {
             .map_err(|error| ClientError::Store(format!("making a client ID: {error}")))?;
         let task = {
             let scope = scope.clone();
-            runtime.spawn(async move {
+            let runtime = runtime.clone();
+            runtime.clone().spawn(async move {
                 let server = sanitize_peer_name(scope.origin.as_str());
-                let store = SqliteWorkspaceStore::open(
-                    &data_dir,
-                    "workspace",
-                    &account_dir(&scope),
-                    &workspace_id,
-                )
-                .await?;
+                // From here on, a dropped open closes the database.
+                let store = Unclaimed {
+                    store: Arc::new(
+                        SqliteWorkspaceStore::open(
+                            &data_dir,
+                            "workspace",
+                            &account_dir(&scope),
+                            &workspace_id,
+                        )
+                        .await?,
+                    ),
+                    runtime,
+                    claimed: false,
+                };
                 let mut session = store
+                    .store
                     .load_workspace_session(
                         &scope.user_id,
                         client_id,
@@ -123,7 +157,7 @@ impl Replica {
         let (store, session) = task
             .await
             .map_err(|error| ClientError::Store(error.to_string()))??;
-        let store = Arc::new(store);
+        let store = store.claim();
         let sockets = Arc::new(Mutex::new(sockets));
         let url = socket_url(&scope.origin);
         let bridge: Arc<Mutex<dyn HostBridge + Send>> = sockets.clone();

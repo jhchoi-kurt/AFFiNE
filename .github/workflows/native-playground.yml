@@ -754,6 +754,9 @@ jobs:
         run: |
           set -euo pipefail
           cargo check --locked -p affine-desktop-host --all-targets
+          # The NSURLSession transports and the Keychain cipher only build on macOS. Their tests
+          # use loopback servers and fixed keys, never the Keychain.
+          cargo test --locked -p affine-desktop-host --lib cloud::
           if [ "${DESKTOP_HOST_ONLY:-false}" = "true" ]; then
             exit 0
           fi

@@ -2,10 +2,9 @@
 //!
 //! `affine-desktop` keeps the credentials of each account in generation-checked files under
 //! `<data>/credentials` (`DesktopFileCredentialVault`), in owner-only directories and files.
-//! The cipher seals each record. The client workspace has no system credential store binding
-//! and no AEAD yet, so [`BoundRecordCipher`] binds a record to its ID and detects damage but
-//! does not encrypt it. A cipher backed by the system credential store replaces it with the
-//! same file layout.
+//! The cipher seals each record. On macOS the Keychain cipher (`macos_keychain.rs`) encrypts
+//! it. On other systems and in the tests, [`BoundRecordCipher`] binds a record to its ID and
+//! detects damage but does not encrypt it.
 
 use affine_client::auth::{VaultError, VaultResult};
 use affine_desktop::cloud::DesktopCredentialCipher;

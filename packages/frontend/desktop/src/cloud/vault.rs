@@ -20,7 +20,8 @@ use sha2::{Digest, Sha256};
 const RETIRED_EPOCH_LIMIT: usize = 32;
 
 /// Encrypt and authenticate bytes with an OS-protected key. Bind the ciphertext to `record_id`.
-/// Report a locked key store as `VaultError::TemporarilyUnavailable`.
+/// Report a locked key store as `VaultError::TemporarilyUnavailable`, and a record that can
+/// never open (a lost key, a damaged record) as `VaultError::Storage`.
 pub trait DesktopCredentialCipher: Send + Sync + 'static {
     fn seal(&self, record_id: &str, bytes: &[u8]) -> VaultResult<Vec<u8>>;
     fn open(&self, record_id: &str, ciphertext: &[u8]) -> VaultResult<Vec<u8>>;
@@ -211,7 +212,16 @@ impl CredentialVault for DesktopFileCredentialVault {
                 if active.scope()? != owned_scope {
                     return Err(storage("credential scope changed"));
                 }
-                let bytes = cipher.open(&key, &active.encrypted)?;
+                let bytes = match cipher.open(&key, &active.encrypted) {
+                    Ok(bytes) => bytes,
+                    // The record can never open. Retire it, so the account restores as signed
+                    // out and a new sign-in replaces it.
+                    Err(VaultError::Storage(_)) => {
+                        files.retire(&key, active.stamp.epoch)?;
+                        return Err(VaultError::NotFound);
+                    }
+                    Err(error) => return Err(error),
+                };
                 let secret: Secret = serde_json::from_slice(&bytes)
                     .map_err(|_| storage("invalid credential data"))?;
                 if secret.stamp != active.stamp {
@@ -287,14 +297,7 @@ impl CredentialVault for DesktopFileCredentialVault {
                 let current = files.current(&key)?;
                 check(current.as_ref(), Some(expected), pinned)?;
                 let active = current.ok_or(VaultError::NotFound)?;
-                let mut retired = files.retired(&key)?;
-                retired.push(active.stamp.epoch);
-                let start = retired.len().saturating_sub(RETIRED_EPOCH_LIMIT);
-                // Commit the tombstone before removing the active file. After a crash between
-                // these steps, readers still treat the account as signed out.
-                write(&files.path("retired", &key), &retired[start..])?;
-                fs::remove_file(files.path("active", &key)).map_err(storage)?;
-                sync_directory(&files.dir.join("active"))
+                files.retire(&key, active.stamp.epoch)
             })
             .await?;
             self.loaded.remove(scope);
@@ -348,6 +351,18 @@ impl Files {
 
     fn retired(&self, key: &str) -> VaultResult<Vec<u64>> {
         Ok(read(&self.path("retired", key))?.unwrap_or_default())
+    }
+
+    /// Sign the record of `key` out: retire its epoch and remove its active file.
+    fn retire(&self, key: &str, epoch: u64) -> VaultResult<()> {
+        let mut retired = self.retired(key)?;
+        retired.push(epoch);
+        let start = retired.len().saturating_sub(RETIRED_EPOCH_LIMIT);
+        // Commit the tombstone before removing the active file. After a crash between these
+        // steps, readers still treat the account as signed out.
+        write(&self.path("retired", key), &retired[start..])?;
+        fs::remove_file(self.path("active", key)).map_err(storage)?;
+        sync_directory(&self.dir.join("active"))
     }
 
     fn current(&self, key: &str) -> VaultResult<Option<Active>> {
