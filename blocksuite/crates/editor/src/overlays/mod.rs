@@ -453,6 +453,7 @@ pub struct Overlays {
     pub(super) handle_stretch: Option<EaseOut>,
     pub(super) slash: Option<SlashMenu>,
     toolbar: Option<FormatToolbar>,
+    comment_enabled: bool,
     drag: Option<BlockDrag>,
     /// Smooth 100 ms transition for the drop indicator line geometry.
     drop_indicator_motion: Option<DropIndicatorMotion>,

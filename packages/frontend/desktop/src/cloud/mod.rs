@@ -2,6 +2,10 @@
 
 pub(crate) mod chrome;
 pub mod collab;
+mod comment_content;
+mod comment_rows;
+pub(crate) mod comments;
+pub use comments::CommentContent;
 mod controller;
 mod deployment;
 mod history_ops;
@@ -12,6 +16,7 @@ mod leave_ops;
 mod loopback;
 mod members_ops;
 mod migration;
+pub(crate) mod notifications;
 pub mod public_reader;
 mod replica_clock;
 mod share_ops;
@@ -77,6 +82,8 @@ pub struct DesktopCloudAccount {
 
 #[derive(Default)]
 pub struct DesktopCloudState {
+    pub(crate) notifications: notifications::Inbox,
+    pub(crate) comments: comments::Comments,
     pub(super) retry_web_catalog: bool,
     #[cfg(target_arch = "wasm32")]
     pub(super) web_storage_failed: bool,
@@ -270,8 +277,46 @@ impl DesktopCloudState {
     }
 }
 
+impl crate::DesktopShellView {
+    pub(crate) fn sync_discussion_views(&mut self, cx: &mut ui::Context<Self>) {
+        self.sync_history_recovery_context();
+        self.sync_notification_inbox(cx);
+        self.sync_comments_context(cx);
+    }
+}
+
+pub(crate) fn workbench_overlays(
+    shell: &crate::DesktopShellView,
+    viewport: (f32, f32),
+    (sidebar_width, tab_height): (f32, f32),
+    hide_popovers: bool,
+    palette: crate::DesktopPalette,
+    cx: &mut ui::Context<crate::DesktopShellView>,
+) -> Vec<ui::AnyElement> {
+    use ui::IntoElement as _;
+
+    let mut overlays = Vec::new();
+    if shell.cloud.dialog.is_some() {
+        overlays.push(view::modal(palette, cx).into_any_element());
+    } else if !hide_popovers {
+        overlays.extend(crate::views_extra::notifications::popup(
+            shell,
+            palette,
+            viewport,
+            sidebar_width,
+            tab_height + 36.0,
+            cx,
+        ));
+    }
+    overlays.extend(render_collab_overlays(shell, viewport, palette, cx));
+    overlays
+}
+
 pub(crate) fn has_collab_overlay(shell: &crate::DesktopShellView) -> bool {
-    shell.collab.invite.is_some() || shell.collab.history.is_some() || shell.public_reader.is_open()
+    shell.collab.invite.is_some()
+        || shell.collab.history.is_some()
+        || shell.public_reader.is_open()
+        || shell.cloud.notifications.visible
 }
 
 pub(crate) fn handle_collab_escape(
@@ -289,6 +334,10 @@ pub(crate) fn handle_collab_escape(
         true
     } else if shell.public_reader.is_open() {
         shell.close_public_doc(cx);
+        true
+    } else if shell.cloud.notifications.visible {
+        shell.cloud.notifications.visible = false;
+        cx.notify();
         true
     } else {
         false

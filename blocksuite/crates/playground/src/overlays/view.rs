@@ -214,6 +214,10 @@ impl PlaygroundView {
             _ if self.handle_mobile_and_rich_event(&event, window, cx) => return,
             _ => {}
         }
+        if matches!(event, OverlayEvent::CreateComment) {
+            self.request_comment_selection(cx);
+            return;
+        }
         let now_ms = self.now_ms(cx);
         let target = self.active_overlay_target();
         let direction = window.layout_direction();
@@ -441,6 +445,11 @@ impl PlaygroundView {
         {
             return;
         }
+        self.press_comment(
+            event.position,
+            window,
+            event.click_count == 1 && !event.modifiers.shift,
+        );
         let mut in_page_margin = false;
         if let Some(layout) = self.flow_layout() {
             let (_, canvas_size) = self.canvas_rect(window);

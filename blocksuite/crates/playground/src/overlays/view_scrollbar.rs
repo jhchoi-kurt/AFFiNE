@@ -176,6 +176,7 @@ impl PlaygroundView {
         if self.mode == PlaygroundMode::Edgeless && self.overlays.dragged_block().is_none() {
             self.on_edgeless_left_up(event, window, cx);
         }
+        self.release_comment(event.position, window, cx);
         self.editor.drag_moved = false;
         self.editor.drag_mode = crate::editor_session::DragSelectionMode::Character;
         // The selection is finished: the formatting toolbar may open over it.

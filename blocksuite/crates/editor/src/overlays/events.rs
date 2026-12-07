@@ -155,6 +155,7 @@ pub enum OverlayEvent {
     /// Set or clear the editor's text selection.
     SetSelection(Option<ActiveSelection>),
     Format(FormatAction),
+    CreateComment,
     /// Execute a block conversion from desktop `FormatToolbar`'s `Turn into ▾` dropdown.
     FormatTurnInto(SlashCommand),
     /// Apply or clear a foreground text color from desktop `FormatToolbar`'s `Highlight` palette.

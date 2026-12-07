@@ -222,11 +222,12 @@ pub fn page_elements(
             continue;
         }
         let body = block.body.clone();
-        let state = paint
+        let mut state = paint
             .blocks
             .get(&block.block_id)
-            .copied()
+            .cloned()
             .unwrap_or_default();
+        state.focused_comment.clone_from(&paint.focused_comment);
         let mut element = div()
             .absolute()
             .left(px(viewport.column_x + rect.x))
@@ -246,7 +247,7 @@ pub fn page_elements(
                 .child(
                     canvas(
                         |_, _, _| (),
-                        move |bounds, _, window, cx| body.paint(bounds.origin, state, window, cx),
+                        move |bounds, _, window, cx| body.paint(bounds.origin, &state, window, cx),
                     )
                     .size_full(),
                 )

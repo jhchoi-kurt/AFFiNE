@@ -585,6 +585,7 @@ impl PlaygroundView {
         self.last_opened_embed_doc = None;
         self.nav_history.clear();
         self.page_id = None;
+        self.comment_hooks.focused = None;
         self.blob_fetches.clear();
         self.blob_uploads.clear();
         self.scroll_y = 0.0;

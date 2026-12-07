@@ -169,6 +169,8 @@ mod mount {
                         ports.members = Some(Box::new(services()));
                         ports.publication = Some(Box::new(services()));
                         ports.history = Some(Box::new(services()));
+                        ports.comments = Some(Box::new(services()));
+                        ports.notifications = Some(Box::new(services()));
                         ports.local_copy_host = Some(Box::new(CopyHost {
                             sink: browser.local_copy(),
                             browser: browser.clone(),

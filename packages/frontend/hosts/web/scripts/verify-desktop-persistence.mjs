@@ -1087,6 +1087,24 @@ function desktopCloudFixture() {
           res.end(JSON.stringify({ data: { currentUser: account } }));
         } else if (operation === 'listWorkspaces') {
           res.end(JSON.stringify({ data: { workspaces: [] } }));
+        } else if (operation === 'listNotifications') {
+          res.end(
+            JSON.stringify({
+              data: {
+                currentUser: {
+                  notifications: {
+                    edges: [],
+                    pageInfo: {
+                      startCursor: null,
+                      endCursor: null,
+                      hasNextPage: false,
+                    },
+                    totalCount: 0,
+                  },
+                },
+              },
+            })
+          );
         } else {
           res.writeHead(400).end('{}');
         }
@@ -1129,29 +1147,38 @@ async function checkDesktopCloud(page, url, fixture) {
   assert.equal(fixture.requests[0].operation, 'session');
   fixture.offline = false;
   await page.evaluate("window.dispatchEvent(new Event('online'))");
-  await waitFor('Web Desktop cloud catalog', () =>
-    fixture.requests.some(request => request.operation === 'listWorkspaces')
+  // An active account reads the workspace catalog and the notification inbox in either order.
+  await waitFor('Web Desktop cloud catalog and inbox', () =>
+    ['listWorkspaces', 'listNotifications'].every(operation =>
+      fixture.requests.some(request => request.operation === operation)
+    )
   );
   const startup = fixture.requests.slice(1);
-  assert.deepEqual(
-    startup.map(request => request.operation),
-    ['session', 'accountProfile', 'listWorkspaces']
-  );
+  const operations = startup.map(request => request.operation);
+  assert.deepEqual(operations.slice(0, 2), ['session', 'accountProfile']);
+  assert.deepEqual(operations.slice(2).sort(), [
+    'listNotifications',
+    'listWorkspaces',
+  ]);
   for (const request of startup) {
+    assert.equal(request.status, 200, request.operation);
     assert.match(request.cookie, /(?:^|; )affine_session=desktop(?:;|$)/);
     if (request.operation !== 'session') {
-      assert.equal(request.csrf, 'desktop-csrf');
+      assert.equal(request.csrf, 'desktop-csrf', request.operation);
     }
   }
   const beforeExpiry = fixture.requests.length;
   fixture.expired = true;
   await page.evaluate("window.dispatchEvent(new Event('online'))");
-  const expired = await waitFor(
-    'an expired Web Desktop cloud session',
-    () => fixture.requests[beforeExpiry]
+  const expired = await waitFor('an expired Web Desktop cloud session', () =>
+    fixture.requests
+      .slice(beforeExpiry)
+      .find(request => request.operation === 'accountProfile')
   );
-  assert.equal(expired.operation, 'accountProfile');
   assert.equal(expired.status, 401);
+  for (const request of fixture.requests.slice(beforeExpiry)) {
+    assert.equal(request.status, 401, request.operation);
+  }
   fixture.expired = false;
 
   const outcomes = await page.evaluate(`(async () => {

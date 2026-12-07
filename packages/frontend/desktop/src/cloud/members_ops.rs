@@ -18,6 +18,8 @@ impl DesktopShellView {
     /// Attach optional collaboration ports supplied by the composition root.
     /// `PublicDocReader` is stored in its own physically isolated runtime.
     pub fn attach_collab_ports(&mut self, ports: DesktopCollabPorts, cx: &mut Context<Self>) {
+        self.collab_runtime.comments = ports.comments;
+        self.collab_runtime.notifications = ports.notifications;
         self.collab.has_members_port = ports.members.is_some();
         self.collab.has_publication_port = ports.publication.is_some();
         self.collab.has_history_port = ports.history.is_some();

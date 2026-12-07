@@ -70,7 +70,7 @@ impl CloudTextInput {
         self.on_submit = Some(on_submit);
     }
 
-    pub(super) fn sync_sign_in(
+    pub(crate) fn sync_sign_in(
         &mut self,
         disabled: bool,
         palette: DesktopPalette,

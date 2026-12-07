@@ -279,7 +279,7 @@ impl Render for DesktopShellView {
                 self.state.split.sync_app_tab();
             }
             self.state.reconcile_doc_routes();
-            self.sync_history_recovery_context();
+            self.sync_discussion_views(cx);
             self.save_local_workspaces_if_changed();
             self.save_sidebar_if_changed();
             #[cfg(target_arch = "wasm32")]
@@ -564,6 +564,7 @@ impl Render for DesktopShellView {
                 );
 
             let pane_id = self.state.split.panes[idx].id;
+            self.connect_comment_editor(pane_id, cx);
             pane_el = pane_el.children(crate::dnd::pane_drop_zone(&self.dnd, pane_id));
             if !last {
                 pane_el = pane_el.child(
@@ -606,12 +607,13 @@ impl Render for DesktopShellView {
                 .flex()
                 .flex_col()
                 .bg(palette.bg_sidebar)
+                .children(crate::views_extra::notifications::trigger(
+                    self, palette, cx,
+                ))
                 .child(div().flex_1().min_h_0().w_full().child(panel));
             body = body.child(sidebar);
         }
-
         body = body.child(workbench);
-
         if let Some(tab) = self.state.inspector_tab.filter(|_| inspector_w > 0.0) {
             body = body.child(div().w(px(inspector_w)).h_full().overflow_hidden().child(
                 render_doc_inspector(
@@ -753,12 +755,11 @@ impl Render for DesktopShellView {
         }
         let editor_focus = self.collection_editor_focus.clone();
         root = root.children(self.render_collection_editor(&editor_focus, window, cx));
-        if cloud_open {
-            root = root.child(crate::cloud::view::modal(palette, cx));
-        }
-        root = root.children(crate::cloud::render_collab_overlays(
+        root = root.children(crate::cloud::workbench_overlays(
             self,
             (vp_w, vp_h),
+            (sidebar_w, native_tabs_h),
+            hide_header_overlays,
             palette,
             cx,
         ));

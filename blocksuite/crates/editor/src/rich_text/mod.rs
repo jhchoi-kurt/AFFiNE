@@ -40,6 +40,7 @@ pub enum DecorationKind {
     Link(String),
     /// Background of a highlighted run, painted behind its glyphs.
     Highlight,
+    Comment(Vec<(String, bool)>),
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +104,7 @@ pub struct InlineMarkSet {
     pub color: Option<String>,
     /// Highlight color as stored in the document (`var(--token)` or a hex color).
     pub background: Option<String>,
+    pub comments: Vec<(String, bool)>,
 }
 
 fn string_attr(value: Option<&Any>) -> Option<String> {
@@ -149,6 +151,10 @@ impl InlineMarkSet {
                 }),
             _ => None,
         };
+        let mut comments: Vec<_> = blocksuite_playground_doc::comment::inline_comments(attrs)
+            .map(|(id, open)| (id.to_owned(), open))
+            .collect();
+        comments.sort_unstable();
         Self {
             bold: enabled("bold"),
             italic: enabled("italic"),
@@ -160,6 +166,7 @@ impl InlineMarkSet {
             reference,
             color: string_attr(attrs.get("color")),
             background: string_attr(attrs.get("background")),
+            comments,
         }
     }
 }

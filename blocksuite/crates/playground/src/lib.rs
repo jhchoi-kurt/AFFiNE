@@ -14,6 +14,8 @@ pub use block_flow::{
 };
 pub use block_link::{BlockLink, ParsedBlockLink, default_block_link_origin};
 mod chrome;
+mod comments;
+pub use comments::CommentSelection;
 mod database_authoring;
 mod doc_panel;
 pub mod edgeless;
@@ -160,6 +162,7 @@ pub(crate) use touch_interaction::{ModalTouchTarget, PopoverFlingTarget, TouchSt
 
 /// Interactive GPUI root view for desktop, Web canvas, and headless verification sessions.
 pub struct PlaygroundView {
+    pub(crate) comment_hooks: comments::CommentHooks,
     pub(crate) mode: PlaygroundMode,
     pub(crate) theme: PlaygroundTheme,
     theme_follows_system: bool,
@@ -362,6 +365,7 @@ impl PlaygroundView {
             options.database_readonly || matches!(options.form_factor, FormFactor::Phone);
         flow.database_state.mobile_readonly = database_readonly;
         let mut view = Self {
+            comment_hooks: Default::default(),
             mode: options.mode,
             theme: options.theme,
             theme_follows_system: false,

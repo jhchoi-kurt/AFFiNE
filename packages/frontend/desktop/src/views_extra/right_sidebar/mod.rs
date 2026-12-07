@@ -1,3 +1,8 @@
+mod comments;
+#[cfg(test)]
+mod comments_regressions;
+#[cfg(test)]
+mod comments_tests;
 mod frame_panel;
 mod frame_title_input;
 #[cfg(test)]
@@ -123,6 +128,11 @@ fn tab_meta(tab: DocInspectorTab) -> (&'static str, &'static str, &'static [u8])
             "Outline",
             BULLETED_LIST.svg.as_bytes(),
         ),
+        DocInspectorTab::Comments => (
+            "desktop.inspector.tab.comments",
+            "Comments",
+            ui_tokens::icons::COMMENT.svg.as_bytes(),
+        ),
         DocInspectorTab::Frame => ("desktop.inspector.tab.frame", "Frame", FRAME.svg.as_bytes()),
     }
 }
@@ -165,9 +175,15 @@ impl RenderOnce for RightSidebar {
             .active()
             .active_route()
             .clone();
-        let tabs = available_tabs(&route);
-        let effective = effective_tab(&route, self.tab);
         let doc_id = self.doc_id.as_deref().or_else(|| route.doc_id());
+        let mut tabs = available_tabs(&route).to_vec();
+        if doc_id.is_some_and(|doc| self.shell.read(app).comments_available(doc)) {
+            tabs.push(DocInspectorTab::Comments);
+        }
+        let effective = tabs
+            .contains(&self.tab)
+            .then_some(self.tab)
+            .or_else(|| effective_tab(&route, self.tab));
         let key = format!(
             "desktop.inspector.scroll.{}.{doc_id:?}.{effective:?}",
             self.workspace_id
@@ -200,6 +216,14 @@ impl RenderOnce for RightSidebar {
                     doc: id.to_owned(),
                     workspace: self.workspace_id.clone(),
                     scroll_key: key.into(),
+                    palette: self.palette,
+                })
+                .into_any_element()
+            }
+            (Some(DocInspectorTab::Comments), Some(id)) => {
+                ui::ViewElement::new(comments::CommentsPanel {
+                    shell: self.shell.clone(),
+                    doc: id.to_owned(),
                     palette: self.palette,
                 })
                 .into_any_element()
@@ -242,7 +266,7 @@ impl RenderOnce for RightSidebar {
                 .p(px(4.0))
                 .rounded(px(8.0))
                 .bg(switcher.track_bg);
-            for &target in tabs {
+            for target in tabs {
                 track = track.child(inspector_tab_btn(
                     target,
                     effective,

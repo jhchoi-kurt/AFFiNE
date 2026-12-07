@@ -164,7 +164,7 @@ impl RenderOnce for DocsExplorer {
         let (writable, today_date, theme, locale, t) = {
             let shell = self.shell.read(app);
             (
-                !shell.state.store.is_readonly_sqlite(),
+                !shell.is_workspace_readonly(),
                 shell.state.today_date.clone(),
                 shell.state.theme,
                 crate::i18n::Locale::parse(&shell.state.display_language),

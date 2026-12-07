@@ -85,8 +85,14 @@ impl RenderOnce for SettingsModal {
         let compact = vw < 720.0;
         let width = (vw - if compact { 32.0 } else { 48.0 }).clamp(0.0, 920.0);
         let height = (vh - if compact { 32.0 } else { 64.0 }).clamp(0.0, 680.0);
-        let selection =
-            window.use_keyed_state("desktop.settings.selection", app, |_, _| Page::Appearance);
+        let opens_members = self.shell.read(app).state().settings_opens_members;
+        let selection = window.use_keyed_state("desktop.settings.selection", app, |_, _| {
+            if opens_members {
+                Page::Members
+            } else {
+                Page::Appearance
+            }
+        });
         let state = self.shell.read(app).state();
         let is_cloud = state.store.active_workspace().kind == crate::WorkspaceKind::Cloud;
         let account_card = account_page::AccountCard::of(self.shell.read(app));

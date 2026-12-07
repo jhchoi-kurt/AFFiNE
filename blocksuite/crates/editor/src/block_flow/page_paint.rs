@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use super::{FlowBlock, FlowLayout, FlowRect};
 
@@ -14,19 +14,21 @@ pub struct CodeScroll {
 }
 
 /// Per-frame paint state of one block that is not part of its laid-out body.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BlockPaint {
     /// Disclosure chevron in flight: `0.0` collapsed (pointing right) to `1.0` expanded
     /// (pointing down). `None` paints the chevron of the block's current state.
     pub chevron: Option<f32>,
     /// Horizontal scroll of an unwrapped code block, clamped to its [`CodeScroll`].
     pub code_scroll_x: f32,
+    pub(super) focused_comment: Option<Rc<str>>,
 }
 
 /// Per-frame paint state of the page, by block id.
 #[derive(Clone, Debug, Default)]
 pub struct PagePaint {
     pub blocks: HashMap<String, BlockPaint>,
+    pub focused_comment: Option<Rc<str>>,
 }
 
 impl PagePaint {

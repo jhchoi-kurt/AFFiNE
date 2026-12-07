@@ -15,6 +15,7 @@ use affine_compat_v027::{
     http::{HttpClient, NativeClient, NativePlatform},
 };
 use affine_store::{AccountScope, CanonicalOrigin};
+use serde_json::Value;
 
 use super::transport::NativeHttp;
 use crate::platform::unix_ms;
@@ -102,6 +103,8 @@ macro_rules! forward {
     (@collab WorkspaceMembersPort) => { true };
     (@collab DocPublicationPort) => { true };
     (@collab DocHistoryPort) => { true };
+    (@collab CommentsPort) => { true };
+    (@collab NotificationsPort) => { true };
     (@collab $trait:ident) => { false };
 }
 
@@ -163,4 +166,24 @@ forward! {
     publish_doc(scope: &'a AccountScope, workspace_id: &'a str, doc_id: &'a str, mode: PublicDocViewMode) -> DocShareState;
     revoke_public_doc(scope: &'a AccountScope, workspace_id: &'a str, doc_id: &'a str) -> DocShareState;
     list_public_docs(scope: &'a AccountScope, workspace_id: &'a str) -> Vec<PublicDocSummary>;
+}
+
+forward! {
+    CommentsPort;
+    list_comments(scope: &'a AccountScope, target: &'a CommentTarget, query: &'a PageQuery) -> Page<Comment>;
+    list_comment_changes(scope: &'a AccountScope, target: &'a CommentTarget, query: &'a PageQuery) -> CommentChangePage;
+    create_comment(scope: &'a AccountScope, input: &'a CreateCommentInput) -> Comment;
+    update_comment(scope: &'a AccountScope, id: &'a str, content: &'a Value) -> bool;
+    delete_comment(scope: &'a AccountScope, id: &'a str) -> bool;
+    resolve_comment(scope: &'a AccountScope, id: &'a str, resolved: bool) -> bool;
+    create_reply(scope: &'a AccountScope, input: &'a CreateReplyInput) -> Reply;
+    update_reply(scope: &'a AccountScope, id: &'a str, content: &'a Value) -> bool;
+    delete_reply(scope: &'a AccountScope, id: &'a str) -> bool;
+}
+
+forward! {
+    NotificationsPort;
+    list_notifications(scope: &'a AccountScope, query: &'a PageQuery) -> Page<Notification>;
+    read_notification(scope: &'a AccountScope, id: &'a str) -> bool;
+    read_all_notifications(scope: &'a AccountScope) -> bool;
 }

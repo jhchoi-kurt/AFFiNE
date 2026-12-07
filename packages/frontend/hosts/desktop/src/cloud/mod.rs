@@ -131,6 +131,8 @@ impl NativeCloud {
         shell.attach_cloud(cloud, cx);
         shell.attach_collab_ports(
             DesktopCollabPorts {
+                comments: Some(Box::new(self.ports())),
+                notifications: Some(Box::new(self.ports())),
                 members: Some(Box::new(self.ports())),
                 publication: Some(Box::new(self.ports())),
                 history: Some(Box::new(self.ports())),

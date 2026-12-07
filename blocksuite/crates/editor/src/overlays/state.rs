@@ -309,6 +309,7 @@ impl Overlays {
             }
             // The selection is the editor's; the view sets it there.
             OverlayEvent::SetSelection(_) => {}
+            OverlayEvent::CreateComment => {}
             OverlayEvent::Format(action) => {
                 self.format(action, &mut effects);
                 if self.toolbar_submenu().is_some() {

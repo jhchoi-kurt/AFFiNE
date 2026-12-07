@@ -6,10 +6,10 @@ use affine_client::{
     enable_cloud::SourceFuture,
     history::{HistoryDiff, HistoryPreviewSession, HistoryRevertSession},
     remote::{
-        DocHistoryEntry, DocHistoryPort, DocHistorySnapshot, DocPublicationPort, DocShareState,
-        InviteLinkInfo, InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken,
-        MemberInviteStatus, PublicDocReader, RemoteWorkspace, WorkspaceCapabilities,
-        WorkspaceMember, WorkspaceMembersPort,
+        CommentsPort, DocHistoryEntry, DocHistoryPort, DocHistorySnapshot, DocPublicationPort,
+        DocShareState, InviteLinkInfo, InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken,
+        MemberInviteStatus, NotificationsPort, PublicDocReader, RemoteWorkspace,
+        WorkspaceCapabilities, WorkspaceMember, WorkspaceMembersPort,
     },
 };
 use affine_store::{AccountScope, CanonicalOrigin};
@@ -47,6 +47,8 @@ pub trait DesktopLocalCopyHost {
 /// Optional collaboration ports supplied by the composition root.
 #[derive(Default)]
 pub struct DesktopCollabPorts {
+    pub comments: Option<Box<dyn CommentsPort>>,
+    pub notifications: Option<Box<dyn NotificationsPort>>,
     pub members: Option<Box<dyn WorkspaceMembersPort>>,
     pub publication: Option<Box<dyn DocPublicationPort>>,
     pub history: Option<Box<dyn DocHistoryPort>>,
@@ -58,6 +60,8 @@ pub struct DesktopCollabPorts {
 /// The anonymous `PublicDocReader` is intentionally excluded and lives in `public_reader.rs`.
 #[derive(Default)]
 pub(crate) struct DesktopCollabRuntime {
+    pub(crate) comments: Option<Box<dyn CommentsPort>>,
+    pub(crate) notifications: Option<Box<dyn NotificationsPort>>,
     pub(crate) members: Option<Box<dyn WorkspaceMembersPort>>,
     pub(crate) publication: Option<Box<dyn DocPublicationPort>>,
     pub(crate) history: Option<Box<dyn DocHistoryPort>>,

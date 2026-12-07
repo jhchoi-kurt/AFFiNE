@@ -499,7 +499,7 @@ pub fn build_edgeless_layer_prepared(
                                                 );
                                                 block.body.paint(
                                                     origin,
-                                                    BlockPaint::default(),
+                                                    &BlockPaint::default(),
                                                     window,
                                                     cx,
                                                 );
@@ -573,7 +573,8 @@ pub fn build_edgeless_layer_prepared(
                                     for block in &et.layout.blocks {
                                         let origin =
                                             point(px(et.rect.x + block.x), px(et.rect.y + block.y));
-                                        block.body.paint(origin, BlockPaint::default(), window, cx);
+                                        let state = BlockPaint::default();
+                                        block.body.paint(origin, &state, window, cx);
                                     }
                                     if let Some((ref eid, false, ref sel_rects, caret)) =
                                         editing_overlay

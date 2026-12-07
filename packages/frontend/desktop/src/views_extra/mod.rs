@@ -5,6 +5,7 @@ mod docs_explorer;
 mod history_modal;
 mod invite_modal;
 mod journals;
+pub(crate) mod notifications;
 mod outline_rail;
 mod public_reader;
 mod right_sidebar;

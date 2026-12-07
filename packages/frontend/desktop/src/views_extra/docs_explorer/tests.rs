@@ -10,6 +10,102 @@ use ui_tokens::ThemeMode;
 
 use crate::{DesktopAppState, DesktopRoute, DesktopShellView, register_desktop_fonts};
 
+#[cfg(test)]
+mod cloud_reader {
+    use super::*;
+    #[test]
+    fn cloud_reader_cannot_save_all_docs_filters() {
+        use std::sync::{Arc, Mutex};
+
+        use affine_client::{AccountAccess, remote::RemoteWorkspace};
+        use affine_store::AccountScope;
+
+        use crate::{
+            WorkspaceKind,
+            cloud::CloudBinding,
+            doc_store::{PendingUpdates, SessionWriter},
+            workbench::StoredWorkspaces,
+        };
+
+        const SAVE: &str = "desktop.explorer.filters.save";
+        const TIME: i64 = 1_796_385_600_000;
+        let (mut state, mut sessions) = DesktopAppState::open_local(
+            &StoredWorkspaces::new(),
+            ThemeMode::Light,
+            "2026-12-03",
+            TIME,
+        )
+        .expect("open workspace");
+        let workspace = state.store.active_workspace().id.clone();
+        let index = sessions
+            .iter()
+            .position(|(id, _)| id == &workspace)
+            .expect("active session");
+        let (_, mut session) = sessions.swap_remove(index);
+        let _ = session.drain_persist_updates();
+        let session = Arc::new(Mutex::new(session));
+        let editor_updates = PendingUpdates::default();
+        state.store.bind_writer(SessionWriter::new(
+            &workspace,
+            session.clone(),
+            editor_updates.clone(),
+            TIME,
+        ));
+        state.store.workspaces[state.store.active_workspace_idx].kind = WorkspaceKind::Cloud;
+        let scope = AccountScope {
+            origin: "https://example.com".parse().expect("origin"),
+            user_id: "reader".into(),
+        };
+        let shell = ExplorerShell::open(1280, 800, state);
+        shell.update(|view, _, cx| {
+            view.cloud.active_scope = Some(scope.clone());
+            view.cloud
+                .access
+                .insert(scope.clone(), AccountAccess::Active);
+            view.cloud
+                .accounts
+                .entry(scope.clone())
+                .or_default()
+                .workspaces
+                .push(RemoteWorkspace {
+                    id: "remote-ws".into(),
+                    name: "Team Cloud".into(),
+                    read_only: true,
+                });
+            view.cloud.binding = Some(CloudBinding {
+                scope,
+                remote_id: "remote-ws".into(),
+                shell_id: workspace,
+                session: session.clone(),
+                editor_updates,
+                doc_id: None,
+                collaborators: Vec::new(),
+                #[cfg(target_arch = "wasm32")]
+                web_root_revision: None,
+                #[cfg(target_arch = "wasm32")]
+                web_doc_revisions: Default::default(),
+            });
+            assert!(view.is_cloud_workspace_readonly());
+            assert!(!view.state.store.is_readonly_sqlite());
+            cx.notify();
+        });
+        shell.window.request_frame();
+        shell.click("desktop.explorer.pinned.add");
+        shell.click("desktop.explorer.pinned.filter");
+        shell.key("escape");
+        assert!(shell.contains(SAVE));
+        shell.click(SAVE);
+        assert!(!shell.contains("desktop.explorer.save_filters.confirm"));
+        assert!(
+            session
+                .lock()
+                .expect("lock session")
+                .drain_persist_updates()
+                .is_empty()
+        );
+    }
+}
+
 pub(super) struct ExplorerShell {
     app: ApplicationHandle,
     handle: WindowHandle<DesktopShellView>,

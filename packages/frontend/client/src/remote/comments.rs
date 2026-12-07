@@ -323,6 +323,20 @@ impl CommentPanelSession {
             self.drafts.remove(&key);
         }
     }
+
+    /// Remove the draft that a request sent after its panel closed, unless it changed since.
+    pub fn discard_submitted_draft(
+        &mut self,
+        scope: &AccountScope,
+        target: &CommentTarget,
+        draft: &CommentDraftTarget,
+        submitted: &Value,
+    ) {
+        let key = (scope.clone(), target.clone(), draft.clone());
+        if self.drafts.get(&key) == Some(submitted) {
+            self.drafts.remove(&key);
+        }
+    }
 }
 
 async fn read_snapshot(
@@ -668,5 +682,28 @@ mod tests {
         assert_eq!(panel.draft(&b), Some(&json!("alice b")));
         panel.open(bob, doc);
         assert_eq!(panel.draft(&a), Some(&json!("bob a")));
+    }
+
+    #[test]
+    fn a_submitted_draft_is_discarded_after_the_panel_closed_only_while_unchanged() {
+        let scope = AccountScope {
+            origin: "https://example.com".parse().unwrap(),
+            user_id: "alice".into(),
+        };
+        let doc = CommentTarget {
+            workspace_id: "ws".into(),
+            doc_id: "doc".into(),
+        };
+        let root = CommentDraftTarget::Root;
+        for (current, kept) in [("sent", None), ("typed later", Some(json!("typed later")))] {
+            let mut panel = CommentPanelSession::default();
+            panel.open(scope.clone(), doc.clone());
+            let (request, _) = panel.request().unwrap();
+            panel.set_draft(&request, root.clone(), Some(json!(current)));
+            panel.close();
+            panel.discard_submitted_draft(&scope, &doc, &root, &json!("sent"));
+            panel.open(scope.clone(), doc.clone());
+            assert_eq!(panel.draft(&root).cloned(), kept, "{current}");
+        }
     }
 }

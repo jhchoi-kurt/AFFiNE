@@ -537,6 +537,13 @@ impl ParagraphLayout<'_> {
                             style.code_bg,
                         );
                     }
+                    if !span.marks.comments.is_empty() {
+                        decorate(
+                            DecorationKind::Comment(span.marks.comments.clone()),
+                            rect(top, self.line_height),
+                            ui::transparent_black(),
+                        );
+                    }
                     if let Some(link) = &span.marks.link {
                         decorate(
                             DecorationKind::Link(link.clone()),

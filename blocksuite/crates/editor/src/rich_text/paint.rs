@@ -20,6 +20,35 @@ impl LaidOutRichParagraph {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.paint_with_comment_focus(origin, selections, carets, hovered_link, None, (window, cx));
+    }
+
+    pub(crate) fn paint_block_at(
+        &self,
+        origin: Point<Pixels>,
+        clip: Option<Bounds<Pixels>>,
+        focused_comment: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mut paint = |window: &mut Window| {
+            self.paint_with_comment_focus(origin, &[], &[], None, focused_comment, (window, cx));
+        };
+        match clip {
+            Some(bounds) => window.with_local_paint_mask(ui::ContentMask { bounds }, paint),
+            None => paint(window),
+        }
+    }
+
+    fn paint_with_comment_focus(
+        &self,
+        origin: Point<Pixels>,
+        selections: &[(Range<u64>, Hsla)],
+        carets: &[(CaretPosition, Hsla)],
+        hovered_link: Option<&Range<u64>>,
+        focused_comment: Option<&str>,
+        (window, cx): (&mut Window, &mut App),
+    ) {
         let translated = |b: Bounds<Pixels>| Bounds::new(origin + b.origin, b.size);
         let style = &self.style;
         for d in &self.decorations {
@@ -37,6 +66,31 @@ impl LaidOutRichParagraph {
                 DecorationKind::LatexChip(_) => {}
                 DecorationKind::DocGlyph(icon) => {
                     IconPaint::from_def(icon.def()).paint(bounds, d.color, window, cx)
+                }
+                DecorationKind::Comment(anchors) => {
+                    let open = anchors.iter().any(|(_, open)| *open);
+                    let active = anchors
+                        .iter()
+                        .any(|(id, _)| Some(id.as_str()) == focused_comment);
+                    let background = if active {
+                        Some("--affine-v2-block-comment-highlightActive")
+                    } else {
+                        open.then_some("--affine-v2-block-comment-highlightDefault")
+                    };
+                    if let Some(color) = background.and_then(|token| style.theme.css_var(token)) {
+                        window.paint_quad(fill(bounds, color));
+                    }
+                    if open
+                        && let Some(color) = style
+                            .theme
+                            .css_var("--affine-v2-block-comment-highlightUnderline")
+                    {
+                        let underline = Bounds::new(
+                            point(bounds.origin.x, bounds.bottom() - px(2.0)),
+                            size(bounds.size.width, px(2.0)),
+                        );
+                        window.paint_quad(fill(underline, color));
+                    }
                 }
                 _ => {}
             }

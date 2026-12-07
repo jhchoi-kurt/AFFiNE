@@ -640,6 +640,7 @@ impl DesktopDocStore {
 }
 
 mod backup;
+mod comments;
 mod database_backlinks;
 mod explorer_icon;
 mod explorer_prefs;

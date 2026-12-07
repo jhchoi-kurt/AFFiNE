@@ -320,7 +320,7 @@ impl BlockBody {
     pub(crate) fn paint(
         &self,
         origin: Point<Pixels>,
-        state: BlockPaint,
+        state: &BlockPaint,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -373,7 +373,7 @@ impl BlockBody {
     ) {
         let content = self.prims.len() - usize::from(self.caption_slot.is_some());
         for prim in &self.prims[..content] {
-            self.paint_single_prim(prim, origin, state, window, cx);
+            self.paint_single_prim(prim, origin, &state, window, cx);
         }
     }
 
@@ -388,7 +388,7 @@ impl BlockBody {
         if self.caption_slot.is_some()
             && let Some(prim) = self.prims.last()
         {
-            self.paint_single_prim(prim, origin, state, window, cx);
+            self.paint_single_prim(prim, origin, &state, window, cx);
         }
     }
 
@@ -402,7 +402,7 @@ impl BlockBody {
     fn paint_prims(
         &self,
         origin: Point<Pixels>,
-        state: BlockPaint,
+        state: &BlockPaint,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -415,7 +415,7 @@ impl BlockBody {
         &self,
         prim: &Prim,
         origin: Point<Pixels>,
-        state: BlockPaint,
+        state: &BlockPaint,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -472,15 +472,13 @@ impl BlockBody {
             }
             Prim::Rich { x, y, layout, clip } => {
                 let text_origin = point(origin.x + px(*x), origin.y + px(*y));
-                match clip {
-                    Some(clip) => window.with_local_paint_mask(
-                        ui::ContentMask {
-                            bounds: clip.bounds(origin),
-                        },
-                        |window| layout.paint_at(text_origin, &[], &[], None, window, cx),
-                    ),
-                    None => layout.paint_at(text_origin, &[], &[], None, window, cx),
-                }
+                layout.paint_block_at(
+                    text_origin,
+                    clip.map(|clip| clip.bounds(origin)),
+                    state.focused_comment.as_deref(),
+                    window,
+                    cx,
+                );
             }
             Prim::Icon { rect, icon, color } => {
                 icon.paint(rect.bounds(origin), *color, window, cx);

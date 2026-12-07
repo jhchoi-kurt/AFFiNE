@@ -125,6 +125,8 @@ impl PlaygroundView {
             self.sync_link_popup_for_caret(layout, now_ms);
         }
         self.overlays.set_database_readonly(self.database_readonly);
+        self.overlays
+            .set_comment_enabled(self.can_comment_selection());
         let local_collapsed = self.flow.local_collapsed.clone();
         let scene = self.overlay_scene(
             &snapshot,
@@ -134,7 +136,7 @@ impl PlaygroundView {
             &local_collapsed,
         );
         let input = self.link_input_state();
-        let layer = self
+        let mut layer = self
             .overlays
             .page_layer(&scene, palette, now_ms, window, cx);
         // The toolbar, and its link field with it, goes when the selection does.
@@ -149,6 +151,10 @@ impl PlaygroundView {
         if self.overlays.linked_doc_menu().is_none() {
             self.editor.linked_doc_trigger = None;
         }
+        layer
+            .0
+            .focused_comment
+            .clone_from(&self.comment_hooks.focused);
         layer
     }
 }

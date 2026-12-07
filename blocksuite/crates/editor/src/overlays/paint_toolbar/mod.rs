@@ -21,6 +21,10 @@ use dropdowns::{
 use link_fields::{render_toolbar_link_row, render_toolbar_text_row};
 
 impl Overlays {
+    pub fn set_comment_enabled(&mut self, enabled: bool) {
+        self.comment_enabled = enabled;
+    }
+
     /// Return the host's new-tab, split-view, and center-peek capabilities.
     pub fn open_doc_destinations(&self, scene: &OverlayScene<'_>) -> (bool, bool, bool) {
         super::link_popup::desktop_open_items_available(self, scene)
@@ -88,6 +92,8 @@ impl Overlays {
             !scene.suppress_floating_format_buttons && !cell_text && (wide || block_actions);
         let show_convert = !cell_text && (wide || !text_actions);
         let compact_blocks = !wide && block_actions && text_actions;
+        let comment_enabled =
+            self.comment_enabled && !standalone_link && !cell_text && !whole_blocks;
 
         // Compute exact content width for grouped ToolbarChrome layout.
         let btn = TOOLBAR_CHROME_BTN;
@@ -113,7 +119,8 @@ impl Overlays {
         let chrome_px = if wide { TOOLBAR_CHROME_PX } else { 4.0_f32 };
         let sep_w = TOOLBAR_SEP_SLOT;
 
-        let inline_count = if wide && !cell_text { 7usize } else { 6usize };
+        let inline_count =
+            if wide && !cell_text { 7usize } else { 6usize } + usize::from(comment_enabled);
         let mut group_count = 0usize;
         let mut items_total = 0.0_f32;
         let mut add_group = |w: f32| {
@@ -385,8 +392,24 @@ impl Overlays {
                         cx,
                     ));
                 }
-                cursor_x += inline_actions.len() as f32 * btn
-                    + inline_actions.len().saturating_sub(1) as f32 * inner_gap
+                if comment_enabled {
+                    let bx = cursor_x + inline_actions.len() as f32 * (btn + inner_gap);
+                    inline_row = inline_row.child(toolbar_icon_button(
+                        "comment",
+                        ui::snap_id!("overlay.format_toolbar.comment"),
+                        "overlay.format_toolbar",
+                        "Comment",
+                        FlowRect::new(bx, btn_y, btn, btn),
+                        false,
+                        interactive,
+                        icon("CommentIcon", TOOLBAR_CHROME_ICON, palette.icon).into_any_element(),
+                        OverlayEvent::CreateComment,
+                        palette,
+                        cx,
+                    ));
+                }
+                cursor_x += inline_count as f32 * btn
+                    + inline_count.saturating_sub(1) as f32 * inner_gap
                     + group_gap
                     + sep_w
                     + group_gap;

@@ -84,7 +84,7 @@ pub(super) fn run_collab_gallery(out_dir: PathBuf) -> Result<()> {
                         public_reader: Some(Box::new(GalleryPublicReader {
                             doc_bytes: public_bytes.clone(),
                         })),
-                        local_copy_host: None,
+                        ..Default::default()
                     },
                     cx,
                 );

@@ -24,6 +24,7 @@ mod peek;
 /// Active tab of the right inspector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocInspectorTab {
+    Comments,
     Outline,
     Info,
     Frame,
@@ -127,6 +128,8 @@ pub struct DesktopAppState {
     pub peek_view: PeekViewState,
     pub inspector_tab: Option<DocInspectorTab>,
     pub modal: Option<DesktopModal>,
+    /// The settings dialog opens on the members of the workspace instead of its first page.
+    pub(crate) settings_opens_members: bool,
     pub collection_editor: Option<CollectionEditor>,
     doc_routes_revision: Option<u64>,
 }
@@ -291,6 +294,7 @@ impl DesktopAppState {
             peek_view: PeekViewState::default(),
             inspector_tab: None,
             modal: None,
+            settings_opens_members: false,
             collection_editor: None,
             doc_routes_revision: None,
         }
@@ -625,6 +629,13 @@ impl DesktopAppState {
         self.quick_search.close();
         self.peek_view.close();
         self.modal = Some(DesktopModal::Settings);
+        self.settings_opens_members = false;
+    }
+
+    /// Open the settings dialog on the members of the active workspace.
+    pub(crate) fn open_workspace_members(&mut self) {
+        self.open_settings();
+        self.settings_opens_members = true;
     }
 
     pub fn close_modal(&mut self) {

@@ -14,8 +14,8 @@ use affine_client::{
         VaultError,
     },
     remote::{
-        CatalogPort, MemberQuery, RemoteError, ServerProbePort, SessionInfo, SessionPort,
-        WorkspaceMembersPort,
+        CatalogPort, CommentTarget, CommentsPort, MemberQuery, NotificationsPort, PageQuery,
+        RemoteError, ServerProbePort, SessionInfo, SessionPort, WorkspaceMembersPort,
     },
 };
 use affine_compat_v027::http::RawHttpResponse;
@@ -184,6 +184,96 @@ fn ports_bind_the_token_of_each_account_and_report_collaboration_session_errors(
     assert_eq!(
         *notices.lock().expect("notices"),
         [(scope("alice"), None, RemoteError::SessionExpired)]
+    );
+}
+
+#[test]
+fn comments_and_notifications_ports_bind_bearer_and_record_session_notices() {
+    let comments_ok = json!({
+        "data": {
+            "workspace": {
+                "comments": {
+                    "totalCount": 0,
+                    "pageInfo": {"hasNextPage": false, "endCursor": null},
+                    "edges": []
+                }
+            }
+        }
+    });
+    let notifications_ok = json!({
+        "data": {
+            "currentUser": {
+                "notifications": {
+                    "totalCount": 0,
+                    "pageInfo": {"hasNextPage": false, "endCursor": null},
+                    "edges": []
+                }
+            }
+        }
+    });
+    let expired = json!({"errors":[{"message":"expired"}]});
+    let tape = Tape::new([
+        (200, comments_ok),
+        (200, notifications_ok),
+        (401, expired.clone()),
+        (401, expired),
+    ]);
+    let tokens = AccountTokens::default();
+    let notices = SessionNotices::default();
+    tokens.lock().expect("tokens").extend([
+        (scope("alice"), "alice-token".to_owned()),
+        (scope("bob"), "bob-token".to_owned()),
+    ]);
+    let mut ports = ports(&tape, &tokens, &notices);
+    let target = CommentTarget {
+        workspace_id: "ws".into(),
+        doc_id: "doc".into(),
+    };
+    let query = PageQuery::new(None, 10);
+
+    assert_eq!(
+        block_on(ports.list_comments(&scope("alice"), &target, &query))
+            .expect("list comments")
+            .total_count,
+        0
+    );
+    assert_eq!(
+        block_on(ports.list_notifications(&scope("bob"), &query))
+            .expect("list notifications")
+            .total_count,
+        0
+    );
+    assert_eq!(
+        block_on(ports.list_comments(&scope("alice"), &target, &query)).map(|_| ()),
+        Err(RemoteError::SessionExpired)
+    );
+    assert_eq!(
+        block_on(ports.list_notifications(&scope("bob"), &query)).map(|_| ()),
+        Err(RemoteError::SessionExpired)
+    );
+
+    let sent = tape.sent.lock().expect("tape");
+    let bearers: Vec<_> = sent
+        .iter()
+        .map(|sent| sent.header("authorization").unwrap_or_default())
+        .collect();
+    assert_eq!(
+        bearers,
+        [
+            "Bearer alice-token",
+            "Bearer bob-token",
+            "Bearer alice-token",
+            "Bearer bob-token"
+        ]
+    );
+    assert!(sent.iter().all(|sent| sent.method == "POST"));
+    assert!(sent.iter().all(|sent| sent.header("cookie").is_none()));
+    assert_eq!(
+        *notices.lock().expect("notices"),
+        [
+            (scope("alice"), None, RemoteError::SessionExpired),
+            (scope("bob"), None, RemoteError::SessionExpired),
+        ]
     );
 }
 
