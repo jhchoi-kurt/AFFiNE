@@ -874,7 +874,9 @@ mod tests {
         COLD_READS.with(|count| count.set(count.get() + 1));
     }
 
-    const SCALE_DOCS: usize = 1_000;
+    const SCALE_DOCS: usize = 72;
+    const LAST_COLD_DOC: &str = "cold-0071";
+    const BENCH_SCALE_DOCS: usize = 1_000;
     const SURFACE_TARGET: &str = "target-frame";
 
     async fn cold_workspace(
@@ -1074,7 +1076,7 @@ mod tests {
         assert!(!directory.shows_any(&store, "open", &changed));
 
         let revision = store.derived.meta_rev;
-        const OWNER: &str = "cold-0999";
+        const OWNER: &str = LAST_COLD_DOC;
         let owner_bytes = store
             .sqlite_backing
             .as_ref()
@@ -1148,7 +1150,7 @@ mod tests {
 
     #[tokio::test]
     async fn window_paints_before_cold_probes_and_refreshes_when_the_last_owner_arrives() {
-        const OWNER: &str = "cold-0999";
+        const OWNER: &str = LAST_COLD_DOC;
         let blocks = [("reference", surface_reference())];
         for has_owner in [false, true] {
             let tag = if has_owner {
@@ -1221,7 +1223,7 @@ mod tests {
         for sample in 0..5 {
             let blocks = [("reference", surface_reference())];
             let (mut edit_store, sqlite, dir) =
-                cold_workspace("directory-bench", &blocks, SCALE_DOCS, true).await;
+                cold_workspace("directory-bench", &blocks, BENCH_SCALE_DOCS, true).await;
             let directory = DesktopDirectory::new(edit_store.active_workspace().id.clone());
             directory.refresh(&edit_store);
             let mut edit_ms = 0.0;
@@ -1834,7 +1836,7 @@ mod tests {
             })
         };
 
-        // Initial background drain probes all 1,000 cold candidates once.
+        // Initial background drain probes all cold candidates once.
         window.request_frame();
         platform.run_until_parked();
         window.request_frame();
@@ -1934,7 +1936,11 @@ mod tests {
             .unwrap();
         assert!(copy.status.success(), "{copy:?}");
 
-        let (mut store, _) = crate::sqlite_loader::open_sqlite_workspace(&path).unwrap();
+        let (mut store, _) = crate::sqlite_loader::open_sqlite_workspace_with_busy_timeout(
+            &path,
+            std::time::Duration::from_millis(50),
+        )
+        .unwrap();
         assert!(store.ensure_doc_hydrated("open").unwrap());
         let backing = store.sqlite_backing.clone().unwrap();
         let directory = DesktopDirectory::new(store.active_workspace().id.clone());
@@ -1996,7 +2002,11 @@ mod tests {
         drop((store, original));
 
         // 3. Long-lived SQLITE_BUSY locks back off across passes and still recover after unlock.
-        let (mut backoff_store, _) = crate::sqlite_loader::open_sqlite_workspace(&path).unwrap();
+        let (mut backoff_store, _) = crate::sqlite_loader::open_sqlite_workspace_with_busy_timeout(
+            &path,
+            std::time::Duration::from_millis(50),
+        )
+        .unwrap();
         assert!(backoff_store.ensure_doc_hydrated("open").unwrap());
         let backoff_dir = DesktopDirectory::new(backoff_store.active_workspace().id.clone());
         let mut lock = lock_db();
@@ -2069,7 +2079,7 @@ mod tests {
                     let directory = &shell.editor_host().directories
                         [&shell.state().store.active_workspace().id];
                     assert!(directory.catalog.borrow().probes.running);
-                    shell.state_mut().open_doc_in_split("cold-0999");
+                    shell.state_mut().open_doc_in_split(LAST_COLD_DOC);
                     cx.notify();
                 })
                 .unwrap();

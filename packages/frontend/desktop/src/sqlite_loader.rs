@@ -9,7 +9,10 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
+    time::Duration,
 };
+
+const DEFAULT_SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
 
 use affine_client::{LinkGraph, WeightedSearchEngine};
 use affine_store::{
@@ -69,22 +72,26 @@ async fn read_userdata_table(
 enum SqliteWorkerReq {
     OpenWorkspace {
         path: PathBuf,
+        busy_timeout: Duration,
         reply: mpsc::Sender<Result<WorkspaceOpenPayload>>,
     },
     LoadDoc {
         path: PathBuf,
         doc_id: String,
         opens: Arc<AtomicU64>,
+        busy_timeout: Duration,
         reply: mpsc::Sender<Result<Option<Vec<u8>>>>,
     },
     ListDocIds {
         path: PathBuf,
         opens: Arc<AtomicU64>,
+        busy_timeout: Duration,
         reply: mpsc::Sender<Result<Vec<String>>>,
     },
     LoadAllBlobs {
         path: PathBuf,
         opens: Arc<AtomicU64>,
+        busy_timeout: Duration,
         reply: mpsc::Sender<Result<Vec<(String, String, Vec<u8>)>>>,
     },
     /// The last handle of a backing went away: close its read connection.
@@ -221,6 +228,7 @@ async fn with_read_connection<T, F>(
     cached: &mut Option<ReadConnection>,
     path: &Path,
     opens: &Arc<AtomicU64>,
+    busy_timeout: Duration,
     op: F,
 ) -> Result<T>
 where
@@ -244,7 +252,10 @@ where
             opens: opens.clone(),
             path: canonical.clone(),
             identity: identity.clone(),
-            storage: SqliteDocStorage::open_read_only(path_str.clone()),
+            storage: SqliteDocStorage::open_read_only_with_busy_timeout(
+                path_str.clone(),
+                busy_timeout,
+            ),
             immutable: false,
         }
     });
@@ -281,9 +292,10 @@ async fn load_doc(
     path: &Path,
     doc_id: &str,
     opens: &Arc<AtomicU64>,
+    busy_timeout: Duration,
 ) -> Result<Option<Vec<u8>>> {
     let doc_id = doc_id.to_owned();
-    with_read_connection(cached, path, opens, move |storage| {
+    with_read_connection(cached, path, opens, busy_timeout, move |storage| {
         let doc_id = doc_id.clone();
         Box::pin(async move { read_doc(storage, &doc_id).await })
     })
@@ -309,8 +321,9 @@ async fn load_all_blobs(
     cached: &mut Option<ReadConnection>,
     path: &Path,
     opens: &Arc<AtomicU64>,
+    busy_timeout: Duration,
 ) -> Result<Vec<(String, String, Vec<u8>)>> {
-    with_read_connection(cached, path, opens, |storage| {
+    with_read_connection(cached, path, opens, busy_timeout, |storage| {
         Box::pin(read_all_blobs(storage))
     })
     .await
@@ -320,8 +333,9 @@ async fn list_doc_ids(
     cached: &mut Option<ReadConnection>,
     path: &Path,
     opens: &Arc<AtomicU64>,
+    busy_timeout: Duration,
 ) -> Result<Vec<String>> {
-    with_read_connection(cached, path, opens, |storage| {
+    with_read_connection(cached, path, opens, busy_timeout, |storage| {
         Box::pin(read_doc_ids(storage))
     })
     .await
@@ -353,25 +367,56 @@ fn sqlite_worker() -> Result<&'static mpsc::Sender<SqliteWorkerReq>> {
                     let mut cached: Option<ReadConnection> = None;
                     while let Ok(req) = rx.recv() {
                         match req {
-                            SqliteWorkerReq::OpenWorkspace { path, reply } => {
-                                let _ = reply.send(rt.block_on(open_workspace(&path)));
+                            SqliteWorkerReq::OpenWorkspace {
+                                path,
+                                busy_timeout,
+                                reply,
+                            } => {
+                                let _ =
+                                    reply.send(rt.block_on(open_workspace(&path, busy_timeout)));
                             }
                             SqliteWorkerReq::LoadDoc {
                                 path,
                                 doc_id,
                                 opens,
+                                busy_timeout,
                                 reply,
                             } => {
-                                let res =
-                                    rt.block_on(load_doc(&mut cached, &path, &doc_id, &opens));
+                                let res = rt.block_on(load_doc(
+                                    &mut cached,
+                                    &path,
+                                    &doc_id,
+                                    &opens,
+                                    busy_timeout,
+                                ));
                                 let _ = reply.send(res);
                             }
-                            SqliteWorkerReq::ListDocIds { path, opens, reply } => {
-                                let res = rt.block_on(list_doc_ids(&mut cached, &path, &opens));
+                            SqliteWorkerReq::ListDocIds {
+                                path,
+                                opens,
+                                busy_timeout,
+                                reply,
+                            } => {
+                                let res = rt.block_on(list_doc_ids(
+                                    &mut cached,
+                                    &path,
+                                    &opens,
+                                    busy_timeout,
+                                ));
                                 let _ = reply.send(res);
                             }
-                            SqliteWorkerReq::LoadAllBlobs { path, opens, reply } => {
-                                let res = rt.block_on(load_all_blobs(&mut cached, &path, &opens));
+                            SqliteWorkerReq::LoadAllBlobs {
+                                path,
+                                opens,
+                                busy_timeout,
+                                reply,
+                            } => {
+                                let res = rt.block_on(load_all_blobs(
+                                    &mut cached,
+                                    &path,
+                                    &opens,
+                                    busy_timeout,
+                                ));
                                 let _ = reply.send(res);
                             }
                             SqliteWorkerReq::Release { opens } => {
@@ -392,11 +437,12 @@ fn sqlite_worker() -> Result<&'static mpsc::Sender<SqliteWorkerReq>> {
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-async fn open_workspace(path: &Path) -> Result<WorkspaceOpenPayload> {
+async fn open_workspace(path: &Path, busy_timeout: Duration) -> Result<WorkspaceOpenPayload> {
     let canonical_path = std::fs::canonicalize(path)
         .with_context(|| format!("canonicalizing SQLite path `{}`", path.display()))?;
     let path_str = canonical_path.to_string_lossy().into_owned();
-    let storage = SqliteDocStorage::open_read_only(path_str.clone());
+    let storage =
+        SqliteDocStorage::open_read_only_with_busy_timeout(path_str.clone(), busy_timeout);
     let snapshot_res = read_workspace_snapshot(&storage).await;
     storage.close().await;
     match snapshot_res {
@@ -434,11 +480,21 @@ pub struct SqliteLazyBacking {
     pub path: PathBuf,
     pub space_id: String,
     pub blob_count: usize,
+    busy_timeout: Duration,
     lease: Arc<BackingLease>,
 }
 
 impl SqliteLazyBacking {
     pub fn new(path: impl Into<PathBuf>, space_id: impl Into<String>, blob_count: usize) -> Self {
+        Self::with_busy_timeout(path, space_id, blob_count, DEFAULT_SQLITE_BUSY_TIMEOUT)
+    }
+
+    fn with_busy_timeout(
+        path: impl Into<PathBuf>,
+        space_id: impl Into<String>,
+        blob_count: usize,
+        busy_timeout: Duration,
+    ) -> Self {
         Self {
             lease: Arc::new(BackingLease {
                 opens: Arc::default(),
@@ -446,6 +502,7 @@ impl SqliteLazyBacking {
             path: path.into(),
             space_id: space_id.into(),
             blob_count,
+            busy_timeout,
         }
     }
 
@@ -462,6 +519,7 @@ impl SqliteLazyBacking {
                 path: self.path.clone(),
                 doc_id: doc_id.to_string(),
                 opens: Arc::clone(&self.lease.opens),
+                busy_timeout: self.busy_timeout,
                 reply: reply_tx,
             })
             .map_err(|_| anyhow::anyhow!("sqlite read-only worker channel closed"))?;
@@ -476,6 +534,7 @@ impl SqliteLazyBacking {
             .send(SqliteWorkerReq::ListDocIds {
                 path: self.path.clone(),
                 opens: Arc::clone(&self.lease.opens),
+                busy_timeout: self.busy_timeout,
                 reply: reply_tx,
             })
             .map_err(|_| anyhow::anyhow!("sqlite read-only worker channel closed"))?;
@@ -490,6 +549,7 @@ impl SqliteLazyBacking {
             .send(SqliteWorkerReq::LoadAllBlobs {
                 path: self.path.clone(),
                 opens: Arc::clone(&self.lease.opens),
+                busy_timeout: self.busy_timeout,
                 reply: reply_tx,
             })
             .map_err(|_| anyhow::anyhow!("sqlite read-only worker channel closed"))?;
@@ -515,16 +575,20 @@ pub struct SqliteLoadStats {
 /// Open an existing 5-step-migrated `.affine` / `<spaceId>.db` SQLite workspace in place
 /// with zero CRDT writeback and lazy per-document hydration.
 pub fn open_sqlite_workspace(path: impl AsRef<Path>) -> Result<(DesktopDocStore, SqliteLoadStats)> {
-    let path = std::fs::canonicalize(path.as_ref()).with_context(|| {
-        format!(
-            "canonicalizing SQLite workspace path `{}`",
-            path.as_ref().display()
-        )
-    })?;
+    open_sqlite_workspace_with_timeout(path.as_ref(), DEFAULT_SQLITE_BUSY_TIMEOUT)
+}
+
+fn open_sqlite_workspace_with_timeout(
+    path: &Path,
+    busy_timeout: Duration,
+) -> Result<(DesktopDocStore, SqliteLoadStats)> {
+    let path = std::fs::canonicalize(path)
+        .with_context(|| format!("canonicalizing SQLite workspace path `{}`", path.display()))?;
     let (reply_tx, reply_rx) = mpsc::channel();
     sqlite_worker()?
         .send(SqliteWorkerReq::OpenWorkspace {
             path: path.clone(),
+            busy_timeout,
             reply: reply_tx,
         })
         .map_err(|_| anyhow::anyhow!("sqlite read-only worker channel closed"))?;
@@ -600,7 +664,12 @@ pub fn open_sqlite_workspace(path: impl AsRef<Path>) -> Result<(DesktopDocStore,
         derived: crate::doc_store::DerivedCache::default(),
         writer: None,
         frozen_workspace_id: None,
-        sqlite_backing: Some(SqliteLazyBacking::new(path, space_id, blob_count)),
+        sqlite_backing: Some(SqliteLazyBacking::with_busy_timeout(
+            path,
+            space_id,
+            blob_count,
+            busy_timeout,
+        )),
     };
     store.reindex_all();
 
@@ -615,6 +684,14 @@ pub fn open_sqlite_workspace(path: impl AsRef<Path>) -> Result<(DesktopDocStore,
         pending_writebacks,
     };
     Ok((store, stats))
+}
+
+#[cfg(test)]
+pub(crate) fn open_sqlite_workspace_with_busy_timeout(
+    path: &Path,
+    busy_timeout: Duration,
+) -> Result<(DesktopDocStore, SqliteLoadStats)> {
+    open_sqlite_workspace_with_timeout(path, busy_timeout)
 }
 
 #[cfg(test)]

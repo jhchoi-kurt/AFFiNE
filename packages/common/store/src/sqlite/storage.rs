@@ -77,6 +77,14 @@ impl SqliteDocStorage {
     /// immediately observable. For standalone static `.affine` backup archives where zero `-wal` /
     /// `-shm` sidecar creation is required, call [`Self::open_backup_immutable`] explicitly.
     pub fn open_read_only(path: impl Into<String>) -> Self {
+        Self::open_read_only_with_busy_timeout(path, std::time::Duration::from_millis(5_000))
+    }
+
+    /// Open an existing SQLite database in read-only mode with an explicit `busy_timeout`.
+    pub fn open_read_only_with_busy_timeout(
+        path: impl Into<String>,
+        busy_timeout: std::time::Duration,
+    ) -> Self {
         let raw_path = path.into();
         let path = if raw_path == ":memory:" {
             raw_path
@@ -90,7 +98,7 @@ impl SqliteDocStorage {
             .read_only(true)
             .immutable(false)
             .create_if_missing(false)
-            .busy_timeout(std::time::Duration::from_millis(5_000));
+            .busy_timeout(busy_timeout);
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_lazy_with(options);
