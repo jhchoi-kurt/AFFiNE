@@ -33,6 +33,23 @@ mod workspace;
 
 #[cfg(target_arch = "wasm32")]
 pub use affine_desktop::*;
+#[cfg(target_arch = "wasm32")]
+pub use http_transport::WebHttpTransport;
+#[cfg(target_arch = "wasm32")]
+pub use mount::mount_web_desktop;
+#[cfg(target_arch = "wasm32")]
+pub use socket::BrowserCloud;
+
+/// `true` when this build exports the default `mount_web_desktop_host` entry (`entry`
+/// feature). An app root that builds without it exports its own entry and calls
+/// `mount_web_desktop`.
+pub const DEFAULT_ENTRY: bool = cfg!(feature = "entry");
+
+/// Extra composition that an app root runs on the shell after the host attaches its ports.
+/// The default entry runs none.
+#[cfg(target_arch = "wasm32")]
+pub type ShellConfigure =
+    fn(&mut affine_desktop::DesktopShellView, &mut ui::Context<affine_desktop::DesktopShellView>);
 
 #[cfg(target_arch = "wasm32")]
 mod mount {
@@ -96,6 +113,8 @@ mod mount {
         js_sys::Reflect::get(value, &name.into()).ok()?.as_string()
     }
 
+    /// Mount the Web Desktop shell with its cloud and collaboration ports.
+    #[cfg(feature = "entry")]
     #[wasm_bindgen]
     pub fn mount_web_desktop_host(
         dark: bool,
@@ -112,6 +131,44 @@ mod mount {
         watch_online: Option<js_sys::Function>,
         cookie_transport: Option<WebHttpTransport>,
         browser_cloud: Option<BrowserCloud>,
+    ) -> Result<(), JsError> {
+        mount_web_desktop(
+            dark,
+            split_view,
+            workspace_id,
+            doc_id,
+            store,
+            now_ms,
+            host,
+            transport,
+            public_url,
+            origin,
+            leave_public_view,
+            watch_online,
+            cookie_transport,
+            browser_cloud,
+            None,
+        )
+    }
+
+    /// Mount the shell of `mount_web_desktop_host` and run `configure` on it after the host
+    /// attaches its ports.
+    pub fn mount_web_desktop(
+        dark: bool,
+        split_view: bool,
+        workspace_id: Option<String>,
+        doc_id: Option<String>,
+        store: Option<WebDesktopStore>,
+        now_ms: f64,
+        host: Option<WebDesktopHost>,
+        transport: Option<WebHttpTransport>,
+        public_url: Option<String>,
+        origin: &str,
+        leave_public_view: Option<js_sys::Function>,
+        watch_online: Option<js_sys::Function>,
+        cookie_transport: Option<WebHttpTransport>,
+        browser_cloud: Option<BrowserCloud>,
+        configure: Option<crate::ShellConfigure>,
     ) -> Result<(), JsError> {
         let address = public_url.and_then(|url| public_address(&url, origin));
         let public_only = address.is_some();
@@ -254,6 +311,9 @@ mod mount {
                         });
                     }
                     shell.open_public_doc(address, cx);
+                }
+                if let Some(configure) = configure {
+                    configure(shell, cx);
                 }
             },
         )

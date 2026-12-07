@@ -35,6 +35,7 @@ pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCreateHost(
 ///
 /// # Safety
 /// `env` must be a valid `JNIEnv*`; `language_tag` must be null or a valid `jstring`.
+#[cfg(feature = "entry")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCreateShellHost(
     env: JniEnvPtr,
@@ -44,8 +45,35 @@ pub unsafe extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeCreateShell
     utc_offset_minutes: JInt,
     dark: JBoolean,
 ) -> JLong {
+    unsafe {
+        create_shell_host(
+            env,
+            class,
+            language_tag,
+            now_ms,
+            utc_offset_minutes,
+            dark,
+            None,
+        )
+    }
+}
+
+/// Creates the host of `nativeCreateShellHost` and runs `configure` on the new shell.
+///
+/// # Safety
+/// `env` must be a valid `JNIEnv*`; `language_tag` must be null or a valid `jstring`.
+pub unsafe fn create_shell_host(
+    env: JniEnvPtr,
+    class: JClass,
+    language_tag: JString,
+    now_ms: JLong,
+    utc_offset_minutes: JInt,
+    dark: JBoolean,
+    configure: Option<crate::ShellConfigure>,
+) -> JLong {
     let tag = unsafe { read_jstring_utf8(env, language_tag) }.unwrap_or_else(|| "en".into());
-    let launch = ShellLaunch::new(&tag, now_ms, utc_offset_minutes, dark != 0);
+    let mut launch = ShellLaunch::new(&tag, now_ms, utc_offset_minutes, dark != 0);
+    launch.configure = configure;
     let runtime = AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch);
     create_host(env, class, runtime)
 }

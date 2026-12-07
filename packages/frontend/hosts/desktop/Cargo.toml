@@ -9,6 +9,11 @@ workspace = "../.."
 [[bin]]
 name = "affine-desktop"
 path = "src/main.rs"
+required-features = ["entry"]
+
+[features]
+default = ["entry"]
+entry = []
 
 [lints]
 workspace = true

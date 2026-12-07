@@ -215,7 +215,7 @@ mod tests {
 
         let (result, operations) = probe(vec![reply(
             200,
-            json!({ "data": { "serverConfig": config("0.28.0-beta.1", &["Copilot"]) } }),
+            json!({ "data": { "serverConfig": config("0.28.0-beta.1", &["Payment"]) } }),
         )])
         .await;
         let probe = result.unwrap();

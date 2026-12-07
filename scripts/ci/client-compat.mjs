@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, normalize, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const marker =
@@ -17,6 +17,8 @@ const forbiddenWire = [
   /\b(?:comments|commentChanges|notifications)\s*\(\s*(?:docId|pagination)\s*:/,
   /\b(?:edges\s*\{\s*(?:cursor|node)|node\s*\{\s+(?:id|action|content))\b/,
   /include_str!\(\s*"[^"]*\/(?:comment-[^/"]+|(?:list|read(?:-all)?)-notifications?)\.gql"/,
+  /"\/api\/copilot\/|\bcopilot\.delegated\./,
+  /\b(?:mutation|query|subscription)\s+(?:copilot\w*|\w*Copilot\w*|\w*TranscriptTask|\w*WorkspaceArtifacts?|\w*WorkspaceEmbedding\w*)\b/,
 ];
 
 const clientWireFields = [
@@ -33,18 +35,137 @@ const guardedRoots = [
   'blocksuite/crates',
 ];
 
-function* rustFiles(root) {
+// The public client has no assistant features. App roots outside this repository add them
+// through the host `entry` features, so these words never occur in the client workspace trees.
+const forbiddenAiTerms = [
+  /copilot/i,
+  /(?<![a-z])llms?(?![a-z])|(?<![A-Z])LLM|AILLM|Llms?(?![a-z])/,
+  /(?<![A-Za-z0-9])ai[-_]?chat(?![a-z])|(?<![A-Z])AI[-_]?CHAT(?![A-Z])|(?<![A-Z])AIChat|AiChat|(?<![a-z])aiChat/,
+  /(?<![A-Za-z0-9])affine[-_]ai(?![A-Za-z0-9])/,
+];
+const zeroAiRoots = [
+  'packages/common/store',
+  'packages/frontend/block-search',
+  'packages/frontend/client',
+  'packages/frontend/compat-v027',
+  'packages/frontend/legacy-import',
+  'packages/frontend/desktop',
+  'packages/frontend/mobile',
+  'packages/frontend/hosts',
+  'packages/ui',
+  'blocksuite/crates',
+];
+// Text that a file may keep, each with the reason. The gate removes it before it checks
+// the line, so every other occurrence in the file still fails.
+const zeroAiExemptions = [
+  {
+    path: 'packages/ui/tokens/tokens.rs',
+    pattern: /"--affine-ai-[a-z-]+"/g,
+    reason:
+      'extract-tokens.mjs writes the shadow tokens of @toeverything/theme with their CSS names',
+  },
+];
+const zeroAiFiles = [
+  'packages/frontend/Cargo.toml',
+  'packages/frontend/Cargo.lock',
+];
+const zeroAiExtensions = [
+  '.rs',
+  '.toml',
+  '.kt',
+  '.swift',
+  '.h',
+  '.js',
+  '.mjs',
+  '.html',
+  '.xml',
+  '.plist',
+  '.sh',
+];
+
+function* sourceFiles(root, extensions) {
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     const path = join(root, entry.name);
     if (
       entry.isDirectory() &&
-      !['target', 'node_modules', '.git'].includes(entry.name)
+      !['target', 'node_modules', '.git', 'dist'].includes(entry.name)
     ) {
-      yield* rustFiles(path);
-    } else if (entry.isFile() && entry.name.endsWith('.rs')) {
+      yield* sourceFiles(path, extensions);
+    } else if (
+      entry.isFile() &&
+      extensions.some(extension => entry.name.endsWith(extension))
+    ) {
       yield path;
     }
   }
+}
+
+export function checkZeroAiSources(sources) {
+  const errors = [];
+  for (const [path, source] of sources) {
+    const exemptions = zeroAiExemptions.filter(
+      exemption => exemption.path === path.replaceAll('\\', '/')
+    );
+    source.split('\n').forEach((line, index) => {
+      const checked = exemptions.reduce(
+        (text, { pattern }) => text.replace(pattern, ''),
+        line
+      );
+      const term = forbiddenAiTerms
+        .map(pattern => pattern.exec(checked)?.[0])
+        .find(Boolean);
+      if (term) {
+        errors.push(
+          `${path}:${index + 1}: assistant term ${term} is forbidden in the public client`
+        );
+      }
+    });
+  }
+  return errors;
+}
+
+export function checkZeroAiWorkspaceCoverage(
+  manifestSource,
+  roots = zeroAiRoots
+) {
+  const match = /\bmembers\s*=\s*\[([\s\S]*?)\]/.exec(manifestSource);
+  if (!match) {
+    return ['packages/frontend/Cargo.toml: missing workspace members list'];
+  }
+  const errors = [];
+  for (const [, member] of match[1].matchAll(/"([^"]+)"/g)) {
+    const resolved = normalize(join('packages/frontend', member)).replaceAll(
+      '\\',
+      '/'
+    );
+    const covered = roots.some(
+      root => resolved === root || resolved.startsWith(`${root}/`)
+    );
+    if (!covered) {
+      errors.push(
+        `packages/frontend/Cargo.toml: workspace member ${resolved} is not under zeroAiRoots`
+      );
+    }
+  }
+  return errors;
+}
+
+export function checkZeroAiBoundary(root) {
+  const coverageErrors = checkZeroAiWorkspaceCoverage(
+    readFileSync(join(root, 'packages/frontend/Cargo.toml'), 'utf8')
+  );
+  const paths = [
+    ...zeroAiRoots.flatMap(dir => [
+      ...sourceFiles(join(root, dir), zeroAiExtensions),
+    ]),
+    ...zeroAiFiles.map(file => join(root, file)),
+  ];
+  return [
+    ...coverageErrors,
+    ...checkZeroAiSources(
+      paths.map(path => [relative(root, path), readFileSync(path, 'utf8')])
+    ),
+  ];
 }
 
 export function checkWireSources(sources, backlog) {
@@ -93,7 +214,7 @@ export function checkWireSources(sources, backlog) {
 
 export function checkClientWireBoundary(root, backlog) {
   const sources = guardedRoots.flatMap(dir =>
-    [...rustFiles(join(root, dir))].map(path => [
+    [...sourceFiles(join(root, dir), ['.rs'])].map(path => [
       relative(root, path),
       readFileSync(path, 'utf8'),
     ])
@@ -167,10 +288,13 @@ export function checkNormalDependencies(metadata, wasm) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [path, target] = process.argv.slice(2);
-  const errors = checkNormalDependencies(
-    JSON.parse(readFileSync(path, 'utf8')),
-    target === 'wasm32-unknown-unknown'
-  );
+  const errors =
+    path === '--zero-ai'
+      ? checkZeroAiBoundary(fileURLToPath(new URL('../..', import.meta.url)))
+      : checkNormalDependencies(
+          JSON.parse(readFileSync(path, 'utf8')),
+          target === 'wasm32-unknown-unknown'
+        );
   for (const error of errors) console.error(error);
   if (errors.length) process.exitCode = 1;
 }

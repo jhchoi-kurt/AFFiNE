@@ -50,6 +50,15 @@ pub(crate) mod shell_runtime;
 #[cfg(any(target_os = "android", test, feature = "host-jni"))]
 pub(crate) mod shell_workspace;
 
+/// `true` when this build exports the default app entry (`entry` feature). An app root that
+/// builds without it exports its own entry and composes the shell through the public functions.
+pub const DEFAULT_ENTRY: bool = cfg!(feature = "entry");
+
+/// Extra composition that an app root runs on the mobile shell after the host attaches its
+/// platform services. The default entry runs none.
+pub type ShellConfigure =
+    fn(&mut affine_mobile::MobileShellView, &mut ui::Context<affine_mobile::MobileShellView>);
+
 pub use autofill::{
     AutofillEvent, AutofillFieldKind, AutofillFieldNode, AutofillRect, AutofillState,
 };

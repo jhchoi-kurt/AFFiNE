@@ -17,6 +17,7 @@ use ui::{
 use ui_tokens::ThemeMode;
 
 use crate::{
+    ShellConfigure,
     cloud::{NativeCloud, NativeCloudConfig, route_auth_link, shell_windows},
     compat_electron_storage,
     deep_link::DeepLink,
@@ -60,8 +61,9 @@ const WINDOW_CONTROLS_INSET: f32 = 82.0;
 /// The open windows with the pool window that each one writes through.
 type Windows = Rc<RefCell<Vec<(AnyWindowHandle, Rc<OnceCell<Running>>)>>>;
 
-/// Start the app and run the AppKit event loop. Returns only when the app cannot start.
-pub fn run(args: LaunchArgs) -> Result<()> {
+/// Start the app and run the AppKit event loop, with `configure` on the shell of each window.
+/// Returns only when the app cannot start.
+pub fn run(args: LaunchArgs, configure: Option<ShellConfigure>) -> Result<()> {
     // Only the default data directory takes the workspaces of the Electron app.
     let electron = match args.data_dir {
         Some(_) => Vec::new(),
@@ -84,7 +86,7 @@ pub fn run(args: LaunchArgs) -> Result<()> {
         let _ = links.unbounded_send(urls);
     });
     app.run(move |cx| {
-        if let Err(error) = launch(pool, boot, received, cx) {
+        if let Err(error) = launch(pool, boot, received, configure, cx) {
             eprintln!("AFFiNE could not open its window: {error:#}");
             cx.quit();
         }
@@ -103,6 +105,7 @@ fn launch(
     pool: Rc<WorkspaceSessionPool>,
     boot: Boot,
     mut received: mpsc::UnboundedReceiver<Vec<String>>,
+    configure: Option<ShellConfigure>,
     cx: &mut App,
 ) -> Result<()> {
     affine_desktop::register_desktop_fonts(cx)?;
@@ -129,7 +132,7 @@ fn launch(
     })
     .detach();
     let windows = Windows::default();
-    open_window(boot, &windows, cx)?;
+    open_window(boot, &windows, configure, cx)?;
     // A quit that no window can stop (the Dock, a log out) still writes what it can.
     cx.on_app_quit({
         let pool = pool.clone();
@@ -141,7 +144,7 @@ fn launch(
         }
     })
     .detach();
-    bind_menus(pool, windows, cx);
+    bind_menus(pool, windows, configure, cx);
     cx.spawn(async move |cx| {
         while let Some(urls) = received.next().await {
             for link in urls.iter().filter_map(|url| DeepLink::parse(url)) {
@@ -180,6 +183,7 @@ fn launch(
 fn open_window(
     mut boot: Boot,
     windows: &Windows,
+    configure: Option<ShellConfigure>,
     cx: &mut App,
 ) -> Result<WindowHandle<DesktopShellView>> {
     // A window follows the system appearance until the user picks a theme in it.
@@ -208,6 +212,9 @@ fn open_window(
             cx.new(|cx| {
                 let (mut shell, started) = boot.mount(cx);
                 shell.set_window_controls_inset(WINDOW_CONTROLS_INSET);
+                if let Some(configure) = configure {
+                    configure(&mut shell, cx);
+                }
                 let _ = running.set(started);
                 cx.observe_window_appearance(window, |shell, window, cx| {
                     shell
@@ -332,7 +339,12 @@ fn close_window(windows: &Windows, window: WindowHandle<DesktopShellView>, cx: &
     });
 }
 
-fn bind_menus(pool: Rc<WorkspaceSessionPool>, windows: Windows, cx: &mut App) {
+fn bind_menus(
+    pool: Rc<WorkspaceSessionPool>,
+    windows: Windows,
+    configure: Option<ShellConfigure>,
+    cx: &mut App,
+) {
     quit::bind_quit::<DesktopShellView>(
         cx,
         {
@@ -364,7 +376,7 @@ fn bind_menus(pool: Rc<WorkspaceSessionPool>, windows: Windows, cx: &mut App) {
     cx.on_action(move |_: &NewWindow, cx| {
         let opened = pool
             .boot(None, system_theme(cx.window_appearance()))
-            .and_then(|boot| open_window(boot, &windows, cx));
+            .and_then(|boot| open_window(boot, &windows, configure, cx));
         if let Err(error) = opened {
             eprintln!("AFFiNE could not open a new window: {error:#}");
         }
@@ -445,7 +457,10 @@ fn bind_menus(pool: Rc<WorkspaceSessionPool>, windows: Windows, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     use ui::{Application, ApplicationHandle, HeadlessPlatform};
 
@@ -462,7 +477,7 @@ mod tests {
     }
 
     impl Host {
-        fn new(name: &str, count: usize) -> Self {
+        fn new(name: &str, count: usize, configure: Option<ShellConfigure>) -> Self {
             let dir =
                 std::env::temp_dir().join(format!("affine-menu-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -474,9 +489,9 @@ mod tests {
                 affine_desktop::register_desktop_fonts(cx).unwrap();
                 for _ in 0..count {
                     let boot = pool.boot(None, ThemeMode::Light).unwrap();
-                    open_window(boot, &windows, cx).unwrap();
+                    open_window(boot, &windows, configure, cx).unwrap();
                 }
-                bind_menus(pool, windows.clone(), cx);
+                bind_menus(pool, windows.clone(), configure, cx);
             });
             let host = Self {
                 app,
@@ -563,8 +578,27 @@ mod tests {
     }
 
     #[test]
+    fn configure_runs_once_on_the_shell_of_each_new_window() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn count(_: &mut DesktopShellView, _: &mut ui::Context<DesktopShellView>) {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+        let host = Host::new("configure", 2, Some(count));
+        let none = |_: &Host| {};
+        let new_window = |host: &Host| host.menu(&NewWindow);
+        type Step<'a> = &'a dyn Fn(&Host);
+        // The step, then (configure calls, open windows).
+        let steps: [(Step, _); 2] = [(&none, (2, 2)), (&new_window, (3, 3))];
+        for (index, (step, expected)) in steps.into_iter().enumerate() {
+            step(&host);
+            let shown = (CALLS.load(Ordering::SeqCst), host.windows.borrow().len());
+            assert_eq!(shown, expected, "step {index}");
+        }
+    }
+
+    #[test]
     fn close_view_closes_the_peek_split_tab_and_search_before_the_window_and_keeps_a_pinned_tab() {
-        let host = Host::new("close", 3);
+        let host = Host::new("close", 3, None);
         let doc =
             |host: &Host| host.shell(|shell, _, _| shell.state_mut().create_new_doc(DocMode::Page));
         let peek = |host: &Host| {
@@ -632,7 +666,7 @@ mod tests {
 
     #[test]
     fn the_sidebar_switch_follows_the_window_buttons_with_the_sidebar_open_or_closed() {
-        let host = Host::new("switch", 1);
+        let host = Host::new("switch", 1, None);
         let switches = [
             "desktop.sidebar.collapse",
             "desktop.sidebar.switch",
@@ -663,7 +697,7 @@ mod tests {
 
     #[test]
     fn quick_search_of_the_view_menu_opens_with_the_focus_in_its_field() {
-        let host = Host::new("search", 1);
+        let host = Host::new("search", 1, None);
         let before = host.shell(|_, window, cx| window.focused(cx));
         host.app.update(|cx| cx.dispatch_action(&QuickSearch));
         host.platform.run_until_parked();

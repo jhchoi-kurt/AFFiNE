@@ -646,6 +646,7 @@ pub unsafe extern "C" fn affine_ios_host_marked_range(
 ///
 /// # Safety
 /// `language_tag` must be null or a valid NUL-terminated UTF-8 string.
+#[cfg(feature = "entry")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn affine_ios_host_create_shell(
     metal_layer: *mut c_void,
@@ -657,8 +658,39 @@ pub unsafe extern "C" fn affine_ios_host_create_shell(
     utc_offset_minutes: i32,
     dark: bool,
 ) -> *mut AffineIosHost {
+    unsafe {
+        create_shell(
+            metal_layer,
+            width_pt,
+            height_pt,
+            scale_factor,
+            language_tag,
+            now_ms,
+            utc_offset_minutes,
+            dark,
+            None,
+        )
+    }
+}
+
+/// Creates the host of `affine_ios_host_create_shell` and runs `configure` on the new shell.
+///
+/// # Safety
+/// `language_tag` must be null or a valid NUL-terminated UTF-8 string.
+pub unsafe fn create_shell(
+    metal_layer: *mut c_void,
+    width_pt: f32,
+    height_pt: f32,
+    scale_factor: f32,
+    language_tag: *const c_char,
+    now_ms: i64,
+    utc_offset_minutes: i32,
+    dark: bool,
+    configure: Option<crate::ShellConfigure>,
+) -> *mut AffineIosHost {
     let tag = unsafe { c_str_opt(language_tag) }.unwrap_or("en");
-    let launch = ShellLaunch::new(tag, now_ms, utc_offset_minutes, dark);
+    let mut launch = ShellLaunch::new(tag, now_ms, utc_offset_minutes, dark);
+    launch.configure = configure;
     let editor = IosEditorRuntime::new_shell(
         width_pt,
         height_pt,

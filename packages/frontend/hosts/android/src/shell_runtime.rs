@@ -57,6 +57,7 @@ impl AndroidEditorRuntime {
             pending_links: Vec::new(),
         };
         let sink = host.a11y.clone();
+        let configure = launch.configure;
         Self::open(
             width_dp,
             height_dp,
@@ -78,6 +79,9 @@ impl AndroidEditorRuntime {
                     shell.set_native_auth_dispatch(super::cloud::dispatch_shell_auth);
                     shell.set_cloud_host(super::cloud::active_mobile_cloud_host());
                     shell.set_public_reader(super::cloud::active_public_doc_reader());
+                    if let Some(configure) = configure {
+                        configure(&mut shell, cx);
+                    }
                     shell
                 })
             },
@@ -535,6 +539,24 @@ mod tests {
 
     fn launch() -> ShellLaunch {
         ShellLaunch::new("zh-CN", 1_764_000_000_000, 480, false)
+    }
+
+    #[test]
+    fn new_shell_runs_configure_once_on_the_new_shell() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn count(_: &mut MobileShellView, _: &mut ui::Context<MobileShellView>) {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut launch = launch();
+        launch.configure = Some(count);
+        let mut rt =
+            AndroidEditorRuntime::new_shell(412.0, 915.0, 2.625, FormFactor::Phone, &launch)
+                .expect("shell runtime");
+        let _ = rt.render_frame();
+        let _ = rt.render_frame();
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
     }
 
     fn open_sheet(rt: &mut AndroidEditorRuntime, sheet: MobileSheet) {

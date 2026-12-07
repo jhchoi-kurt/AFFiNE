@@ -56,7 +56,7 @@ PY
 echo "Client workspace members:"
 echo "$MEMBER_LINES"
 
-echo "==> Checking normal dependency graphs and client wire isolation"
+echo "==> Checking normal dependency graphs, client wire isolation, and zero assistant terms"
 (
   export CARGO_ENCODED_RUSTFLAGS=""
   graph=$(mktemp)
@@ -67,6 +67,7 @@ echo "==> Checking normal dependency graphs and client wire isolation"
     node "$REPO_ROOT/scripts/ci/client-compat.mjs" "$graph" "$target"
   done
   node --test "$REPO_ROOT/scripts/ci/client-compat.test.mjs"
+  node "$REPO_ROOT/scripts/ci/client-compat.mjs" --zero-ai
   node "$REPO_ROOT/scripts/ci/check-l0-tier-a.mjs"
 )
 

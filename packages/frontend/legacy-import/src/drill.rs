@@ -121,7 +121,7 @@ pub fn sample_0275_storage_fixture() -> BTreeMap<String, String> {
     );
     map.insert(
         "global-state:serverConfig:selfhost-1".to_string(),
-        json!({"serverName": "Corp AFFiNE", "features": ["copilot"]}).to_string(),
+        json!({"serverName": "Corp AFFiNE", "features": ["payment"]}).to_string(),
     );
     map.insert(
         "global-state:selfhost-1-auth".to_string(),

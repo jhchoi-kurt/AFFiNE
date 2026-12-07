@@ -267,6 +267,13 @@ jobs:
           cargo clippy --locked --workspace --all-targets --features harness -- -D warnings
           echo "Clippy check	$(( $(date +%s) - t0 ))" >> /tmp/np-lint-timings.tsv
 
+      - name: Check app hosts without the default entry
+        run: |
+          t0=$(date +%s)
+          cargo check --locked -p affine-desktop-host --lib --no-default-features
+          cargo check --locked -p affine-web-desktop-host --lib --target wasm32-unknown-unknown --no-default-features
+          echo "App hosts without entry	$(( $(date +%s) - t0 ))" >> /tmp/np-lint-timings.tsv
+
       - name: Static invariants and link-flag check
         run: |
           t0=$(date +%s)
@@ -757,6 +764,7 @@ jobs:
           # The NSURLSession transports and the Keychain cipher only build on macOS. Their tests
           # use loopback servers and fixed keys, never the Keychain.
           cargo test --locked -p affine-desktop-host --lib cloud::
+          cargo test --locked -p affine-desktop-host --lib platform::
           if [ "${DESKTOP_HOST_ONLY:-false}" = "true" ]; then
             exit 0
           fi

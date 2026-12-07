@@ -19,6 +19,8 @@ pub(crate) struct ShellLaunch {
     pub(crate) locale: MobileLocale,
     pub(crate) today: String,
     pub(crate) dark: bool,
+    /// Extra composition that the app root runs on the new shell.
+    pub(crate) configure: Option<crate::ShellConfigure>,
 }
 
 impl ShellLaunch {
@@ -39,6 +41,7 @@ impl ShellLaunch {
             locale: MobileLocale::parse(&code.to_ascii_lowercase()),
             today,
             dark,
+            configure: None,
         }
     }
 

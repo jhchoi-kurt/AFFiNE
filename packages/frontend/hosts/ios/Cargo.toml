@@ -10,7 +10,8 @@ workspace = "../.."
 crate-type = ["staticlib", "rlib"]
 
 [features]
-default = ["preview-typst"]
+default = ["entry", "preview-typst"]
+entry = []
 preview-typst = ["playground/preview-typst"]
 
 [dependencies]

@@ -10,7 +10,8 @@ workspace = "../.."
 crate-type = ["rlib", "cdylib"]
 
 [features]
-default = ["preview-typst"]
+default = ["entry", "preview-typst"]
+entry = []
 host-jni = []
 preview-typst = ["playground/preview-typst"]
 

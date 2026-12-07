@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { checkNormalDependencies, checkWireSources } from './client-compat.mjs';
+import {
+  checkNormalDependencies,
+  checkWireSources,
+  checkZeroAiSources,
+  checkZeroAiWorkspaceCoverage,
+} from './client-compat.mjs';
 
 void test('the source gate rejects protocol syntax and untracked or duplicate markers', () => {
   for (const source of [
@@ -76,6 +81,98 @@ void test('the source gate rejects upstream collaboration GraphQL documents', ()
     const { errors } = checkWireSources([['core.rs', source]], '');
     assert.notEqual(errors.length, 0, file);
   }
+});
+
+void test('the source gate rejects assistant wire paths, events, and GraphQL documents', () => {
+  for (const source of [
+    '"/api/copilot/chat/session/stream"',
+    '"copilot.delegated.tool.requested"',
+    '"mutation createCopilotSession($options: CreateChatSessionInput!) {"',
+    '"query copilotQuota {"',
+    '"query getTranscriptTask($workspaceId: String!) {"',
+    '"mutation addWorkspaceArtifact($workspaceId: String!) {"',
+    '"query getAllWorkspaceEmbeddingIgnoredDocs($workspaceId: String!) {"',
+  ]) {
+    const { errors } = checkWireSources([['core.rs', source]], '');
+    assert.equal(errors.length, 1, source);
+  }
+  const directory = new URL(
+    '../../packages/common/graphql/src/graphql/',
+    import.meta.url
+  );
+  const documents = readdirSync(directory).filter(
+    entry => entry.startsWith('copilot-') && entry.endsWith('.gql')
+  );
+  assert.ok(documents.length > 0, 'assistant GraphQL documents');
+  for (const entry of documents) {
+    const source = readFileSync(new URL(entry, directory), 'utf8');
+    const { errors } = checkWireSources([['core.rs', source]], '');
+    assert.notEqual(errors.length, 0, entry);
+  }
+});
+
+void test('the zero assistant gate rejects assistant terms and allows lookalike words', () => {
+  for (const [source, errors] of [
+    ['use copilot_client::Session;', 1],
+    ['let panel = CopilotPanel::new();', 1],
+    ['const LLM_PROVIDER: &str = "x";', 1],
+    ['fn llm_request() {}', 1],
+    ['struct LlmClient;', 1],
+    ['struct LLMProvider;', 1],
+    ['let client = LLMClient::new();', 1],
+    ['// Supports multiple LLMs', 1],
+    ['struct OpenAILLMBackend;', 1],
+    ['struct AIChatBlock;', 1],
+    ['const AI_CHAT_BLOCK: &str = "x";', 1],
+    ['affine-ai = { path = "../ai" }', 1],
+    ['use affine_ai::Panel;', 1],
+    ['"embed-ai-chat"', 1],
+    ['let ai_chat = 1;', 1],
+    ['fn open_ai_chat() {}', 1],
+    ['fn email_chat() {}', 0],
+    ['openAiChat();', 1],
+    ['let wall_ms = 1;', 0],
+    ['const receiptPollMs = 50;', 0],
+    ['SQLITE_OPEN_FULLMUTEX', 0],
+    ['nativeShellMountWorkspaces', 0],
+    ['"Aggiungi ai preferiti"', 0],
+    ['const MAIL_CHAT: u8 = 0;', 0],
+    ['"affine-air"', 0],
+    ['("--affine-ai-empty-shadow", &[', 1],
+  ]) {
+    assert.equal(
+      checkZeroAiSources([['core.rs', source]]).length,
+      errors,
+      source
+    );
+  }
+  for (const [source, errors] of [['("--affine-ai-empty-shadow", &[', 1]]) {
+    assert.equal(
+      checkZeroAiSources([['core.rs', source]]).length,
+      errors,
+      source
+    );
+  }
+});
+
+void test('the zero assistant gate honors explicit file exemptions without hiding other terms', () => {
+  for (const [source, errors] of [
+    ['("--affine-ai-empty-shadow", &[', 0],
+    ['("--affine-ai-empty-shadow", "copilot")', 1],
+  ]) {
+    assert.equal(
+      checkZeroAiSources([['packages/ui/tokens/tokens.rs', source]]).length,
+      errors,
+      source
+    );
+  }
+});
+
+void test('the zero assistant gate rejects client workspace members outside zeroAiRoots', () => {
+  const manifest = '[workspace]\nmembers = ["client", "new-unscanned-crate"]\n';
+  const errors = checkZeroAiWorkspaceCoverage(manifest);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /packages\/frontend\/new-unscanned-crate/);
 });
 
 void test('the source gate confines collaboration wire syntax to the adapter', () => {

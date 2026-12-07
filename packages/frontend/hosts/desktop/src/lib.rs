@@ -17,3 +17,12 @@ pub mod platform;
 mod quit;
 mod search;
 pub mod session_pool;
+
+/// `true` when this build has the default `affine-desktop` binary (`entry` feature). An app
+/// root that builds without it has its own binary and calls `platform::run`.
+pub const DEFAULT_ENTRY: bool = cfg!(feature = "entry");
+
+/// Extra composition that an app root runs on the shell of each new window after the host
+/// mounts it. The default binary runs none.
+pub type ShellConfigure =
+    fn(&mut affine_desktop::DesktopShellView, &mut ui::Context<affine_desktop::DesktopShellView>);

@@ -188,6 +188,13 @@ jobs:
         working-directory: packages/frontend
         run: cargo test --locked -p affine-android-host -p affine-ios-host -p blocksuite-preview --all-features
 
+      - name: Mobile hosts without the default entry
+        if: needs.changes.outputs.desktop-leaf-only != 'true'
+        working-directory: packages/frontend
+        run: |
+          cargo check --locked -p affine-ios-host --no-default-features --features preview-typst
+          cargo check --locked -p affine-android-host --no-default-features --features preview-typst,host-jni
+
       - name: Static invariants and link-flag check
         working-directory: packages/frontend
         run: ./scripts/check-invariants.sh
