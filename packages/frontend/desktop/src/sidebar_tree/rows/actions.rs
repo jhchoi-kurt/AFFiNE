@@ -58,7 +58,6 @@ impl RowPresentation<'_, '_> {
         add: bool,
     ) -> ui::Stateful<ui::Div> {
         let palette = self.palette;
-        let disabled = add && self.readonly;
         let icon = if add {
             PLUS_ICON_SVG
         } else {
@@ -73,27 +72,24 @@ impl RowPresentation<'_, '_> {
             .size(px(22.0))
             .rounded(px(4.0))
             .child(icon_view(icon, palette).size(px(14.0)))
-            .when(disabled, |el| el.opacity(0.3))
-            .when(!disabled, |el| {
-                el.cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover_overlay))
-                    .on_click(
-                        self.cx
-                            .listener(move |this, event: &ui::ClickEvent, window, cx| {
-                                this.state.sidebar.dismiss_popups();
-                                if add {
-                                    add_doc_or_folder(this, &target, event.position(), window, cx);
-                                } else {
-                                    this.state.sidebar.popup = Some(Popup::Tree(TreeMenu::new(
-                                        target.clone(),
-                                        event.position(),
-                                        &this.state,
-                                    )));
-                                }
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                    )
-            })
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.hover_overlay))
+            .on_click(
+                self.cx
+                    .listener(move |this, event: &ui::ClickEvent, window, cx| {
+                        this.state.sidebar.dismiss_popups();
+                        if add {
+                            add_doc_or_folder(this, &target, event.position(), window, cx);
+                        } else {
+                            this.state.sidebar.popup = Some(Popup::Tree(TreeMenu::new(
+                                target.clone(),
+                                event.position(),
+                                &this.state,
+                            )));
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+            )
     }
 }

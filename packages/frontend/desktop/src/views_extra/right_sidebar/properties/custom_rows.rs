@@ -71,6 +71,7 @@ impl Row<'_> {
 
 pub(super) struct Panel<'a> {
     pub(super) properties: &'a Properties,
+    pub(super) target: &'a super::PropertyTarget,
     pub(super) controls: Entity<Controls>,
     stops: &'a mut Vec<PropertyFocusStop>,
     window: &'a mut Window,
@@ -78,17 +79,20 @@ pub(super) struct Panel<'a> {
 }
 
 impl Properties {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn custom_rows<'a>(
         &self,
         rows: &'a [(DocCustomPropertyInfoRow, String)],
         writable: bool,
+        target: &super::PropertyTarget,
         builtins: &[Builtin<'a>],
         tag_stop: Option<PropertyFocusStop>,
         window: &mut Window,
         app: &mut App,
     ) -> (Vec<RenderedRow<'a>>, Div, Vec<PropertyFocusStop>) {
-        let controls =
-            window.use_keyed_state(self.custom_key("state"), app, |_, _| Controls::default());
+        let controls = window.use_keyed_state(self.custom_key(target, "state"), app, |_, _| {
+            Controls::default()
+        });
         let rows = rows
             .iter()
             .filter(|(info, _)| info.is_deleted != Some(true))
@@ -113,6 +117,7 @@ impl Properties {
         let mut stops = Vec::new();
         let (rows, footer) = Panel {
             properties: self,
+            target,
             controls,
             stops: &mut stops,
             window,
@@ -122,15 +127,10 @@ impl Properties {
         (rows, footer, stops)
     }
 
-    fn custom_key(&self, id: &str) -> ElementId {
+    fn custom_key(&self, target: &super::PropertyTarget, id: &str) -> ElementId {
         ElementId::NamedInteger(
             SharedString::new_static("custom-property"),
-            ui::hash(&(
-                &self.doc,
-                &self.workspace,
-                self.location.snapshot_prefix(),
-                id,
-            )),
+            ui::hash(&(target, self.location.snapshot_prefix(), id)),
         )
     }
 }
@@ -189,7 +189,7 @@ impl Panel<'_> {
                 let menu_width = self.menu_width();
                 let content = if open == Menu::Add {
                     super::menu_scroll::scroll_menu(
-                        self.properties.custom_key("add-scroll"),
+                        self.properties.custom_key(self.target, "add-scroll"),
                         content,
                         self.stops[first_menu_stop..].to_vec(),
                         (menu_width, px(260.0)),
@@ -358,12 +358,12 @@ impl Panel<'_> {
 
     fn value_commit(&self, id: &str) -> Commit {
         let shell = self.properties.shell.clone();
-        let workspace = self.properties.workspace.clone();
+        let target = self.target.clone();
         let doc = self.properties.doc.clone();
         let property = id.to_owned();
         Rc::new(move |value: String, app: &mut App| {
             shell.update(app, |shell, cx| {
-                if shell.state.store.active_workspace().id == workspace
+                if !target.is_readonly(shell)
                     && shell
                         .state
                         .store
@@ -480,19 +480,21 @@ impl Panel<'_> {
         multiline: bool,
     ) -> Entity<PropertyInput> {
         let snapshot = format!("{}.custom.{id}", self.properties.location.snapshot_prefix());
-        let field =
-            self.window
-                .use_keyed_state(self.properties.custom_key(id), self.app, |_, cx| {
-                    PropertyInput::new(
-                        text.to_owned(),
-                        hint,
-                        snapshot,
-                        self.properties.palette,
-                        commit,
-                        multiline,
-                        cx,
-                    )
-                });
+        let field = self.window.use_keyed_state(
+            self.properties.custom_key(self.target, id),
+            self.app,
+            |_, cx| {
+                PropertyInput::new(
+                    text.to_owned(),
+                    hint,
+                    snapshot,
+                    self.properties.palette,
+                    commit,
+                    multiline,
+                    cx,
+                )
+            },
+        );
         field.update(self.app, |field, _| field.sync_source(text, self.window));
         self.stops.push(field.read(self.app).focus_stop());
         field
@@ -550,9 +552,11 @@ impl Panel<'_> {
     pub(super) fn control_row(&mut self, id: &str) -> (Stateful<Div>, PropertyFocusStop) {
         let focus = self
             .window
-            .use_keyed_state(self.properties.custom_key(id), self.app, |_, cx| {
-                PropertyFocusStop::new(cx)
-            })
+            .use_keyed_state(
+                self.properties.custom_key(self.target, id),
+                self.app,
+                |_, cx| PropertyFocusStop::new(cx),
+            )
             .read(self.app)
             .clone();
         self.stops.push(focus.clone());
@@ -560,7 +564,7 @@ impl Panel<'_> {
         let palette = self.properties.palette;
         let snapshot = ui::snap_id!("{}.custom.{id}", self.properties.location.snapshot_prefix());
         let mut control = div()
-            .id(self.properties.custom_key(id))
+            .id(self.properties.custom_key(self.target, id))
             .flex()
             .flex_shrink(0.0)
             .items_center()

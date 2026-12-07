@@ -117,7 +117,7 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.state.is_openable_doc(doc) || (trash && self.state.store.is_readonly_sqlite()) {
+        if !self.state.is_openable_doc(doc) || (trash && self.is_workspace_readonly()) {
             return;
         }
         let pane = self.state.split.active();
@@ -249,6 +249,13 @@ impl MenuAction {
                 | Self::Trash
         )
     }
+
+    fn edits_locked_pane(self) -> bool {
+        matches!(
+            self,
+            Self::Rename | Self::SwitchMode(..) | Self::ToggleTemplate | Self::Trash
+        )
+    }
 }
 
 fn run_menu_action(
@@ -263,14 +270,14 @@ fn run_menu_action(
         shell.close_header_overlay(window, cx);
         return;
     }
-    if !shell.can_edit_doc(&target.doc) && action.edits_doc() {
+    if (!shell.can_edit_doc(&target.doc) && action.edits_doc())
+        || (action.edits_locked_pane()
+            && shell.is_pane_readonly(target.pane, target.tab, &target.doc))
+    {
         return;
     }
     match action {
         MenuAction::Rename => {
-            if shell.is_pane_readonly(target.pane, target.tab, &target.doc) {
-                return;
-            }
             if let Some(entry) = shell.state.store.get_doc(&target.doc) {
                 shell.begin_title_edit(
                     target.clone(),
@@ -517,7 +524,7 @@ pub(in crate::workbench) fn render_header_overlay(
             }
             for &(action, id, label, icon) in group.iter().flatten() {
                 let disabled = (locked && action.edits_doc())
-                    || (pane_locked && matches!(action, Rename))
+                    || (pane_locked && action.edits_locked_pane())
                     || (matches!(action, Duplicate) && !entry.is_hydrated());
                 let color = if matches!(action, Trash) {
                     palette.danger

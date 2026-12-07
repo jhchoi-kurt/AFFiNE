@@ -316,7 +316,8 @@ impl Panel<'_> {
             stop.bounds = anchor.bounds.clone();
         }
         menu = menu.child(scroll_menu(
-            self.properties.database_key(&format!("{key}.options")),
+            self.properties
+                .database_key(self.target, &format!("{key}.options")),
             list,
             rows,
             (px(scroll_w), px(200.0)),

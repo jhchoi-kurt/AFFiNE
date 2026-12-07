@@ -5,8 +5,9 @@ use affine_store::{
     workspace_db::{FavoriteKind, FavoriteRef},
 };
 use ui::{
-    ClickEvent, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+    App, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, RenderOnce, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use super::{
@@ -18,8 +19,8 @@ use super::{
 };
 use crate::{
     COLLECTION_ICON_SVG, DOC_ICON_SVG, DesktopPalette, EDGELESS_ICON_SVG, FOLDER_ICON_SVG,
-    JOURNAL_ICON_SVG, TAG_ICON_SVG, TRASH_ICON_SVG,
-    doc_store::{DesktopDocMeta, DesktopDocStore, DocViews},
+    JOURNAL_ICON_SVG, PLUS_ICON_SVG, TAG_ICON_SVG, TRASH_ICON_SVG,
+    doc_store::{DesktopDocStore, DocViews},
     i18n::{WorkbenchStrings, localize_sidebar_empty},
     sidebar::{SidebarSection, SidebarState, TreeTarget, add_doc_or_folder, route_row},
     split_view::DesktopRoute,
@@ -43,8 +44,8 @@ pub(super) fn render_row(
 ) -> ui::AnyElement {
     let presentation = RowPresentation {
         sidebar,
+        store,
         active_route,
-        readonly: store.is_readonly_sqlite(),
         t,
         palette,
         cx,
@@ -62,23 +63,29 @@ pub(super) fn render_row(
         .snapshot("desktop.sidebar.trash", Some("desktop.sidebar.scroll"))
         .snapshot_text(t.trash)
         .into_any_element(),
-        SidebarRow::Import => nav_row(
-            "desktop.sidebar.import",
-            ui_tokens::icons::IMPORT.svg.as_bytes(),
-            t.import,
-            false,
-            palette,
-        )
-        .snapshot(
-            ui::snap_id!("desktop.sidebar.import"),
-            Some("desktop.sidebar.scroll"),
-        )
-        .snapshot_text(t.import)
-        .when(presentation.readonly, |el| el.opacity(0.3))
-        .when(!presentation.readonly, |el| {
-            el.on_click(cx.listener(|this, _, window, cx| this.show_doc_import(window, cx)))
-        })
-        .into_any_element(),
+        SidebarRow::Import => {
+            let shell = cx.entity();
+            let el = nav_row(
+                "desktop.sidebar.import",
+                ui_tokens::icons::IMPORT.svg.as_bytes(),
+                t.import,
+                false,
+                palette,
+            )
+            .snapshot(
+                ui::snap_id!("desktop.sidebar.import"),
+                Some("desktop.sidebar.scroll"),
+            )
+            .snapshot_text(t.import);
+            let click_shell = shell.clone();
+            readonly_action(shell, el, None, move |_, window, app| {
+                click_shell.update(app, |this, cx| {
+                    if !this.is_workspace_readonly() {
+                        this.show_doc_import(window, cx);
+                    }
+                });
+            })
+        }
         SidebarRow::Section(section) => presentation.section(*section).into_any_element(),
         SidebarRow::Empty(message, depth) => {
             let theme = presentation.theme();
@@ -104,7 +111,6 @@ pub(super) fn render_row(
         SidebarRow::Favorite(doc_id) => presentation.document(
             SidebarRowKey::Favorite(doc_id.clone()),
             ui::snap_id!("desktop.sidebar.fav.{doc_id}"),
-            store.get_doc(doc_id).map(|doc| &doc.meta),
             None,
             DocPath::new(DocRoot::Favorites, doc_id),
             0,
@@ -124,7 +130,6 @@ pub(super) fn render_row(
                 "desktop.sidebar.fdoc.{}.{doc_id}",
                 folder_id.as_deref().unwrap_or("")
             ),
-            store.get_doc(doc_id).map(|doc| &doc.meta),
             folder_id.clone(),
             DocPath::new(DocRoot::Folder(link_id.clone()), doc_id),
             *depth,
@@ -148,19 +153,11 @@ pub(super) fn render_row(
                     DocRoot::Tag(tag.clone()),
                 ),
             };
-            presentation.document(
-                key,
-                snap_id,
-                store.get_doc(doc_id).map(|doc| &doc.meta),
-                None,
-                DocPath::new(root, doc_id),
-                1,
-            )
+            presentation.document(key, snap_id, None, DocPath::new(root, doc_id), 1)
         }
         SidebarRow::LinkedDoc { path, depth } => presentation.document(
             SidebarRowKey::LinkedDoc(path.clone()),
             ui::snap_id!("desktop.sidebar.linked_doc.{path}"),
-            store.get_doc(path.doc_id()).map(|doc| &doc.meta),
             None,
             path.clone(),
             *depth,
@@ -223,14 +220,12 @@ pub(super) fn render_row(
         } => presentation.document(
             SidebarRowKey::LinkedDoc(path.clone()),
             ui::snap_id!("desktop.sidebar.fav_doc.{path}"),
-            store.get_doc(path.doc_id()).map(|doc| &doc.meta),
             folder_id.clone(),
             path.clone(),
             *depth,
         ),
         SidebarRow::FavoriteGroup(target) => {
-            let theme = presentation.theme();
-            let id = target.id.clone();
+            let (theme, id) = (presentation.theme(), target.id.clone());
             let (icon, label, route) = if target.kind == FavoriteKind::Collection {
                 let name = store
                     .collections
@@ -244,9 +239,8 @@ pub(super) fn render_row(
                 )
             } else {
                 let tag = views.tag(&id);
-                let icon = NodeIcon::Dot(tag.map_or(0, |tag| tag.color(theme)));
                 (
-                    icon,
+                    NodeIcon::Dot(tag.map_or(0, |t| t.color(theme))),
                     tag.map(|t| t.definition.name.clone()),
                     DesktopRoute::Tag(id.clone()),
                 )
@@ -261,15 +255,15 @@ pub(super) fn render_row(
             )
         }
         SidebarRow::Collection(index) => {
-            let Some(collection) = store.collections.get(*index) else {
+            let Some(col) = store.collections.get(*index) else {
                 return div().into_any_element();
             };
-            let id = collection.id.clone();
+            let id = col.id.clone();
             presentation.group(
                 SidebarRowKey::Collection(id.clone()),
                 ui::snap_id!("desktop.sidebar.col.{id}"),
                 NodeIcon::Svg(COLLECTION_ICON_SVG),
-                collection.name.clone(),
+                col.name.clone(),
                 Expand::Group(TreeGroup::Collection(id.clone())),
                 DesktopRoute::Collection(id),
             )
@@ -278,12 +272,11 @@ pub(super) fn render_row(
             let Some(tag) = views.tags.get(*index) else {
                 return div().into_any_element();
             };
-            let theme = presentation.theme();
             let id = &tag.definition.id;
             presentation.group(
                 SidebarRowKey::Tag(id.clone()),
                 ui::snap_id!("desktop.sidebar.tag.{id}"),
-                NodeIcon::Dot(tag.color(theme)),
+                NodeIcon::Dot(tag.color(presentation.theme())),
                 tag.definition.name.clone(),
                 Expand::Group(TreeGroup::Tag(id.clone())),
                 DesktopRoute::Tag(id.clone()),
@@ -300,8 +293,8 @@ enum NodeIcon {
 
 struct RowPresentation<'a, 'b> {
     sidebar: &'a SidebarState,
+    store: &'a DesktopDocStore,
     active_route: &'a DesktopRoute,
-    readonly: bool,
     t: &'static WorkbenchStrings,
     palette: DesktopPalette,
     cx: &'a Context<'b, DesktopShellView>,
@@ -317,41 +310,38 @@ impl RowPresentation<'_, '_> {
     }
 
     fn empty_section(&self, section: SidebarSection) -> ui::Div {
-        let (message, icon, action) = match section {
+        let (icon, message, action) = match section {
             SidebarSection::Favorites => (
-                self.t.no_favorites,
                 ui_tokens::icons::FAVORITE.svg.as_bytes(),
+                self.t.no_favorites,
                 None,
             ),
             SidebarSection::Folders => (
-                self.t.no_folders,
                 FOLDER_ICON_SVG,
+                self.t.no_folders,
                 Some(("desktop.sidebar.empty.new_folder", self.t.new_folder)),
             ),
             SidebarSection::Collections => (
-                self.t.no_collections,
                 COLLECTION_ICON_SVG,
+                self.t.no_collections,
                 Some((
                     "desktop.sidebar.empty.new_collection",
                     self.t.new_collection,
                 )),
             ),
-            SidebarSection::Tags => (self.t.no_tags, TAG_ICON_SVG, None),
+            SidebarSection::Tags => (TAG_ICON_SVG, self.t.no_tags, None),
             SidebarSection::Others => return div(),
         };
-        let palette = self.palette;
-        let theme = self.theme();
-        let icon_bg = theme_color(
-            theme,
-            "--affine-v2-button-emptyIconBackground",
-            theme.background_secondary,
-        );
-        let icon_color = theme_color(theme, "--affine-v2-icon-secondary", theme.text_secondary);
-        let message_color = theme_color(theme, "--affine-v2-text-tertiary", theme.text_secondary);
-        let button_bg = theme_color(
-            theme,
-            "--affine-v2-button-secondary",
-            theme.background_primary,
+        let (palette, theme) = (self.palette, self.theme());
+        let color = |var, fallback| theme_color(theme, var, fallback);
+        let (icon_bg, icon_color, message_color, button_bg) = (
+            color(
+                "--affine-v2-button-emptyIconBackground",
+                theme.background_secondary,
+            ),
+            color("--affine-v2-icon-secondary", theme.text_secondary),
+            color("--affine-v2-text-tertiary", theme.text_secondary),
+            color("--affine-v2-button-secondary", theme.background_primary),
         );
         div()
             .w_full()
@@ -375,7 +365,8 @@ impl RowPresentation<'_, '_> {
             )
             .child(div().line_height(px(22.0)).child(message))
             .children(action.map(|(id, label)| {
-                div()
+                let shell = self.cx.entity();
+                let el = div()
                     .id(id)
                     .snapshot(id, Some("desktop.sidebar.scroll"))
                     .mt(px(8.0))
@@ -388,27 +379,13 @@ impl RowPresentation<'_, '_> {
                     .border_color(palette.border)
                     .bg(button_bg)
                     .text_color(palette.text_primary)
-                    .child(label)
-                    .when(self.readonly, |button| button.opacity(0.3))
-                    .when(!self.readonly, |button| {
-                        button
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(palette.hover_overlay))
-                            .on_click(self.cx.listener(
-                                move |this, event: &ui::ClickEvent, window, cx| {
-                                    this.state.sidebar.dismiss_popups();
-                                    add_doc_or_folder(
-                                        this,
-                                        &TreeTarget::Section(section),
-                                        event.position(),
-                                        window,
-                                        cx,
-                                    );
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                },
-                            ))
-                    })
+                    .child(label);
+                add_target_action(
+                    shell,
+                    el,
+                    TreeTarget::Section(section),
+                    palette.hover_overlay,
+                )
             }))
     }
 
@@ -482,10 +459,14 @@ impl RowPresentation<'_, '_> {
                         SidebarSection::Tags => "desktop.sidebar.sec.tags",
                         SidebarSection::Others => "desktop.sidebar.sec.others",
                     };
-                    el.child(div().flex_1()).child(
-                        self.action_button("add", TreeTarget::Section(section), true)
-                            .snapshot(add_snap_id, Some(parent_id)),
-                    )
+                    let button =
+                        add_button_el(22.0, palette).snapshot(add_snap_id, Some(parent_id));
+                    el.child(div().flex_1()).child(add_target_action(
+                        self.cx.entity(),
+                        button,
+                        TreeTarget::Section(section),
+                        palette.hover_overlay,
+                    ))
                 })
             }
             _ => row,
@@ -496,12 +477,11 @@ impl RowPresentation<'_, '_> {
         &self,
         key: SidebarRowKey,
         snap_id: ui::SnapshotId,
-        doc: Option<&DesktopDocMeta>,
         folder_id: Option<String>,
         path: DocPath,
         depth: usize,
     ) -> ui::AnyElement {
-        let Some(doc) = doc else {
+        let Some(doc) = self.store.get_doc(path.doc_id()).map(|doc| &doc.meta) else {
             return div().into_any_element();
         };
         let icon = if doc.journal_date.is_some() {
@@ -548,8 +528,7 @@ impl RowPresentation<'_, '_> {
         .child(title_label(doc.title.clone(), self.t.untitled, palette));
         let row = self.hover_row(row, key.clone());
         let row = self.bind_route_open(row, DesktopRoute::Doc(doc_id), true);
-        self.actions(row, &key, target, !self.readonly)
-            .into_any_element()
+        self.finish_node_actions(row, &key, target, true)
     }
 
     fn group(
@@ -574,7 +553,7 @@ impl RowPresentation<'_, '_> {
                 cx.stop_propagation();
                 cx.notify();
             }));
-        let add_child = matches!(route, DesktopRoute::Tag(_)) && !self.readonly;
+        let add_child = matches!(route, DesktopRoute::Tag(_));
         let target = TreeTarget::Group(route.clone());
         let row = row_shell(
             key.element_id(),
@@ -586,8 +565,7 @@ impl RowPresentation<'_, '_> {
         .child(title_label(label, self.t.untitled, palette));
         let row = self.bind_route_open(row, route, false);
         let row = self.hover_row(row, key.clone());
-        self.actions(row, &key, target, add_child)
-            .into_any_element()
+        self.finish_node_actions(row, &key, target, add_child)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -617,8 +595,29 @@ impl RowPresentation<'_, '_> {
                 this.state.sidebar.dismiss_popups();
                 cx.notify();
             }));
-        self.actions(row, &key, TreeTarget::Folder(id.to_owned()), true)
-            .into_any_element()
+        self.finish_node_actions(row, &key, TreeTarget::Folder(id.to_owned()), true)
+    }
+
+    fn finish_node_actions(
+        &self,
+        mut row: ui::Stateful<ui::Div>,
+        key: &SidebarRowKey,
+        target: TreeTarget,
+        allow_add: bool,
+    ) -> ui::AnyElement {
+        if allow_add && self.show_actions(key) {
+            let button = add_button_el(24.0, self.palette).snapshot(
+                ui::snap_id!("desktop.sidebar.node.add"),
+                Some("desktop.sidebar.scroll"),
+            );
+            row = row.child(add_target_action(
+                self.cx.entity(),
+                button,
+                target.clone(),
+                self.palette.hover_overlay,
+            ));
+        }
+        self.actions(row, key, target, false).into_any_element()
     }
 
     fn bind_route_open(
@@ -716,4 +715,73 @@ impl RowPresentation<'_, '_> {
             }));
         row
     }
+}
+
+struct ReadonlyAction {
+    shell: Entity<DesktopShellView>,
+    el: ui::Stateful<ui::Div>,
+    hover: Option<ui::Hsla>,
+    on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+}
+
+impl RenderOnce for ReadonlyAction {
+    fn render(self, _: &mut Window, app: &mut App) -> impl IntoElement {
+        if self.shell.read(app).is_workspace_readonly() {
+            self.el.opacity(0.3).into_any_element()
+        } else {
+            let el = self.el.on_click(self.on_click);
+            match self.hover {
+                Some(hover) => el
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .into_any_element(),
+                None => el.into_any_element(),
+            }
+        }
+    }
+}
+
+fn readonly_action(
+    shell: Entity<DesktopShellView>,
+    el: ui::Stateful<ui::Div>,
+    hover: Option<ui::Hsla>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> ui::AnyElement {
+    ui::ViewElement::new(ReadonlyAction {
+        shell,
+        el,
+        hover,
+        on_click: Box::new(on_click),
+    })
+    .into_any_element()
+}
+
+fn add_target_action(
+    shell: Entity<DesktopShellView>,
+    el: ui::Stateful<ui::Div>,
+    target: TreeTarget,
+    hover: ui::Hsla,
+) -> ui::AnyElement {
+    let click_shell = shell.clone();
+    readonly_action(shell, el, Some(hover), move |event, window, app| {
+        let pos = event.position();
+        click_shell.update(app, |this, cx| {
+            this.state.sidebar.dismiss_popups();
+            add_doc_or_folder(this, &target, pos, window, cx);
+            cx.stop_propagation();
+            cx.notify();
+        });
+    })
+}
+
+fn add_button_el(size: f32, palette: DesktopPalette) -> ui::Stateful<ui::Div> {
+    div()
+        .id("add")
+        .flex_shrink(0.0)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(px(4.0))
+        .child(icon_view(PLUS_ICON_SVG, palette).size(px(14.0)))
 }

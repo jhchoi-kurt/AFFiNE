@@ -401,7 +401,7 @@ pub(super) fn render_detail_header(
     let outer_controls = u8::from(show_sidebar_switch) + u8::from(split_visible) + u8::from(last);
     let control_width = icon_width + gap;
     let remaining = width - 2.0 * inset - control_width * f32::from(outer_controls);
-    let readonly = shell.state.store.is_readonly_sqlite();
+    let readonly = shell.is_workspace_readonly();
     let journal_badge_width = if tight_split_journal {
         TIGHT_SPLIT_JOURNAL_BADGE_WIDTH
     } else if compact_journal {
@@ -466,7 +466,7 @@ pub(super) fn render_detail_header(
     };
     let is_template = shell.state.store.doc_is_template(&entry.meta.id);
     let show_journal_template = journal && is_template && width > 400.0;
-    let workspace_readonly = shell.is_workspace_readonly();
+    let workspace_readonly = readonly;
     let pane_locked = shell.is_pane_locked(pane.id, pane.active_tab().id, &entry.meta.id);
     let can_toggle_lock = shell.can_edit_doc(&entry.meta.id);
     let effective_readonly = workspace_readonly || entry.meta.trashed || pane_locked;
@@ -622,7 +622,7 @@ pub(super) fn render_detail_header(
                 readonly || entry.meta.trashed,
                 palette,
                 cx.listener(move |this, _, _, cx| {
-                    if target.activate(this) {
+                    if target.activate(this) && !this.is_workspace_readonly() {
                         this.state.store.toggle_favorite(&target.doc);
                         cx.notify();
                     }

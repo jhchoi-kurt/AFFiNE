@@ -392,11 +392,36 @@ fn folders_and_app_tabs_never_open_split_views() {
     let list = DragSource::doc("doc-arch", DragOrigin::List);
     for (source, accepted) in [(folder, false), (tab, false), (list, true)] {
         assert_eq!(
-            dispatch::plan(&source, &target, &state).is_some(),
+            dispatch::plan(&source, &target, &state, false).is_some(),
             accepted,
             "{source:?}"
         );
     }
+}
+
+#[test]
+fn readonly_dispatch_plan_rejects_write_zones_and_keeps_split() {
+    let state = DesktopAppState::seed_showcase(ThemeMode::Light, DATE);
+    let pane = state.split.panes[0].id;
+    let doc = DragSource::doc("doc-arch", DragOrigin::List);
+    let folder_target = DropTarget {
+        zone: DropZone::Folder("f-specs".into()),
+        edge: Edge::Inside,
+        split: None,
+        expand: None,
+    };
+    let pane_target = DropTarget {
+        zone: DropZone::Pane(pane),
+        edge: Edge::Inside,
+        split: Some(SplitEdge::Right),
+        expand: None,
+    };
+    assert!(dispatch::plan(&doc, &folder_target, &state, false).is_some());
+    assert!(dispatch::plan(&doc, &folder_target, &state, true).is_none());
+    assert!(matches!(
+        dispatch::plan(&doc, &pane_target, &state, true),
+        Some(dispatch::DropPlan::Split { .. })
+    ));
 }
 
 #[test]

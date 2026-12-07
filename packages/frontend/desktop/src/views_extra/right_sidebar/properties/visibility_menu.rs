@@ -31,12 +31,12 @@ impl Panel<'_> {
             let input = input.clone();
             let shell = self.properties.shell.clone();
             let doc = self.properties.doc.clone();
-            let workspace = self.properties.workspace.clone();
+            let target = self.target.clone();
             menu = menu.child(activate(button, stop, move |window, app| {
                 let name = input.read(app).text();
                 let name = if name.trim().is_empty() { label } else { &name };
                 let created = shell.update(app, |shell, cx| {
-                    if shell.state.store.active_workspace().id != workspace {
+                    if target.is_readonly(shell) {
                         return false;
                     }
                     let created = shell
@@ -185,12 +185,12 @@ impl Panel<'_> {
         id: &str,
     ) -> impl Fn(Option<&str>, Option<&str>, bool, &mut App) -> bool + use<> {
         let shell = self.properties.shell.clone();
-        let workspace = self.properties.workspace.clone();
+        let target = self.target.clone();
         let doc = self.properties.doc.clone();
         let property = id.to_owned();
         move |name, visibility, delete, app| {
             shell.update(app, |shell, cx| {
-                if shell.state.store.active_workspace().id == workspace
+                if !target.is_readonly(shell)
                     && shell
                         .state
                         .store

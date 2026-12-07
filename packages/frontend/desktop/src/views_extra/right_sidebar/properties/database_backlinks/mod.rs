@@ -21,7 +21,7 @@ use ui::{
 use ui_tokens::icons::{self, IconDef};
 
 use super::{
-    Properties, PropertiesLocation, PropertyFocusStop, button,
+    Properties, PropertiesLocation, PropertyFocusStop, PropertyTarget, button,
     custom_rows::{activate, icon},
     icon_secondary,
     menu_scroll::scroll_menu,
@@ -55,6 +55,7 @@ struct Sections {
 
 struct Panel<'a> {
     properties: &'a Properties,
+    target: &'a PropertyTarget,
     sections: Entity<Sections>,
     writable: bool,
     stops: &'a mut Vec<PropertyFocusStop>,
@@ -71,16 +72,18 @@ impl Properties {
     pub(super) fn database_backlinks(
         &self,
         writable: bool,
+        target: &PropertyTarget,
         stops: &mut Vec<PropertyFocusStop>,
         window: &mut Window,
         app: &mut App,
     ) -> Option<Div> {
-        let cache = window.use_keyed_state(self.database_key("rows"), app, |_, _| {
+        let cache = window.use_keyed_state(self.database_key(target, "rows"), app, |_, _| {
             RefCell::new(Default::default())
         });
-        let sections = window.use_keyed_state(self.database_key("sections"), app, |_, _| {
-            Sections::default()
-        });
+        let sections =
+            window.use_keyed_state(self.database_key(target, "sections"), app, |_, _| {
+                Sections::default()
+            });
         let (rows, settled, mut cells) = {
             let store = &self.shell.read(app).state.store;
             let mut cache = cache.read(app).borrow_mut();
@@ -101,13 +104,14 @@ impl Properties {
             return None;
         }
         let zone = window
-            .use_keyed_state(self.database_key("zone"), app, |_, _| {
+            .use_keyed_state(self.database_key(target, "zone"), app, |_, _| {
                 Rc::new(LocalZone::system())
             })
             .read(app)
             .clone();
         let mut panel = Panel {
             properties: self,
+            target,
             sections,
             writable,
             stops,
@@ -130,15 +134,10 @@ impl Properties {
         Some(root)
     }
 
-    fn database_key(&self, id: impl std::hash::Hash) -> ElementId {
+    fn database_key(&self, target: &PropertyTarget, id: impl std::hash::Hash) -> ElementId {
         ElementId::NamedInteger(
             SharedString::new_static("database-backlink"),
-            ui::hash(&(
-                &self.doc,
-                &self.workspace,
-                self.location.snapshot_prefix(),
-                id,
-            )),
+            ui::hash(&(target, self.location.snapshot_prefix(), id)),
         )
     }
 }
@@ -504,7 +503,9 @@ impl Panel<'_> {
             )
             .child(measure);
         let mut bar = div()
-            .id(self.properties.database_key(&format!("{key}.progress")))
+            .id(self
+                .properties
+                .database_key(self.target, &format!("{key}.progress")))
             .snapshot(
                 ui::snap_id!(
                     "{}.database.{key}.progress",
@@ -557,11 +558,11 @@ impl Panel<'_> {
         column: &str,
     ) -> impl Fn(DatabaseCellEdit, &mut App) -> bool + use<> {
         let shell = self.properties.shell.clone();
-        let workspace = self.properties.workspace.clone();
+        let target = self.target.clone();
         let (row, column) = (row.clone(), column.to_owned());
         move |edit, app| {
             shell.update(app, |shell, cx| {
-                if shell.state.store.active_workspace().id != workspace {
+                if target.is_readonly(shell) {
                     return false;
                 }
                 shell.sync_editors(cx);
@@ -604,19 +605,21 @@ impl Panel<'_> {
             self.properties.location.snapshot_prefix()
         );
         let palette = self.properties.palette;
-        let field =
-            self.window
-                .use_keyed_state(self.properties.database_key(id), self.app, |_, cx| {
-                    PropertyInput::new(
-                        text.to_owned(),
-                        hint,
-                        snapshot,
-                        palette,
-                        Some(commit),
-                        multiline,
-                        cx,
-                    )
-                });
+        let field = self.window.use_keyed_state(
+            self.properties.database_key(self.target, id),
+            self.app,
+            |_, cx| {
+                PropertyInput::new(
+                    text.to_owned(),
+                    hint,
+                    snapshot,
+                    palette,
+                    Some(commit),
+                    multiline,
+                    cx,
+                )
+            },
+        );
         field.update(self.app, |field, _| field.sync_source(text, self.window));
         self.stops.push(field.read(self.app).focus_stop());
         field
@@ -625,9 +628,11 @@ impl Panel<'_> {
     fn focus_stop(&mut self, id: impl std::hash::Hash) -> PropertyFocusStop {
         let stop = self
             .window
-            .use_keyed_state(self.properties.database_key(id), self.app, |_, cx| {
-                PropertyFocusStop::new(cx)
-            })
+            .use_keyed_state(
+                self.properties.database_key(self.target, id),
+                self.app,
+                |_, cx| PropertyFocusStop::new(cx),
+            )
             .read(self.app)
             .clone();
         self.stops.push(stop.clone());
@@ -642,20 +647,25 @@ impl Panel<'_> {
             "{}.database.{id}",
             self.properties.location.snapshot_prefix()
         );
-        let mut control = button(self.properties.database_key(id), "", palette, true)
-            .snapshot(snapshot, None)
-            .snapshot_focused(focused)
-            .track_focus(&stop.handle)
-            .relative()
-            .border_1()
-            .border_color(if focused {
-                palette.accent
-            } else {
-                ui::transparent_black()
-            })
-            .gap(px(6.0))
-            .child(stop.measure())
-            .children(glyph.map(|glyph| icon(glyph, palette.text_muted)));
+        let mut control = button(
+            self.properties.database_key(self.target, id),
+            "",
+            palette,
+            true,
+        )
+        .snapshot(snapshot, None)
+        .snapshot_focused(focused)
+        .track_focus(&stop.handle)
+        .relative()
+        .border_1()
+        .border_color(if focused {
+            palette.accent
+        } else {
+            ui::transparent_black()
+        })
+        .gap(px(6.0))
+        .child(stop.measure())
+        .children(glyph.map(|glyph| icon(glyph, palette.text_muted)));
         control.style().justify_content = Some(ui::JustifyContent::FlexStart);
         (control, stop)
     }

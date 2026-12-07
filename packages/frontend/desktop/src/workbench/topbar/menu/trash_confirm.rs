@@ -35,6 +35,11 @@ impl HeaderOverlay {
     }
 }
 
+fn can_trash_target(shell: &DesktopShellView, target: &DocTarget) -> bool {
+    shell.state.store.active_workspace().id == target.workspace
+        && !shell.is_pane_readonly(target.pane, target.tab, &target.doc)
+}
+
 impl DesktopShellView {
     /// Ask to move `doc` to the trash after a drop on the Trash row. Confirm checks the
     /// document and the write access again before it writes.
@@ -61,7 +66,7 @@ impl DesktopShellView {
         }) else {
             return;
         };
-        if self.state.store.is_readonly_sqlite() {
+        if !can_trash_target(self, &overlay.target) {
             return;
         }
         let target = overlay.target.clone();
@@ -88,14 +93,13 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(HeaderOverlay {
-            kind: OverlayKind::Trash(prompt),
-            ..
-        }) = &self.header_overlay
-        else {
+        let Some(overlay) = &self.header_overlay else {
             return;
         };
-        let writable = !self.state.store.is_readonly_sqlite();
+        let OverlayKind::Trash(prompt) = &overlay.kind else {
+            return;
+        };
+        let writable = can_trash_target(self, &overlay.target);
         match confirm_key(&prompt.focus, writable, event, window, cx) {
             Some(ConfirmKey::Dismiss) => self.close_header_overlay(window, cx),
             Some(ConfirmKey::Confirm) => self.confirm_header_trash(window, cx),
@@ -117,7 +121,7 @@ impl TrashConfirm {
         palette: DesktopPalette,
         cx: &mut Context<DesktopShellView>,
     ) -> Stateful<ui::Div> {
-        let writable = !shell.state.store.is_readonly_sqlite();
+        let writable = can_trash_target(shell, target);
         let entity = cx.entity_id();
         let opening = self.focus_on_open.replace(false);
         if opening || !writable {

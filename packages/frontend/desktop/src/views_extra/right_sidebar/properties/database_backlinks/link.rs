@@ -97,7 +97,9 @@ impl Panel<'_> {
             let target = url.clone();
             cell = cell.child(
                 div()
-                    .id(self.properties.database_key(&format!("{key}.open")))
+                    .id(self
+                        .properties
+                        .database_key(self.target, &format!("{key}.open")))
                     .snapshot(ui::snap_id!("{prefix}.database.{key}.open"), parent)
                     .snapshot_text(label.clone())
                     .flex_1()

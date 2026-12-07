@@ -93,7 +93,7 @@ pub(crate) fn add_doc_or_folder(
     window: &mut Window,
     cx: &mut Context<DesktopShellView>,
 ) {
-    if shell.state.store.is_readonly_sqlite() {
+    if shell.is_workspace_readonly() {
         return;
     }
     match target {
@@ -260,7 +260,7 @@ impl TreeMenu {
 
 pub(super) fn tree_popup(
     sidebar: &SidebarState,
-    readonly: bool,
+    _readonly: bool,
     t: &'static WorkbenchStrings,
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
@@ -269,7 +269,7 @@ pub(super) fn tree_popup(
         return None;
     };
     let mut panel = popup_panel("desktop.sidebar.tree_menu", 214.0, palette, None, cx);
-    let mut rows = Vec::new();
+    let mut commands = Vec::new();
     if let Some(rename) = &tree.rename {
         panel = panel.child(
             div()
@@ -282,26 +282,16 @@ pub(super) fn tree_popup(
             if matches!(command, Command::RemovePlacement) && !tree.target.has_placement() {
                 continue;
             }
-            let (key, icon) = command.presentation(tree.favorite);
-            let label = tree_menu_label(key, t);
-            let target = tree.target.clone();
-            let enabled = !readonly || !command.writes();
-            let row = tree_menu_row(key, label, icon, palette, enabled, command.dangerous())
-                .snapshot(key, Some("desktop.sidebar.tree_menu"))
-                .snapshot_text(label)
-                .when(enabled, |el| {
-                    el.on_click(cx.listener(move |this, _, window, cx| {
-                        command.run(this, &target, window, cx);
-                        cx.notify();
-                    }))
-                });
-            rows.push((command, row));
+            commands.push(command);
         }
     }
     Some(ui::ViewElement::new(TreePopup {
         panel,
-        rows,
+        target: tree.target.clone(),
+        favorite: tree.favorite,
+        commands,
         position: tree.position,
+        t,
         palette,
         scroll_y: tree.scroll_y,
         shell: cx.entity(),
@@ -310,15 +300,19 @@ pub(super) fn tree_popup(
 
 struct TreePopup {
     panel: Stateful<Div>,
-    rows: Vec<(Command, Stateful<Div>)>,
+    target: TreeTarget,
+    favorite: bool,
+    commands: Vec<Command>,
     position: Point<Pixels>,
+    t: &'static WorkbenchStrings,
     palette: DesktopPalette,
     scroll_y: Pixels,
     shell: Entity<DesktopShellView>,
 }
 
 impl RenderOnce for TreePopup {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+        let readonly = self.shell.read(app).is_workspace_readonly();
         let viewport = window.viewport_size();
         let mut panel = self.panel;
         panel.style().max_size.width = Some(viewport.width.into());
@@ -326,7 +320,7 @@ impl RenderOnce for TreePopup {
 
         let mut content = div().w_full().flex().flex_col().flex_shrink(0.0);
         let mut height = px(0.0);
-        for (command, row) in self.rows {
+        for command in self.commands {
             if matches!(command, Command::OpenSplit) && viewport.width < SPLIT_BREAKPOINT {
                 continue;
             }
@@ -340,6 +334,22 @@ impl RenderOnce for TreePopup {
                         .bg(self.palette.border),
                 );
             }
+            let (key, icon) = command.presentation(self.favorite);
+            let label = tree_menu_label(key, self.t);
+            let target = self.target.clone();
+            let enabled = !readonly || !command.writes();
+            let shell = self.shell.clone();
+            let row = tree_menu_row(key, label, icon, self.palette, enabled, command.dangerous())
+                .snapshot(key, Some("desktop.sidebar.tree_menu"))
+                .snapshot_text(label)
+                .when(enabled, |el| {
+                    el.on_click(move |_, window, app| {
+                        shell.update(app, |this, cx| {
+                            command.run(this, &target, window, cx);
+                            cx.notify();
+                        });
+                    })
+                });
             height += MENU_ROW_HEIGHT;
             content = content.child(row);
         }
@@ -495,7 +505,7 @@ impl Command {
         window: &mut Window,
         cx: &mut Context<DesktopShellView>,
     ) {
-        if (self.writes() && shell.state.store.is_readonly_sqlite())
+        if (self.writes() && shell.is_workspace_readonly())
             || (matches!(self, Self::OpenSplit) && window.viewport_size().width < SPLIT_BREAKPOINT)
         {
             return;
@@ -706,7 +716,7 @@ fn edit_name(
         "enter" => {
             let name = rename.read(cx).text().trim().to_owned();
             let target = target.clone();
-            if !name.is_empty() && !shell.state.store.is_readonly_sqlite() {
+            if !name.is_empty() && !shell.is_workspace_readonly() {
                 match &target {
                     TreeTarget::Doc { id, .. } => {
                         shell.state.logical_clock_ms += 10;

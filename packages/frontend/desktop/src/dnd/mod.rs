@@ -619,12 +619,21 @@ impl DesktopShellView {
         let target = (!session.in_strip)
             .then(|| self.dnd.hits.target_at(session.pointer))
             .flatten()
-            .filter(|target| dispatch::plan(&session.source, target, &self.state).is_some());
+            .filter(|target| {
+                dispatch::plan(
+                    &session.source,
+                    target,
+                    &self.state,
+                    self.is_workspace_readonly(),
+                )
+                .is_some()
+            });
         self.set_drag_target(target, cx);
         self.hover_editor(cx);
     }
 
     fn set_drag_target(&mut self, target: Option<DropTarget>, cx: &mut Context<Self>) {
+        let readonly = self.is_workspace_readonly();
         let Some(session) = self.dnd.session.as_mut() else {
             return;
         };
@@ -642,7 +651,7 @@ impl DesktopShellView {
         }
         let effect = target
             .as_ref()
-            .and_then(|target| dispatch::plan(&session.source, target, &self.state))
+            .and_then(|target| dispatch::plan(&session.source, target, &self.state, readonly))
             .map(|plan| plan.effect());
         let expand = target
             .as_ref()
@@ -725,7 +734,9 @@ impl DesktopShellView {
             self.dnd.writes += u64::from(written);
             return written;
         };
-        let Some(plan) = dispatch::plan(&source, &target, &self.state) else {
+        let Some(plan) =
+            dispatch::plan(&source, &target, &self.state, self.is_workspace_readonly())
+        else {
             return false;
         };
         self.sync_editors(cx);

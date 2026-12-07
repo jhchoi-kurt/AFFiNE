@@ -98,6 +98,10 @@ impl DropPlan {
             _ => DropEffect::Link,
         }
     }
+
+    pub(crate) fn writes(&self) -> bool {
+        !matches!(self, Self::Split { .. })
+    }
 }
 
 impl DragSource {
@@ -135,12 +139,24 @@ pub(crate) fn plan(
     source: &DragSource,
     target: &DropTarget,
     state: &DesktopAppState,
+    readonly: bool,
 ) -> Option<DropPlan> {
     let store = &state.store;
-    if store.is_readonly_sqlite() {
+    let doc = source.doc_id();
+    if let (DropZone::Pane(pane), _) = (&target.zone, target.edge) {
+        let doc = doc.filter(|_| !matches!(source.origin, DragOrigin::AppTab { .. }))?;
+        let edge = target.split?;
+        return (state.is_openable_doc(doc)
+            && state.split.split_insert_index(*pane, edge).is_some())
+        .then(|| DropPlan::Split {
+            pane: *pane,
+            edge,
+            doc: doc.to_owned(),
+        });
+    }
+    if readonly {
         return None;
     }
-    let doc = source.doc_id();
     let link_child = |parent: &str| {
         let child = doc?;
         let linked = store
@@ -162,16 +178,7 @@ pub(crate) fn plan(
             .then_some(DropPlan::Organize { source, drop })
     };
     match (&target.zone, target.edge) {
-        (DropZone::Pane(pane), _) => {
-            let doc = doc.filter(|_| !matches!(source.origin, DragOrigin::AppTab { .. }))?;
-            let edge = target.split?;
-            (state.is_openable_doc(doc) && state.split.split_insert_index(*pane, edge).is_some())
-                .then(|| DropPlan::Split {
-                    pane: *pane,
-                    edge,
-                    doc: doc.to_owned(),
-                })
-        }
+        (DropZone::Pane(_), _) => return None,
         (DropZone::Trash, _) => doc
             .filter(|doc| state.is_openable_doc(doc))
             .map(|doc| DropPlan::Trash(doc.to_owned())),
@@ -255,6 +262,9 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if plan.writes() && self.is_workspace_readonly() {
+            return false;
+        }
         let store = &mut self.state.store;
         let changed = match &plan {
             DropPlan::Organize { source, drop } => {
