@@ -249,3 +249,121 @@ fn full_edgeless_capture_rejects_a_live_pointer_drag_until_release() {
     assert!(capture(&session).is_ok());
     assert_eq!(state(), before);
 }
+
+fn capture_png(session: &Session) -> Result<Vec<u8>, CaptureError> {
+    session.app.update(|cx| {
+        let editor = session.window.entity(cx).unwrap();
+        cx.update_window(session.window.into(), |_, window, cx| {
+            PlaygroundView::capture_full_document_png(&editor, window, cx)
+        })
+        .unwrap()
+    })
+}
+
+fn assert_png_matches_rgba(
+    app: &ui::ApplicationHandle,
+    window: ui::WindowHandle<PlaygroundView>,
+) -> (u32, u32) {
+    let rgba = app.update(|cx| {
+        let editor = window.entity(cx).unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            PlaygroundView::capture_full_document_rgba(&editor, window, cx)
+        })
+        .unwrap()
+        .unwrap()
+    });
+    let png = app.update(|cx| {
+        let editor = window.entity(cx).unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            PlaygroundView::capture_full_document_png(&editor, window, cx)
+        })
+        .unwrap()
+        .unwrap()
+    });
+    let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+        .unwrap()
+        .into_rgba8();
+    assert_eq!(decoded.dimensions(), rgba.rgba().dimensions());
+    assert_eq!(decoded.as_raw(), rgba.rgba().as_raw());
+    decoded.dimensions()
+}
+
+fn append_paragraphs(session: &Session, count: usize) {
+    use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+
+    session.view(|view, _| {
+        let page = view.page_mut().unwrap();
+        for index in 0..count {
+            page.add_block(
+                &format!("stream-p-{index}"),
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: format!(
+                        "Paragraph {index}: streaming PNG band verification sample text."
+                    ),
+                },
+                Some("showcase-note"),
+                None,
+                10_000 + index as u64,
+            )
+            .unwrap();
+        }
+        view.refresh_document();
+    });
+}
+
+#[test]
+fn streaming_png_matches_rgba_across_long_page_edgeless_and_dpi() {
+    use std::{cell::RefCell, rc::Rc};
+    use ui::{
+        Application, Bounds, HeadlessPlatform, WindowBounds, WindowHandle, WindowOptions, point,
+        px, size,
+    };
+
+    let long_page = open(640, 300, PlaygroundOptions::default());
+    append_paragraphs(&long_page, 500);
+    let (width, height) = assert_png_matches_rgba(&long_page.app, long_page.window);
+    assert_eq!(width, 640);
+    assert!(height > 10_000);
+    assert_eq!(&capture_png(&long_page).unwrap()[..8], b"\x89PNG\r\n\x1a\n");
+
+    let edgeless = open(
+        320,
+        240,
+        PlaygroundOptions {
+            mode: PlaygroundMode::Edgeless,
+            ..Default::default()
+        },
+    );
+    let (canvas_w, canvas_h) = assert_png_matches_rgba(&edgeless.app, edgeless.window);
+    assert!(canvas_w > 1024 && canvas_h > 512);
+
+    for scale_factor in [1.0_f32, 1.25, 1.5, 2.0] {
+        let platform = HeadlessPlatform::new(640, 300, scale_factor);
+        let handle_cell: Rc<RefCell<Option<WindowHandle<PlaygroundView>>>> =
+            Rc::new(RefCell::new(None));
+        let handle_out = handle_cell.clone();
+        let app = Application::with_platform(platform).run_embedded(move |cx| {
+            crate::theme::register_bundled_fonts(cx).unwrap();
+            let window = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(640.0), px(300.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| {
+                        cx.new(|cx| PlaygroundView::with_options(PlaygroundOptions::default(), cx))
+                    },
+                )
+                .unwrap();
+            *handle_out.borrow_mut() = Some(window);
+        });
+        let window = handle_cell.borrow_mut().take().unwrap();
+        let (w, h) = assert_png_matches_rgba(&app, window);
+        assert_eq!(w, 640);
+        assert!(h > 600);
+    }
+}

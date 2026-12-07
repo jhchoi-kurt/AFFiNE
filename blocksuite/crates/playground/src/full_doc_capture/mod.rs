@@ -100,7 +100,7 @@ impl PlaygroundView {
     ) -> Result<DocumentCapture, CaptureError> {
         #[cfg(not(target_family = "wasm"))]
         {
-            render::capture(view, source_window, cx)
+            render::capture_rgba(view, source_window, cx)
         }
         #[cfg(target_family = "wasm")]
         {
@@ -115,7 +115,15 @@ impl PlaygroundView {
         source_window: &Window,
         cx: &mut App,
     ) -> Result<Vec<u8>, CaptureError> {
-        Self::capture_full_document_rgba(view, source_window, cx)?.encode_png()
+        #[cfg(not(target_family = "wasm"))]
+        {
+            render::capture_png(view, source_window, cx)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (view, source_window, cx);
+            Err(CaptureError::Unsupported)
+        }
     }
 }
 

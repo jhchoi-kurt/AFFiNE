@@ -1,7 +1,7 @@
-use std::{cell::Cell, collections::BTreeSet, rc::Rc};
+use std::{cell::Cell, collections::BTreeSet, io::Write, rc::Rc};
 
 use blocksuite_playground_doc::read::PageSnapshot;
-use image::{GenericImage, RgbaImage};
+use image::RgbaImage;
 use ui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, Render, Window, WindowBounds,
     WindowOptions, div, point, prelude::*, px, size,
@@ -239,11 +239,20 @@ pub(super) fn capture_dimensions(width: f32, height: f32) -> Result<(u32, u32), 
     Ok((width, height))
 }
 
-pub(super) fn capture(
+fn png_encode_error(error: png::EncodingError) -> CaptureError {
+    CaptureError::Encode(image::ImageError::Encoding(
+        image::error::EncodingError::new(
+            image::error::ImageFormatHint::Exact(image::ImageFormat::Png),
+            error,
+        ),
+    ))
+}
+
+fn prepare_capture(
     view: &Entity<PlaygroundView>,
     source: &Window,
-    cx: &mut App,
-) -> Result<DocumentCapture, CaptureError> {
+    cx: &App,
+) -> Result<(Content, (u32, u32)), CaptureError> {
     let view_state = view.read(cx);
     if cx.has_active_drag()
         || (view_state.mode == PlaygroundMode::Edgeless
@@ -263,7 +272,17 @@ pub(super) fn capture(
     {
         return Err(CaptureError::DragInProgress);
     }
-    let (content, (width, height)) = Content::prepare(view_state, source)?;
+    Content::prepare(view_state, source)
+}
+
+fn render_bands(
+    view: &Entity<PlaygroundView>,
+    source: &Window,
+    cx: &mut App,
+    content: Content,
+    (width, height): (u32, u32),
+    mut on_band: impl FnMut(u32, u32, &[u8]) -> Result<(), CaptureError>,
+) -> Result<(), CaptureError> {
     let tile_width = width.min(TILE_WIDTH);
     let tile_height = height.min(TILE_HEIGHT);
     let direction = source.layout_direction();
@@ -294,68 +313,165 @@ pub(super) fn capture(
         let result = (|| {
             let buffer = window.render_to_image().map_err(CaptureError::Render)?;
             let mut first_tile = Some(buffer);
-            let byte_count = width as usize * height as usize * 4;
-            let mut pixels = Vec::new();
-            pixels
-                .try_reserve_exact(byte_count)
-                .map_err(|error| CaptureError::Render(error.into()))?;
-            pixels.resize(byte_count, 0);
-            let mut rgba = RgbaImage::from_raw(width, height, pixels).ok_or_else(|| {
-                CaptureError::Render(anyhow::anyhow!("Invalid document raster size."))
-            })?;
+            let row_bytes = width as usize * 4;
+            let src_stride = tile_width as usize * 4;
+            let mut band = Vec::new();
+            if width > tile_width {
+                let max_band_bytes = row_bytes * tile_height as usize;
+                band.try_reserve_exact(max_band_bytes)
+                    .map_err(|error| CaptureError::Render(error.into()))?;
+                band.resize(max_band_bytes, 0);
+            }
             for y in (0..height).step_by(tile_height as usize) {
-                for x in (0..width).step_by(tile_width as usize) {
-                    let buffer = if let Some(first) = first_tile.take() {
-                        Ok(first)
-                    } else {
-                        tile_position.set((x, y));
-                        window.refresh();
-                        let clear = window.draw(cx);
-                        let image = window.render_to_image();
-                        clear.clear(cx);
-                        image
-                    }
-                    .map_err(CaptureError::Render)?;
-                    let viewport = window.viewport_size();
-                    let viewport_width = f32::from(viewport.width);
-                    let viewport_height = f32::from(viewport.height);
-                    if viewport_width < tile_width as f32 || viewport_height < tile_height as f32 {
-                        return Err(CaptureError::Render(anyhow::anyhow!(
-                            "The capture window is smaller than the tile."
-                        )));
-                    }
-                    let read_width =
-                        (tile_width as f32 * buffer.width() as f32 / viewport_width).round() as u32;
-                    let read_height = (tile_height as f32 * buffer.height() as f32
-                        / viewport_height)
-                        .round() as u32;
-                    let pixels = if buffer.dimensions() == (tile_width, tile_height) {
-                        buffer
-                    } else {
-                        let crop =
-                            image::imageops::crop_imm(&buffer, 0, 0, read_width, read_height);
-                        image::imageops::resize(
-                            &*crop,
+                let band_height = tile_height.min(height - y);
+                let band_len = band_height as usize * row_bytes;
+                if width == tile_width {
+                    let pixels = render_tile(
+                        window,
+                        cx,
+                        &tile_position,
+                        &mut first_tile,
+                        0,
+                        y,
+                        tile_width,
+                        tile_height,
+                    )?;
+                    on_band(y, band_height, &pixels.as_raw()[..band_len])?;
+                } else {
+                    for x in (0..width).step_by(tile_width as usize) {
+                        let pixels = render_tile(
+                            window,
+                            cx,
+                            &tile_position,
+                            &mut first_tile,
+                            x,
+                            y,
                             tile_width,
                             tile_height,
-                            image::imageops::FilterType::Triangle,
-                        )
-                    };
-                    let tile = image::imageops::crop_imm(
-                        &pixels,
-                        0,
-                        0,
-                        tile_width.min(width - x),
-                        tile_height.min(height - y),
-                    );
-                    rgba.copy_from(&*tile, x, y)
-                        .map_err(|error| CaptureError::Render(error.into()))?;
+                        )?;
+                        let copy_bytes = tile_width.min(width - x) as usize * 4;
+                        let dst_x = x as usize * 4;
+                        let src = pixels.as_raw();
+                        for row in 0..band_height as usize {
+                            let src_start = row * src_stride;
+                            let dst_start = row * row_bytes + dst_x;
+                            band[dst_start..dst_start + copy_bytes]
+                                .copy_from_slice(&src[src_start..src_start + copy_bytes]);
+                        }
+                    }
+                    on_band(y, band_height, &band[..band_len])?;
                 }
             }
-            Ok(DocumentCapture { rgba })
+            Ok(())
         })();
         window.remove_window();
         result
     })
     .map_err(CaptureError::Render)?
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_tile(
+    window: &mut Window,
+    cx: &mut App,
+    tile_position: &Cell<(u32, u32)>,
+    first_tile: &mut Option<RgbaImage>,
+    x: u32,
+    y: u32,
+    tile_width: u32,
+    tile_height: u32,
+) -> Result<RgbaImage, CaptureError> {
+    let buffer = if let Some(first) = first_tile.take() {
+        Ok(first)
+    } else {
+        tile_position.set((x, y));
+        window.refresh();
+        let clear = window.draw(cx);
+        let image = window.render_to_image();
+        clear.clear(cx);
+        image
+    }
+    .map_err(CaptureError::Render)?;
+    let viewport = window.viewport_size();
+    let viewport_width = f32::from(viewport.width);
+    let viewport_height = f32::from(viewport.height);
+    if viewport_width < tile_width as f32 || viewport_height < tile_height as f32 {
+        return Err(CaptureError::Render(anyhow::anyhow!(
+            "The capture window is smaller than the tile."
+        )));
+    }
+    let read_width = (tile_width as f32 * buffer.width() as f32 / viewport_width).round() as u32;
+    let read_height =
+        (tile_height as f32 * buffer.height() as f32 / viewport_height).round() as u32;
+    if buffer.dimensions() == (tile_width, tile_height) {
+        Ok(buffer)
+    } else {
+        let crop = image::imageops::crop_imm(&buffer, 0, 0, read_width, read_height);
+        Ok(image::imageops::resize(
+            &*crop,
+            tile_width,
+            tile_height,
+            image::imageops::FilterType::Triangle,
+        ))
+    }
+}
+
+pub(super) fn capture_rgba(
+    view: &Entity<PlaygroundView>,
+    source: &Window,
+    cx: &mut App,
+) -> Result<DocumentCapture, CaptureError> {
+    let (content, (width, height)) = prepare_capture(view, source, cx)?;
+    let row_bytes = width as usize * 4;
+    let byte_count = row_bytes * height as usize;
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(byte_count)
+        .map_err(|error| CaptureError::Render(error.into()))?;
+    pixels.resize(byte_count, 0);
+    render_bands(
+        view,
+        source,
+        cx,
+        content,
+        (width, height),
+        |y, _band_height, band| {
+            let start = y as usize * row_bytes;
+            pixels[start..start + band.len()].copy_from_slice(band);
+            Ok(())
+        },
+    )?;
+    let rgba = RgbaImage::from_raw(width, height, pixels)
+        .ok_or_else(|| CaptureError::Render(anyhow::anyhow!("Invalid document raster size.")))?;
+    Ok(DocumentCapture { rgba })
+}
+
+pub(super) fn capture_png(
+    view: &Entity<PlaygroundView>,
+    source: &Window,
+    cx: &mut App,
+) -> Result<Vec<u8>, CaptureError> {
+    let (content, (width, height)) = prepare_capture(view, source, cx)?;
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(png_encode_error)?;
+        let mut stream = writer.stream_writer().map_err(png_encode_error)?;
+        render_bands(
+            view,
+            source,
+            cx,
+            content,
+            (width, height),
+            |_y, _band_height, band| {
+                stream
+                    .write_all(band)
+                    .map_err(|error| CaptureError::Encode(image::ImageError::IoError(error)))
+            },
+        )?;
+        stream.finish().map_err(png_encode_error)?;
+    }
+    Ok(bytes)
 }
