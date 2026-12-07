@@ -1,8 +1,13 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    rc::Rc,
+    time::Duration,
+};
 
 use affine_client::remote::{
     Comment, CommentChange, CommentDraftTarget, CommentEntry, Notification, NotificationKind,
-    NotificationLevel, NotificationsPort, Page, PageQuery, RemoteFuture, Reply,
+    NotificationLevel, NotificationTarget, NotificationsPort, Page, PageQuery, RemoteFuture, Reply,
 };
 use affine_store::AccountScope;
 use blocksuite_playground_doc::{
@@ -61,7 +66,7 @@ struct PagedInbox {
     reads: Rc<RefCell<Vec<String>>>,
 }
 
-fn notification(id: &str, kind: NotificationKind, body: Value) -> Notification {
+fn notification(id: &str, kind: NotificationKind, target: NotificationTarget) -> Notification {
     Notification {
         id: id.into(),
         kind,
@@ -69,7 +74,7 @@ fn notification(id: &str, kind: NotificationKind, body: Value) -> Notification {
         read: false,
         created_at_ms: TIME,
         updated_at_ms: TIME,
-        body,
+        target,
     }
 }
 
@@ -85,7 +90,11 @@ impl NotificationsPort for PagedInbox {
         } else {
             vec![Notification {
                 read: true,
-                ..notification("older", NotificationKind::Comment, json!({}))
+                ..notification(
+                    "older",
+                    NotificationKind::Comment,
+                    NotificationTarget::default(),
+                )
             }]
         };
         let hold = self.hold.clone();
@@ -131,9 +140,9 @@ fn open_with_inbox(first: Vec<Notification>) -> (Desktop, Gate, Rc<RefCell<Vec<S
     (desktop, hold, reads)
 }
 
-/// The comment IDs that mark the text of each block of a stored document.
-fn comment_marks(desktop: &Desktop, doc: &str) -> Vec<(String, String)> {
-    fn visit(block: &BlockNode, marks: &mut Vec<(String, String)>) {
+/// The comment IDs and open states that mark the text of each block of a stored document.
+fn comment_mark_states(desktop: &Desktop, doc: &str) -> Vec<(String, String, bool)> {
+    fn visit(block: &BlockNode, marks: &mut Vec<(String, String, bool)>) {
         if let BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } =
             &block.content
         {
@@ -143,8 +152,8 @@ fn comment_marks(desktop: &Desktop, doc: &str) -> Vec<(String, String)> {
                     ..
                 } = operation
                 {
-                    for (id, _) in inline_comments(attrs) {
-                        marks.push((block.id.clone(), id.to_owned()));
+                    for (id, open) in inline_comments(attrs) {
+                        marks.push((block.id.clone(), id.to_owned(), open));
                     }
                 }
             }
@@ -161,6 +170,13 @@ fn comment_marks(desktop: &Desktop, doc: &str) -> Vec<(String, String)> {
         }
         marks
     })
+}
+
+fn comment_marks(desktop: &Desktop, doc: &str) -> Vec<(String, String)> {
+    comment_mark_states(desktop, doc)
+        .into_iter()
+        .map(|(block, id, _)| (block, id))
+        .collect()
 }
 
 #[test]
@@ -316,7 +332,12 @@ fn opening_an_unread_notification_while_a_page_loads_marks_it_read_after_the_pag
     let (desktop, hold, reads) = open_with_inbox(vec![notification(
         "mention",
         NotificationKind::CommentMention,
-        json!({ "workspaceId": WORKSPACE, "doc": { "id": DOC }, "commentId": THREAD }),
+        NotificationTarget {
+            workspace_id: Some(WORKSPACE.into()),
+            doc_id: Some(DOC.into()),
+            comment_id: Some(THREAD.into()),
+            ..Default::default()
+        },
     )]);
     desktop.update(|shell, _, cx| {
         assert!(shell.cloud.notifications.has_more());
@@ -342,16 +363,24 @@ fn opening_an_unread_notification_while_a_page_loads_marks_it_read_after_the_pag
 
 #[test]
 fn invitation_notifications_open_their_workspace_page_and_mark_them_read() {
-    let by_id = json!({ "workspaceId": WORKSPACE, "createdByUserId": "sam" });
-    let nested = json!({ "workspace": { "id": WORKSPACE, "name": "Design" } });
-    for (kind, body, members) in [
+    let by_id = NotificationTarget {
+        workspace_id: Some(WORKSPACE.into()),
+        ..Default::default()
+    };
+    let named = NotificationTarget {
+        workspace_id: Some(WORKSPACE.into()),
+        workspace_name: Some("Design".into()),
+        ..Default::default()
+    };
+    for (kind, target, members) in [
         (NotificationKind::InvitationAccepted, &by_id, true),
-        (NotificationKind::InvitationReviewRequest, &nested, true),
+        (NotificationKind::InvitationReviewRequest, &named, true),
         (NotificationKind::InvitationBlocked, &by_id, true),
-        (NotificationKind::InvitationReviewApproved, &nested, false),
+        (NotificationKind::InvitationReviewApproved, &named, false),
     ] {
         let label = format!("{kind:?}");
-        let (desktop, _, reads) = open_with_inbox(vec![notification("invite", kind, body.clone())]);
+        let (desktop, _, reads) =
+            open_with_inbox(vec![notification("invite", kind, target.clone())]);
         desktop.click("desktop.notifications.trigger");
         desktop.click("desktop.notifications.entry.invite");
         assert_eq!(*reads.borrow(), ["invite"], "{label}");
@@ -447,4 +476,292 @@ fn saving_an_edit_after_another_device_changed_the_body_sends_nothing() {
         desktop.frame();
         assert!(edits.borrow().is_empty(), "{id}");
     }
+}
+
+#[test]
+fn resolving_or_deleting_a_comment_syncs_document_marks_when_locked_or_switched() {
+    let desktop = Desktop::open_with(
+        ThemeMode::Light,
+        DiscussionPorts::default(),
+        Box::new(DiscussionPorts::default()),
+    );
+    desktop.update(|shell, _, cx| {
+        let pane = shell.state.split.active();
+        assert!(shell.toggle_pane_lock(pane.id, pane.active_tab().id, DOC));
+        cx.notify();
+    });
+    desktop.frame();
+    assert!(comment_mark_states(&desktop, DOC).contains(&(
+        "annotation".into(),
+        THREAD.into(),
+        true
+    )));
+
+    desktop.click("desktop.comments.resolve.thread");
+    assert!(comment_mark_states(&desktop, DOC).contains(&(
+        "annotation".into(),
+        THREAD.into(),
+        false
+    )));
+
+    desktop.click("desktop.comments.resolve.thread");
+    assert!(comment_mark_states(&desktop, DOC).contains(&(
+        "annotation".into(),
+        THREAD.into(),
+        true
+    )));
+
+    desktop.click("desktop.comments.delete.thread");
+    desktop.click("desktop.comments.delete.confirm.thread");
+    assert!(
+        !comment_marks(&desktop, DOC)
+            .iter()
+            .any(|(_, id)| id == THREAD)
+    );
+
+    for delete in [false, true] {
+        let hold = Gate::default();
+        let desktop = Desktop::open_with(
+            ThemeMode::Light,
+            DiscussionPorts {
+                hold: Some(hold.clone()),
+                ..Default::default()
+            },
+            Box::new(DiscussionPorts::default()),
+        );
+        let other = desktop.update(|shell, _, cx| {
+            let action = if delete {
+                CommentAction::Delete {
+                    id: THREAD.into(),
+                    parent: None,
+                }
+            } else {
+                CommentAction::Resolve(THREAD.into(), true)
+            };
+            shell.run_comment_action(action, None, cx);
+            assert!(shell.cloud.comments.busy);
+            let other = shell
+                .state
+                .store
+                .docs
+                .iter()
+                .find(|(id, entry)| id.as_str() != DOC && !entry.meta.trashed)
+                .map(|(id, _)| id.clone())
+                .expect("another document");
+            shell.state.open_doc_in_active_pane(&other);
+            cx.notify();
+            other
+        });
+        desktop.frame();
+        let other_before = comment_marks(&desktop, &other);
+        assert!(comment_mark_states(&desktop, DOC).contains(&(
+            "annotation".into(),
+            THREAD.into(),
+            true
+        )));
+
+        hold.open();
+        desktop.frame();
+        let marks = comment_mark_states(&desktop, DOC);
+        if delete {
+            assert!(!marks.iter().any(|(_, id, _)| id == THREAD));
+        } else {
+            assert!(marks.contains(&("annotation".into(), THREAD.into(), false)));
+        }
+        assert_eq!(comment_marks(&desktop, &other), other_before);
+    }
+}
+
+#[test]
+fn deleting_a_comment_or_reply_requires_inline_confirmation_and_cancels_on_cancel_or_escape() {
+    let ports = DiscussionPorts {
+        threads: Some(vec![Comment {
+            entry: comment_entry(THREAD, "lin", "Lin Zhao", "Root comment", Some(QUOTE)),
+            resolved: false,
+            replies: vec![Reply {
+                entry: comment_entry("lin-reply", "lin", "Lin Zhao", "Own reply", None),
+                comment_id: THREAD.into(),
+            }],
+        }]),
+        ..Default::default()
+    };
+    let deleted = Rc::clone(&ports.deleted);
+    let desktop = Desktop::open_with(
+        ThemeMode::Light,
+        ports,
+        Box::new(DiscussionPorts::default()),
+    );
+
+    for id in ["lin-reply", THREAD] {
+        let delete_btn = format!("desktop.comments.delete.{id}");
+        let bar = format!("desktop.comments.delete.bar.{id}");
+        let cancel_btn = format!("desktop.comments.delete.cancel.{id}");
+        let confirm_btn = format!("desktop.comments.delete.confirm.{id}");
+        let count_before = deleted.borrow().len();
+
+        desktop.click(&delete_btn);
+        assert!(desktop.has(&bar), "{id}");
+        assert!(desktop.has(&confirm_btn), "{id}");
+        assert!(desktop.has(&cancel_btn), "{id}");
+        assert_eq!(deleted.borrow().len(), count_before, "{id}");
+
+        desktop.click(&cancel_btn);
+        assert!(!desktop.has(&bar), "{id}");
+        assert!(desktop.has(&delete_btn), "{id}");
+        assert_eq!(deleted.borrow().len(), count_before, "{id}");
+
+        desktop.click(&delete_btn);
+        assert!(desktop.has(&bar), "{id}");
+        desktop
+            .window
+            .dispatch_input(ui::PlatformInput::KeyDown(ui::KeyDownEvent {
+                keystroke: ui::Keystroke {
+                    key: "escape".into(),
+                    ..Default::default()
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }));
+        desktop.frame();
+        assert!(!desktop.has(&bar), "{id}");
+        assert!(desktop.has(&delete_btn), "{id}");
+        assert_eq!(deleted.borrow().len(), count_before, "{id}");
+
+        desktop.click(&delete_btn);
+        desktop.click(&confirm_btn);
+        assert!(!desktop.has(&bar), "{id}");
+        assert_eq!(deleted.borrow().len(), count_before + 1, "{id}");
+        assert_eq!(deleted.borrow().last().unwrap().0, id);
+        assert!(
+            !desktop.has(&format!("desktop.comments.entry.{id}")),
+            "{id}"
+        );
+    }
+}
+
+struct RefreshInbox {
+    pages: Rc<RefCell<VecDeque<Vec<Notification>>>>,
+    calls: Rc<RefCell<usize>>,
+}
+
+impl NotificationsPort for RefreshInbox {
+    fn list_notifications<'a>(
+        &'a mut self,
+        _: &'a AccountScope,
+        _: &'a PageQuery,
+    ) -> RemoteFuture<'a, Page<Notification>> {
+        *self.calls.borrow_mut() += 1;
+        let items = self.pages.borrow_mut().pop_front().unwrap_or_default();
+        Box::pin(async move { Ok(page(items)) })
+    }
+
+    fn read_notification<'a>(
+        &'a mut self,
+        _: &'a AccountScope,
+        _: &'a str,
+    ) -> RemoteFuture<'a, bool> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn read_all_notifications<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, bool> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
+#[test]
+fn notification_badge_refreshes_silently_every_60s_and_notifies_only_on_change() {
+    let initial = vec![notification(
+        "n1",
+        NotificationKind::CommentMention,
+        NotificationTarget {
+            workspace_id: Some(WORKSPACE.into()),
+            doc_id: Some(DOC.into()),
+            ..Default::default()
+        },
+    )];
+    let updated = vec![
+        notification(
+            "n2",
+            NotificationKind::Mention,
+            NotificationTarget {
+                workspace_id: Some(WORKSPACE.into()),
+                doc_id: Some(DOC.into()),
+                ..Default::default()
+            },
+        ),
+        initial[0].clone(),
+    ];
+    let pages = Rc::new(RefCell::new(VecDeque::from([
+        initial.clone(),
+        initial.clone(),
+        initial.clone(),
+        initial,
+        updated,
+    ])));
+    let calls = Rc::new(RefCell::new(0));
+    let desktop = Desktop::open_with(
+        ThemeMode::Light,
+        DiscussionPorts::default(),
+        Box::new(RefreshInbox {
+            pages,
+            calls: Rc::clone(&calls),
+        }),
+    );
+    let notifies = Rc::new(Cell::new(0usize));
+    let count = Rc::clone(&notifies);
+    let shell_entity = desktop.update(|_, _, cx| cx.entity());
+    desktop.app.update(|cx| {
+        cx.observe(&shell_entity, move |_, _| {
+            count.set(count.get() + 1);
+        })
+        .detach();
+    });
+    assert_eq!(*calls.borrow(), 1);
+    assert_eq!(
+        desktop.update(|shell, _, _| shell.cloud.notifications.unread()),
+        1
+    );
+    desktop.update(|shell, _, cx| {
+        shell.state.inspector_tab = None;
+        shell.sync_discussion_views(cx);
+    });
+    desktop.frame();
+
+    notifies.set(0);
+    desktop.platform.advance_clock(Duration::from_secs(59));
+    desktop.frame();
+    assert_eq!(*calls.borrow(), 1);
+    assert_eq!(notifies.get(), 0);
+
+    desktop.platform.advance_clock(Duration::from_secs(1));
+    desktop.frame();
+    assert_eq!(*calls.borrow(), 2);
+    assert_eq!(
+        desktop.update(|shell, _, _| shell.cloud.notifications.unread()),
+        1
+    );
+    assert_eq!(notifies.get(), 0);
+
+    desktop.click("desktop.notifications.trigger");
+    assert!(desktop.has("desktop.notifications"));
+    assert_eq!(*calls.borrow(), 3);
+    notifies.set(0);
+    desktop.platform.advance_clock(Duration::from_secs(60));
+    desktop.frame();
+    assert_eq!(*calls.borrow(), 4);
+    assert!(notifies.get() > 0);
+    assert!(desktop.update(|shell, _, _| !shell.cloud.notifications.busy));
+
+    desktop.update(|shell, _, cx| shell.toggle_notifications(cx));
+    desktop.frame();
+    assert!(!desktop.has("desktop.notifications"));
+    notifies.set(0);
+    desktop.platform.advance_clock(Duration::from_secs(60));
+    desktop.frame();
+    assert_eq!(*calls.borrow(), 5);
+    assert_eq!(
+        desktop.update(|shell, _, _| shell.cloud.notifications.unread()),
+        2
+    );
+    assert!(notifies.get() > 0);
 }

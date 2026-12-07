@@ -1,6 +1,7 @@
 use affine_client::remote::{
-    MAX_PAGE_SIZE, Notification, NotificationKind, NotificationLevel, NotificationsPort, Page,
-    PageQuery, RemoteError, RemoteFuture, RemoteResult,
+    MAX_PAGE_SIZE, Notification, NotificationDocMode, NotificationKind, NotificationLevel,
+    NotificationTarget, NotificationsPort, Page, PageQuery, RemoteError, RemoteFuture,
+    RemoteResult,
 };
 use affine_store::AccountScope;
 use serde::Deserialize;
@@ -53,6 +54,29 @@ impl WireNotification {
             "None" => NotificationLevel::None,
             _ => NotificationLevel::Other(self.level),
         };
+        let text = |path: &str| {
+            self.body
+                .pointer(path)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        let doc_mode = match self.body.pointer("/doc/mode").and_then(Value::as_str) {
+            Some("page") => Some(NotificationDocMode::Page),
+            Some("edgeless") => Some(NotificationDocMode::Edgeless),
+            _ => None,
+        };
+        let target = NotificationTarget {
+            workspace_id: text("/workspaceId").or_else(|| text("/workspace/id")),
+            workspace_name: text("/workspace/name"),
+            doc_id: text("/doc/id"),
+            doc_title: text("/doc/title"),
+            doc_mode,
+            block_id: text("/doc/blockId"),
+            element_id: text("/doc/elementId"),
+            comment_id: text("/commentId"),
+            invite_id: text("/inviteId"),
+        };
         Ok(Notification {
             id: self.id,
             kind,
@@ -60,7 +84,7 @@ impl WireNotification {
             read: self.read,
             created_at_ms: parse_time_ms(&self.created_at)?,
             updated_at_ms: parse_time_ms(&self.updated_at)?,
-            body: self.body,
+            target,
         })
     }
 }

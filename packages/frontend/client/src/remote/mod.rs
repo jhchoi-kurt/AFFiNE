@@ -39,7 +39,8 @@ pub use members::{
     member_action_permissions, member_row_actions,
 };
 pub use notifications::{
-    Notification, NotificationInboxSession, NotificationKind, NotificationLevel, NotificationsPort,
+    Notification, NotificationDocMode, NotificationInboxSession, NotificationKind,
+    NotificationLevel, NotificationTarget, NotificationsPort,
 };
 pub use probe::{
     MIN_SUPPORTED_SERVER_VERSION, ServerProbe, ServerProbePort, ensure_supported_server_version,

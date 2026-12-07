@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use affine_store::AccountScope;
-use serde_json::Value;
 
 use super::{Page, PageProgress, PageQuery, RemoteFuture, ScopedRequest};
 
@@ -30,6 +29,25 @@ pub enum NotificationLevel {
     Other(String),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotificationDocMode {
+    Page,
+    Edgeless,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct NotificationTarget {
+    pub workspace_id: Option<String>,
+    pub workspace_name: Option<String>,
+    pub doc_id: Option<String>,
+    pub doc_title: Option<String>,
+    pub doc_mode: Option<NotificationDocMode>,
+    pub block_id: Option<String>,
+    pub element_id: Option<String>,
+    pub comment_id: Option<String>,
+    pub invite_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Notification {
     pub id: String,
@@ -38,7 +56,7 @@ pub struct Notification {
     pub read: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-    pub body: Value,
+    pub target: NotificationTarget,
 }
 
 pub trait NotificationsPort {

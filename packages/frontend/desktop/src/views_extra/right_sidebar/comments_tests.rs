@@ -12,8 +12,8 @@ use affine_client::{
     remote::{
         Comment, CommentAuthor, CommentChange, CommentChangePage, CommentDraftTarget, CommentEntry,
         CommentTarget, CommentsPort, CreateCommentInput, CreateReplyInput, Notification,
-        NotificationKind, NotificationLevel, NotificationsPort, Page, PageQuery, RemoteError,
-        RemoteFuture, Reply,
+        NotificationKind, NotificationLevel, NotificationTarget, NotificationsPort, Page,
+        PageQuery, RemoteError, RemoteFuture, Reply,
     },
 };
 use affine_store::AccountScope;
@@ -21,6 +21,7 @@ use blocksuite_playground_doc::{
     comment::inline_comment_key,
     schema::{BlockSpec, ParagraphType},
 };
+use playground::overlays::{ActiveSelection, OverlayEvent};
 use serde_json::{Value, json};
 use ui::{
     AppContext as _, Application, ApplicationHandle, Bounds, Context, HeadlessPlatform,
@@ -78,10 +79,12 @@ pub(super) struct DiscussionPorts {
     pub(super) threads: Option<Vec<Comment>>,
     /// The ID and body of every `update_comment` and `update_reply` call.
     pub(super) edits: Rc<RefCell<Vec<(String, Value)>>>,
-    /// Holds `create_comment` until it opens.
+    /// Holds `create_comment`, `resolve_comment`, and `delete_comment` until it opens.
     pub(super) hold: Option<Gate>,
     /// The changes of the next change feed page.
     pub(super) changes: Rc<RefCell<Vec<CommentChange>>>,
+    /// Deleted comment or reply IDs recorded by `delete_comment` / `delete_reply`.
+    pub(super) deleted: Rc<RefCell<Vec<(String, Option<String>)>>>,
 }
 
 pub(super) fn page<T>(items: Vec<T>) -> Page<T> {
@@ -168,8 +171,19 @@ impl CommentsPort for DiscussionPorts {
         Box::pin(async { Ok(true) })
     }
 
-    fn delete_comment<'a>(&'a mut self, _: &'a AccountScope, _: &'a str) -> RemoteFuture<'a, bool> {
-        Box::pin(async { Ok(true) })
+    fn delete_comment<'a>(
+        &'a mut self,
+        _: &'a AccountScope,
+        id: &'a str,
+    ) -> RemoteFuture<'a, bool> {
+        let hold = self.hold.clone();
+        self.deleted.borrow_mut().push((id.into(), None));
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.wait().await;
+            }
+            Ok(true)
+        })
     }
 
     fn resolve_comment<'a>(
@@ -178,7 +192,13 @@ impl CommentsPort for DiscussionPorts {
         _: &'a str,
         _: bool,
     ) -> RemoteFuture<'a, bool> {
-        Box::pin(async { Ok(true) })
+        let hold = self.hold.clone();
+        Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.wait().await;
+            }
+            Ok(true)
+        })
     }
 
     fn create_reply<'a>(
@@ -199,7 +219,10 @@ impl CommentsPort for DiscussionPorts {
         Box::pin(async { Ok(true) })
     }
 
-    fn delete_reply<'a>(&'a mut self, _: &'a AccountScope, _: &'a str) -> RemoteFuture<'a, bool> {
+    fn delete_reply<'a>(&'a mut self, _: &'a AccountScope, id: &'a str) -> RemoteFuture<'a, bool> {
+        self.deleted
+            .borrow_mut()
+            .push((id.into(), Some(THREAD.into())));
         Box::pin(async { Ok(true) })
     }
 }
@@ -247,17 +270,33 @@ impl NotificationsPort for DiscussionPorts {
         _: &'a PageQuery,
     ) -> RemoteFuture<'a, Page<Notification>> {
         Box::pin(async move {
-            Ok(page([
-                ("mention", NotificationKind::CommentMention, self.notifications_read),
-                ("comment", NotificationKind::Comment, true),
-            ].into_iter().map(|(id, kind, read)| Notification {
-                id: id.into(), kind, level: NotificationLevel::Default, read,
-                created_at_ms: TIME - 1_800_000, updated_at_ms: TIME - 1_800_000,
-                body: json!({
-                    "workspaceId": WORKSPACE, "doc": { "id": DOC, "title": "Offline Sync Protocol" },
-                    "commentId": THREAD,
-                }),
-            }).collect()))
+            Ok(page(
+                [
+                    (
+                        "mention",
+                        NotificationKind::CommentMention,
+                        self.notifications_read,
+                    ),
+                    ("comment", NotificationKind::Comment, true),
+                ]
+                .into_iter()
+                .map(|(id, kind, read)| Notification {
+                    id: id.into(),
+                    kind,
+                    level: NotificationLevel::Default,
+                    read,
+                    created_at_ms: TIME - 1_800_000,
+                    updated_at_ms: TIME - 1_800_000,
+                    target: NotificationTarget {
+                        workspace_id: Some(WORKSPACE.into()),
+                        doc_id: Some(DOC.into()),
+                        doc_title: Some("Offline Sync Protocol".into()),
+                        comment_id: Some(THREAD.into()),
+                        ..Default::default()
+                    },
+                })
+                .collect(),
+            ))
         })
     }
 
@@ -277,10 +316,10 @@ impl NotificationsPort for DiscussionPorts {
 }
 
 pub(super) struct Desktop {
-    app: ApplicationHandle,
-    handle: WindowHandle<DesktopShellView>,
-    platform: Rc<HeadlessPlatform>,
-    window: HeadlessWindow,
+    pub(super) app: ApplicationHandle,
+    pub(super) handle: WindowHandle<DesktopShellView>,
+    pub(super) platform: Rc<HeadlessPlatform>,
+    pub(super) window: HeadlessWindow,
 }
 
 impl Desktop {
@@ -552,5 +591,68 @@ fn submitted_comment_acknowledgement_survives_closing_the_panel_on_the_same_docu
                 .any(|thread| thread.entry.id == "new")
         );
         assert!(comments.session.draft(&CommentDraftTarget::Root).is_none());
+    });
+}
+
+#[test]
+fn switching_documents_preserves_comment_drafts_and_quote_anchors() {
+    let desktop = Desktop::open_with(
+        ThemeMode::Light,
+        DiscussionPorts::default(),
+        Box::new(DiscussionPorts::default()),
+    );
+    desktop.update(|shell, window, cx| {
+        let editor = shell
+            .editor_host()
+            .pane_entity(shell.state.split.active().id)
+            .expect("document editor");
+        editor.update(cx, |view, cx| {
+            view.dispatch_overlay(
+                OverlayEvent::SetSelection(Some(ActiveSelection {
+                    block_id: "annotation".into(),
+                    start_utf16: 0,
+                    end_utf16: QUOTE.len(),
+                })),
+                window,
+                cx,
+            );
+        });
+    });
+    desktop.frame();
+    desktop.click("overlay.format_toolbar.comment");
+    let (other, rev_before) = desktop.update(|shell, _, cx| {
+        assert_eq!(shell.cloud.comments.quote(), Some(QUOTE));
+        let (request, _) = shell.cloud.comments.session.request().expect("panel");
+        shell.set_comment_draft(&request, CommentDraftTarget::Root, "Draft before switch");
+        let rev = shell.cloud.comments.composer_revision;
+        assert!(rev > 0);
+        let other = shell
+            .state
+            .store
+            .docs
+            .iter()
+            .find(|(id, entry)| id.as_str() != DOC && !entry.meta.trashed)
+            .map(|(id, _)| id.clone())
+            .expect("another document");
+        shell.state.open_doc_in_active_pane(&other);
+        cx.notify();
+        (other, rev)
+    });
+    desktop.frame();
+    desktop.update(|shell, _, cx| {
+        assert_eq!(
+            shell.cloud.comments.session.request().unwrap().1.doc_id,
+            other
+        );
+        shell.state.open_doc_in_active_pane(DOC);
+        cx.notify();
+    });
+    desktop.frame();
+    desktop.update(|shell, _, cx| {
+        shell.open_comment_composer(Composer::New(CommentDraftTarget::Root), cx);
+        let comments = &shell.cloud.comments;
+        assert_eq!(comments.composer_text(), "Draft before switch");
+        assert_eq!(comments.quote(), Some(QUOTE));
+        assert!(comments.composer_revision > rev_before);
     });
 }

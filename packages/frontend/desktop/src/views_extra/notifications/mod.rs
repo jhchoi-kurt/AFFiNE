@@ -192,9 +192,18 @@ fn row(
         NotificationKind::InvitationReviewRequest => "Invitation needs review",
         NotificationKind::Other(_) => "Notification",
     };
-    let subject = ["/doc/title", "/workspace/name"]
-        .into_iter()
-        .find_map(|path| entry.body.pointer(path)?.as_str())
+    let subject = entry
+        .target
+        .doc_title
+        .as_deref()
+        .filter(|title| !title.is_empty())
+        .or_else(|| {
+            entry
+                .target
+                .workspace_name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+        })
         .unwrap_or_default();
     div()
         .id(ui::SharedString::from(id.clone()))

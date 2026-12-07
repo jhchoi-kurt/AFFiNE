@@ -10,8 +10,8 @@ use std::{
 use affine_client::remote::{
     CommentChange, CommentChangePage, CommentDocMode, CommentPanelSession, CommentSync,
     CommentTarget, CommentsPort, CreateCommentInput, CreateReplyInput, MAX_PAGE_SIZE,
-    NotificationInboxSession, NotificationKind, NotificationLevel, NotificationsPort, PageQuery,
-    RemoteError, RemoteFuture,
+    NotificationDocMode, NotificationInboxSession, NotificationKind, NotificationLevel,
+    NotificationTarget, NotificationsPort, PageQuery, RemoteError, RemoteFuture,
 };
 use affine_compat_v027::{
     CompatV027Adapter,
@@ -155,7 +155,18 @@ fn notification() -> Value {
         "read": false,
         "createdAt": TIME,
         "updatedAt": TIME,
-        "body": {"docId": "doc", "extra": [null, "链接", {"n": 17}]},
+        "body": {
+            "workspaceId": "ws",
+            "doc": {
+                "id": "doc",
+                "title": "Design Notes",
+                "mode": "edgeless",
+                "blockId": "b1",
+                "elementId": "e1",
+            },
+            "commentId": "c1",
+            "extra": [null, "链接", {"n": 17}],
+        },
     })
 }
 
@@ -699,7 +710,7 @@ async fn closing_during_comment_snapshot_recovery_stops_later_pages() {
 }
 
 #[tokio::test]
-async fn notifications_keep_raw_bodies_and_support_paging_and_both_read_mutations() {
+async fn notifications_decode_targets_and_support_paging_and_both_read_mutations() {
     let scope = scope("alice");
     let mut adapter = web(
         &scope,
@@ -727,7 +738,20 @@ async fn notifications_keep_raw_bodies_and_support_paging_and_both_read_mutation
     assert_eq!(first_item.id, "n1");
     assert_eq!(first_item.kind, NotificationKind::CommentMention);
     assert_eq!(first_item.level, NotificationLevel::High);
-    assert_eq!(first_item.body, notification()["body"]);
+    assert_eq!(
+        first_item.target,
+        NotificationTarget {
+            workspace_id: Some("ws".into()),
+            workspace_name: None,
+            doc_id: Some("doc".into()),
+            doc_title: Some("Design Notes".into()),
+            doc_mode: Some(NotificationDocMode::Edgeless),
+            block_id: Some("b1".into()),
+            element_id: Some("e1".into()),
+            comment_id: Some("c1".into()),
+            invite_id: None,
+        }
+    );
     assert!(!first_item.read);
 
     let next = inbox.list_query(99).unwrap();
@@ -886,4 +910,196 @@ async fn switching_inbox_accounts_discards_late_read_receipts() {
     assert!(inbox.request().is_none());
     assert!(inbox.list_query(30).is_none());
     assert_eq!(adapter.into_transport().requests.len(), 1);
+}
+
+#[tokio::test]
+async fn notifications_decode_all_variants_and_target_fields() {
+    let scope = scope("alice");
+    let cases = [
+        (
+            "Comment",
+            "Default",
+            json!({
+                "workspaceId": "ws-1",
+                "doc": {
+                    "id": "doc-1",
+                    "title": "Spec",
+                    "mode": "page",
+                    "blockId": "blk-1",
+                    "elementId": "el-1",
+                },
+                "commentId": "cmt-1",
+            }),
+            NotificationKind::Comment,
+            NotificationLevel::Default,
+            NotificationTarget {
+                workspace_id: Some("ws-1".into()),
+                doc_id: Some("doc-1".into()),
+                doc_title: Some("Spec".into()),
+                doc_mode: Some(NotificationDocMode::Page),
+                block_id: Some("blk-1".into()),
+                element_id: Some("el-1".into()),
+                comment_id: Some("cmt-1".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "CommentMention",
+            "High",
+            json!({
+                "workspace": { "id": "ws-2", "name": "Product" },
+                "doc": { "id": "doc-2", "title": "Board", "mode": "edgeless" },
+                "commentId": "cmt-2",
+            }),
+            NotificationKind::CommentMention,
+            NotificationLevel::High,
+            NotificationTarget {
+                workspace_id: Some("ws-2".into()),
+                workspace_name: Some("Product".into()),
+                doc_id: Some("doc-2".into()),
+                doc_title: Some("Board".into()),
+                doc_mode: Some(NotificationDocMode::Edgeless),
+                comment_id: Some("cmt-2".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "Mention",
+            "Low",
+            json!({
+                "workspaceId": "ws-3",
+                "doc": { "id": "doc-3", "title": "", "mode": "unknown", "blockId": "" },
+            }),
+            NotificationKind::Mention,
+            NotificationLevel::Low,
+            NotificationTarget {
+                workspace_id: Some("ws-3".into()),
+                doc_id: Some("doc-3".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "Invitation",
+            "Min",
+            json!({ "workspaceId": "ws-4", "inviteId": "inv-1" }),
+            NotificationKind::Invitation,
+            NotificationLevel::Min,
+            NotificationTarget {
+                workspace_id: Some("ws-4".into()),
+                invite_id: Some("inv-1".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "InvitationAccepted",
+            "None",
+            json!({ "workspaceId": "ws-5" }),
+            NotificationKind::InvitationAccepted,
+            NotificationLevel::None,
+            NotificationTarget {
+                workspace_id: Some("ws-5".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "InvitationBlocked",
+            "Default",
+            json!({ "workspaceId": "ws-6" }),
+            NotificationKind::InvitationBlocked,
+            NotificationLevel::Default,
+            NotificationTarget {
+                workspace_id: Some("ws-6".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "InvitationRejected",
+            "Default",
+            json!({ "workspace": { "id": "ws-7", "name": "Ops" } }),
+            NotificationKind::InvitationRejected,
+            NotificationLevel::Default,
+            NotificationTarget {
+                workspace_id: Some("ws-7".into()),
+                workspace_name: Some("Ops".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "InvitationReviewApproved",
+            "Default",
+            json!({ "workspace": { "id": "ws-8", "name": "Design" } }),
+            NotificationKind::InvitationReviewApproved,
+            NotificationLevel::Default,
+            NotificationTarget {
+                workspace_id: Some("ws-8".into()),
+                workspace_name: Some("Design".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "InvitationReviewDeclined",
+            "Default",
+            json!({ "workspaceId": "ws-9" }),
+            NotificationKind::InvitationReviewDeclined,
+            NotificationLevel::Default,
+            NotificationTarget {
+                workspace_id: Some("ws-9".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "InvitationReviewRequest",
+            "Default",
+            json!({ "workspace": { "id": "ws-10", "name": "Core" } }),
+            NotificationKind::InvitationReviewRequest,
+            NotificationLevel::Default,
+            NotificationTarget {
+                workspace_id: Some("ws-10".into()),
+                workspace_name: Some("Core".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "CustomNotice",
+            "Urgent",
+            json!({}),
+            NotificationKind::Other("CustomNotice".into()),
+            NotificationLevel::Other("Urgent".into()),
+            NotificationTarget::default(),
+        ),
+    ];
+
+    let nodes: Vec<_> = cases
+        .iter()
+        .enumerate()
+        .map(|(idx, (kind, level, body, _, _, _))| {
+            json!({
+                "id": format!("n-{idx}"),
+                "type": kind,
+                "level": level,
+                "read": idx % 2 == 0,
+                "createdAt": TIME,
+                "updatedAt": TIME,
+                "body": body,
+            })
+        })
+        .collect();
+    let mut adapter = web(
+        &scope,
+        [data(
+            json!({ "currentUser": { "notifications": page(nodes, None, None, false) } }),
+        )],
+    );
+    let page = adapter
+        .list_notifications(&scope, &PageQuery::new(None, 30))
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), cases.len());
+    for (item, (_, _, _, expected_kind, expected_level, expected_target)) in
+        page.items.iter().zip(cases.iter())
+    {
+        assert_eq!(&item.kind, expected_kind);
+        assert_eq!(&item.level, expected_level);
+        assert_eq!(&item.target, expected_target);
+    }
 }

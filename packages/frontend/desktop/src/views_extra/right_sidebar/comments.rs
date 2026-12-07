@@ -2,16 +2,16 @@ use std::rc::Rc;
 
 use affine_client::remote::{Comment, CommentDraftTarget, CommentEntry};
 use ui::{
-    AnyElement, App, AppContext as _, ElementId, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext as _, ElementId, Entity, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use super::{button, display_time, vertical_scroll};
 use crate::{
     DesktopFlexExt as _, DesktopPalette, DesktopShellView,
     cloud::{
-        comments::{CommentAction, Composer, Filter, comment_text, plain_text},
+        comments::{CommentAction, Composer, Filter, comment_text, plain_text, preview_text},
         input::CloudTextInput,
     },
 };
@@ -26,6 +26,17 @@ pub(super) struct CommentsPanel {
 
 impl RenderOnce for CommentsPanel {
     fn render(self, window: &mut Window, app: &mut App) -> impl IntoElement {
+        let delete_focus = window
+            .use_keyed_state(
+                ElementId::Name(SharedString::from(format!(
+                    "desktop.comments.delete_focus.{}",
+                    self.doc
+                ))),
+                app,
+                |_, cx| cx.focus_handle(),
+            )
+            .read(app)
+            .clone();
         let shell = self.shell.read(app);
         let state = &shell.cloud.comments;
         let palette = self.palette;
@@ -91,6 +102,7 @@ impl RenderOnce for CommentsPanel {
         let focused = state.focused.clone();
         let focus = focused.as_deref();
         let thread_actionable = writable && !busy;
+        let pending_delete = state.pending_delete.clone();
         for row in visible
             .iter()
             .copied()
@@ -107,6 +119,8 @@ impl RenderOnce for CommentsPanel {
                 user.as_deref(),
                 thread_actionable,
                 focus,
+                pending_delete.as_ref(),
+                &delete_focus,
                 &self.shell,
                 palette,
             ));
@@ -328,6 +342,8 @@ fn thread(
     user: Option<&str>,
     writable: bool,
     focused: Option<&str>,
+    pending_delete: Option<&(String, Option<String>)>,
+    delete_focus: &FocusHandle,
     shell: &Entity<DesktopShellView>,
     palette: DesktopPalette,
 ) -> impl IntoElement {
@@ -352,13 +368,7 @@ fn thread(
         } else {
             palette.bg_canvas
         });
-    if let Some(quote) = comment
-        .entry
-        .content
-        .get("preview")
-        .and_then(|v| v.as_str())
-        .filter(|quote| !quote.is_empty())
-    {
+    if let Some(quote) = preview_text(&comment.entry.content) {
         let id = thread_id.clone();
         let action_shell = shell.clone();
         card = card.child(
@@ -379,7 +389,16 @@ fn thread(
                 }),
         );
     }
-    card = card.child(entry(&comment.entry, None, user, writable, shell, palette));
+    card = card.child(entry(
+        &comment.entry,
+        None,
+        user,
+        writable,
+        pending_delete,
+        delete_focus,
+        shell,
+        palette,
+    ));
     for reply in &comment.replies {
         card = card.child(
             div()
@@ -391,6 +410,8 @@ fn thread(
                     Some(thread_id),
                     user,
                     writable,
+                    pending_delete,
+                    delete_focus,
                     shell,
                     palette,
                 )),
@@ -431,6 +452,10 @@ fn thread(
                         palette,
                         true,
                     )
+                    .snapshot(
+                        SharedString::from(format!("desktop.comments.resolve.{thread_id}")),
+                        Some(ROOT),
+                    )
                     .on_click(move |_, _, app| {
                         resolve_shell.update(app, |shell, cx| {
                             shell.run_comment_action(
@@ -451,6 +476,8 @@ fn entry(
     parent: Option<&str>,
     user: Option<&str>,
     writable: bool,
+    pending_delete: Option<&(String, Option<String>)>,
+    delete_focus: &FocusHandle,
     shell: &Entity<DesktopShellView>,
     palette: DesktopPalette,
 ) -> impl IntoElement {
@@ -491,47 +518,112 @@ fn entry(
                 .child(comment_text(&entry.content)),
         );
     if writable && author.is_some_and(|author| Some(author.id.as_str()) == user) {
-        let edit = plain_text(&entry.content)
-            .is_some()
-            .then(|| Composer::Edit {
+        let confirming =
+            pending_delete.is_some_and(|(id, p)| id == &entry.id && p.as_deref() == parent);
+        let parent_owned = parent.map(str::to_owned);
+        if confirming {
+            let delete = CommentAction::Delete {
                 id: entry.id.clone(),
-                parent: parent.map(str::to_owned),
-                original: entry.content.clone(),
-            });
-        let delete = CommentAction::Delete {
-            id: entry.id.clone(),
-            parent: parent.map(str::to_owned),
-        };
-        let edit_shell = shell.clone();
-        let delete_shell = shell.clone();
-        let edit_id = SharedString::from(format!("desktop.comments.edit.{}", entry.id));
-        let delete_id = SharedString::from(format!("desktop.comments.delete.{}", entry.id));
-        row = row.child(
-            div()
-                .flex()
-                .gap(px(4.0))
-                // A plain text editor would drop the formatting and blocks of a rich body.
-                .when_some(edit, |actions, edit| {
-                    actions.child(
-                        button(edit_id.clone(), "Edit", palette, true)
-                            .snapshot(edit_id, Some(ROOT))
+                parent: parent_owned,
+            };
+            let confirm_shell = shell.clone();
+            let cancel_shell = shell.clone();
+            let esc_shell = shell.clone();
+            let bar_id = SharedString::from(format!("desktop.comments.delete.bar.{}", entry.id));
+            let confirm_id =
+                SharedString::from(format!("desktop.comments.delete.confirm.{}", entry.id));
+            let cancel_id =
+                SharedString::from(format!("desktop.comments.delete.cancel.{}", entry.id));
+            row = row.child(
+                div()
+                    .id(bar_id.clone())
+                    .snapshot(bar_id, Some(ROOT))
+                    .track_focus(delete_focus)
+                    .on_key_down(move |event: &KeyDownEvent, window, app| {
+                        if event.keystroke.key == "escape" {
+                            esc_shell.update(app, |shell, cx| {
+                                if shell.cloud.comments.pending_delete.take().is_some() {
+                                    cx.notify();
+                                }
+                            });
+                            window.prevent_default();
+                            app.stop_propagation();
+                        }
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(palette.text_secondary)
+                            .child("Delete?"),
+                    )
+                    .child(
+                        button(confirm_id.clone(), "Delete", palette, true)
+                            .snapshot(confirm_id, Some(ROOT))
+                            .text_color(palette.danger)
                             .on_click(move |_, _, app| {
-                                edit_shell.update(app, |shell, cx| {
-                                    shell.open_comment_composer(edit.clone(), cx);
+                                confirm_shell.update(app, |shell, cx| {
+                                    shell.cloud.comments.pending_delete = None;
+                                    shell.run_comment_action(delete.clone(), None, cx);
                                 })
                             }),
                     )
-                })
-                .child(
-                    button(delete_id.clone(), "Delete", palette, true)
-                        .snapshot(delete_id, Some(ROOT))
-                        .on_click(move |_, _, app| {
-                            delete_shell.update(app, |shell, cx| {
-                                shell.run_comment_action(delete.clone(), None, cx);
-                            })
-                        }),
-                ),
-        );
+                    .child(
+                        button(cancel_id.clone(), "Cancel", palette, true)
+                            .snapshot(cancel_id, Some(ROOT))
+                            .on_click(move |_, _, app| {
+                                cancel_shell.update(app, |shell, cx| {
+                                    shell.cloud.comments.pending_delete = None;
+                                    cx.notify();
+                                })
+                            }),
+                    ),
+            );
+        } else {
+            let edit = plain_text(&entry.content)
+                .is_some()
+                .then(|| Composer::Edit {
+                    id: entry.id.clone(),
+                    parent: parent_owned.clone(),
+                    original: entry.content.clone(),
+                });
+            let pending = (entry.id.clone(), parent_owned);
+            let edit_shell = shell.clone();
+            let delete_shell = shell.clone();
+            let focus = delete_focus.clone();
+            let edit_id = SharedString::from(format!("desktop.comments.edit.{}", entry.id));
+            let delete_id = SharedString::from(format!("desktop.comments.delete.{}", entry.id));
+            row = row.child(
+                div()
+                    .flex()
+                    .gap(px(4.0))
+                    // A plain text editor would drop the formatting and blocks of a rich body.
+                    .when_some(edit, |actions, edit| {
+                        actions.child(
+                            button(edit_id.clone(), "Edit", palette, true)
+                                .snapshot(edit_id, Some(ROOT))
+                                .on_click(move |_, _, app| {
+                                    edit_shell.update(app, |shell, cx| {
+                                        shell.open_comment_composer(edit.clone(), cx);
+                                    })
+                                }),
+                        )
+                    })
+                    .child(
+                        button(delete_id.clone(), "Delete", palette, true)
+                            .snapshot(delete_id, Some(ROOT))
+                            .on_click(move |_, window, app| {
+                                delete_shell.update(app, |shell, cx| {
+                                    shell.cloud.comments.pending_delete = Some(pending.clone());
+                                    cx.notify();
+                                });
+                                window.focus(&focus, app);
+                            }),
+                    ),
+            );
+        }
     }
     row
 }

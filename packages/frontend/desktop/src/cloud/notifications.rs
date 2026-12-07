@@ -1,7 +1,10 @@
+use std::time::Duration;
+
 use affine_client::{
     AccountAccess,
     remote::{
-        InviteToken, Notification, NotificationInboxSession, NotificationKind, Page, RemoteError,
+        InviteToken, Notification, NotificationDocMode, NotificationInboxSession, NotificationKind,
+        Page, PageQuery, RemoteError,
     },
 };
 use affine_store::AccountScope;
@@ -13,6 +16,7 @@ use crate::{
 };
 
 const PAGE_SIZE: u32 = 20;
+const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(crate) struct Inbox {
@@ -29,6 +33,7 @@ pub(crate) struct Inbox {
     /// read when it settles. A new account or sign-in drops the whole inbox with them.
     pending_reads: Vec<String>,
     pending_target: Option<PendingTarget>,
+    refresh_tick: Option<ui::Task<()>>,
 }
 
 /// Where an opened notification leads once its workspace is active.
@@ -54,21 +59,19 @@ struct PendingDocument {
 
 impl PendingTarget {
     fn from_notification(scope: AccountScope, notification: &Notification) -> Option<Self> {
-        let body = &notification.body;
-        let property = |path| body.pointer(path)?.as_str().map(str::to_owned);
-        let mode = match body.pointer("/doc/mode").and_then(|mode| mode.as_str()) {
-            Some("page") => Some(DocViewMode::Page),
-            Some("edgeless") => Some(DocViewMode::Edgeless),
-            _ => None,
-        };
+        let target = &notification.target;
+        let mode = target.doc_mode.map(|mode| match mode {
+            NotificationDocMode::Page => DocViewMode::Page,
+            NotificationDocMode::Edgeless => DocViewMode::Edgeless,
+        });
         // Notifications without a document lead where they do in `0.27.5`.
-        let open = match (property("/doc/id"), &notification.kind) {
+        let open = match (target.doc_id.clone(), &notification.kind) {
             (Some(id), _) => PendingOpen::Document(PendingDocument {
                 id,
-                comment: property("/commentId"),
+                comment: target.comment_id.clone(),
                 mode,
-                block: property("/doc/blockId"),
-                element: property("/doc/elementId"),
+                block: target.block_id.clone(),
+                element: target.element_id.clone(),
             }),
             (
                 None,
@@ -81,7 +84,7 @@ impl PendingTarget {
         };
         Some(Self {
             scope,
-            workspace: property("/workspaceId").or_else(|| property("/workspace/id"))?,
+            workspace: target.workspace_id.clone()?,
             open,
         })
     }
@@ -149,6 +152,7 @@ impl DesktopShellView {
         if !inbox.started {
             self.run_inbox_action(InboxAction::List, cx);
         }
+        self.schedule_notification_refresh(cx);
         self.reveal_pending_notification(cx);
     }
 
@@ -313,8 +317,99 @@ impl DesktopShellView {
                         let id = inbox.pending_reads.remove(0);
                         this.run_inbox_action(InboxAction::Read(id), cx);
                     }
+                    this.schedule_notification_refresh(cx);
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn schedule_notification_refresh(&mut self, cx: &mut Context<Self>) {
+        let inbox = &mut self.cloud.notifications;
+        if !inbox.available() || !inbox.started || inbox.refresh_tick.is_some() {
+            return;
+        }
+        let timer = self.cloud_clock.0.timer(REFRESH_INTERVAL);
+        inbox.refresh_tick = Some(cx.spawn(async move |shell, cx| {
+            timer.await;
+            let _ = shell.update(cx, |this, cx| {
+                this.cloud.notifications.refresh_tick = None;
+                if this.cloud.notifications.busy {
+                    this.schedule_notification_refresh(cx);
+                } else {
+                    this.refresh_notification_inbox(cx);
+                }
+            });
+        }));
+    }
+
+    fn refresh_notification_inbox(&mut self, cx: &mut Context<Self>) {
+        let inbox = &mut self.cloud.notifications;
+        if inbox.busy || !inbox.available() {
+            return;
+        }
+        let Some(request) = inbox.session.request() else {
+            return;
+        };
+        let Some(mut port) = self.collab_runtime.notifications.take() else {
+            return;
+        };
+        let query = PageQuery::new(None, PAGE_SIZE);
+        inbox.busy = true;
+        cx.spawn(async move |shell, cx| {
+            let result = request
+                .run(|| async { port.list_notifications(request.scope(), &query).await })
+                .await;
+            let _ = shell.update(cx, |this, cx| {
+                this.collab_runtime.notifications.get_or_insert(port);
+                let active_scope = this.inbox_scope() == Some(request.scope())
+                    && this.cloud.notifications.account_epoch
+                        == this.cloud.auth_generations.get(request.scope()).copied();
+                let inbox = &mut this.cloud.notifications;
+                let mut changed = false;
+                let visible = inbox.visible;
+                if active_scope && inbox.session.accepts(&request) {
+                    inbox.busy = false;
+                    if let Some(Ok(page)) = result {
+                        let was_loaded = inbox.loaded;
+                        let was_marked_all = inbox.marked_all;
+                        let was_may_have_more_unread = inbox.may_have_more_unread();
+                        if !inbox.loaded {
+                            let _ = inbox.session.accept_list_page(&request, &query, &page);
+                            inbox.loaded = true;
+                        }
+                        let mut merged = page.items;
+                        for previous in &inbox.entries {
+                            if !merged.iter().any(|entry| entry.id == previous.id) {
+                                merged.push(previous.clone());
+                            }
+                        }
+                        if merged.iter().any(|entry| !entry.read) {
+                            inbox.marked_all = false;
+                        }
+                        if merged != inbox.entries
+                            || was_loaded != inbox.loaded
+                            || was_marked_all != inbox.marked_all
+                            || was_may_have_more_unread != inbox.may_have_more_unread()
+                        {
+                            inbox.entries = merged;
+                            changed = true;
+                        }
+                    }
+                    let entries = &inbox.entries;
+                    inbox
+                        .pending_reads
+                        .retain(|id| entries.iter().any(|entry| &entry.id == id && !entry.read));
+                    if !inbox.pending_reads.is_empty() {
+                        let id = inbox.pending_reads.remove(0);
+                        this.run_inbox_action(InboxAction::Read(id), cx);
+                    }
+                    this.schedule_notification_refresh(cx);
+                }
+                if changed || visible {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -344,9 +439,8 @@ impl DesktopShellView {
                 inbox.pending_reads.push(id.to_owned());
             }
         }
-        let body = &notification.body;
         if notification.kind == NotificationKind::Invitation
-            && let Some(invite) = body.get("inviteId").and_then(|v| v.as_str())
+            && let Some(invite) = notification.target.invite_id.as_deref()
         {
             self.cloud.notifications.visible = false;
             self.open_invite(scope.origin, InviteToken::new(invite), cx);

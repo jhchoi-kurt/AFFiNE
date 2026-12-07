@@ -1,6 +1,13 @@
 use affine_client::remote::CommentDocMode;
 use serde_json::{Value, json};
 
+pub(crate) fn preview_text(content: &Value) -> Option<&str> {
+    content
+        .get("preview")
+        .and_then(Value::as_str)
+        .filter(|quote| !quote.is_empty())
+}
+
 pub(crate) fn comment_text(content: &Value) -> String {
     fn read(block: &Value, lines: &mut Vec<String>) {
         if let Some(delta) = block.pointer("/props/text/delta").and_then(Value::as_array) {
