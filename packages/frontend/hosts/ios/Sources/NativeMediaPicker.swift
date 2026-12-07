@@ -1,3 +1,4 @@
+import ImageIO
 import PhotosUI
 import UniformTypeIdentifiers
 import UIKit
@@ -5,51 +6,66 @@ import UIKit
 @MainActor
 final class NativeMediaPicker: NSObject, PHPickerViewControllerDelegate,
   UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIDocumentPickerDelegate {
-  private weak var controller: MetalHostViewController?
+  private weak var controller: UIViewController?
+  private let deliver: (UInt32, String, String, Data) -> Void
   private var request: UInt32 = 0
+  private weak var activePicker: UIViewController?
   nonisolated private static let limit = 32 * 1024 * 1024
+  nonisolated private static let worker = DispatchQueue(label: "app.affine.media-picker", qos: .userInitiated)
 
-  init(controller: MetalHostViewController) {
+  convenience init(controller: MetalHostViewController) {
+    self.init(controller: controller) { [weak controller] request, name, mime, data in
+      controller?.deliverPickedMedia(request, name: name, mime: mime, data: data)
+    }
+  }
+
+  init(controller: UIViewController, deliver: @escaping (UInt32, String, String, Data) -> Void) {
     self.controller = controller
+    self.deliver = deliver
   }
 
   func open(_ request: UInt32) {
     guard let controller else { return }
-    guard self.request == 0, controller.presentedViewController == nil,
-      controller.view.window != nil
-    else {
-      controller.deliverPickedMedia(request)
+    guard controller.presentedViewController == nil, controller.view.window != nil else {
+      deliver(request, "", "", Data())
       return
     }
     self.request = request
+    activePicker = nil
     if request & 3 == 2 {
       let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
       picker.delegate = self
-      controller.present(picker, animated: true)
+      present(picker, on: controller)
     } else if UIImagePickerController.isSourceTypeAvailable(.camera) {
       let chooser = UIAlertController(title: "Add image", message: nil, preferredStyle: .actionSheet)
       chooser.addAction(UIAlertAction(title: "Photo Library", style: .default) { [weak self] _ in
-        self?.afterChooserDismissal { $0.openLibrary() }
+        self?.afterChooserDismissal(request) { $0.openLibrary(request) }
       })
       chooser.addAction(UIAlertAction(title: "Camera", style: .default) { [weak self] _ in
-        self?.afterChooserDismissal { $0.openCamera() }
+        self?.afterChooserDismissal(request) { $0.openCamera(request) }
       })
       chooser.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
-        self?.finish()
+        self?.finish(request)
       })
       chooser.popoverPresentationController?.sourceView = controller.view
       chooser.popoverPresentationController?.sourceRect = controller.view.bounds
       controller.present(chooser, animated: true)
     } else {
-      openLibrary()
+      openLibrary(request)
     }
   }
 
-  private func afterChooserDismissal(_ open: @escaping (NativeMediaPicker) -> Void) {
+  private func present(_ picker: UIViewController, on controller: UIViewController) {
+    activePicker = picker
+    controller.present(picker, animated: true)
+  }
+
+  private func afterChooserDismissal(_ request: UInt32, open: @escaping (NativeMediaPicker) -> Void) {
+    guard self.request == request else { return }
     if let transition = controller?.presentedViewController?.transitionCoordinator,
       transition.isAnimated,
       transition.animate(alongsideTransition: nil, completion: { [weak self] _ in
-        if let self { open(self) }
+        if let self, self.request == request { open(self) }
       })
     {
       return
@@ -57,9 +73,9 @@ final class NativeMediaPicker: NSObject, PHPickerViewControllerDelegate,
     open(self)
   }
 
-  private func openLibrary() {
+  private func openLibrary(_ request: UInt32) {
     guard let controller, controller.presentedViewController == nil else {
-      finish()
+      finish(request)
       return
     }
     var configuration = PHPickerConfiguration()
@@ -67,26 +83,37 @@ final class NativeMediaPicker: NSObject, PHPickerViewControllerDelegate,
     configuration.preferredAssetRepresentationMode = .compatible
     let picker = PHPickerViewController(configuration: configuration)
     picker.delegate = self
-    controller.present(picker, animated: true)
+    present(picker, on: controller)
   }
 
-  private func openCamera() {
+  private func openCamera(_ request: UInt32) {
     guard let controller, controller.presentedViewController == nil,
       UIImagePickerController.isSourceTypeAvailable(.camera)
     else {
-      finish()
+      finish(request)
       return
     }
     let picker = UIImagePickerController()
     picker.sourceType = .camera
     picker.delegate = self
-    controller.present(picker, animated: true)
+    present(picker, on: controller)
   }
 
-  private func finish(name: String = "", mime: String = "", data: Data = Data()) {
-    let completed = request
+  private func takeResult(from picker: UIViewController) -> UInt32? {
+    guard activePicker === picker else { return nil }
+    activePicker = nil
+    return request
+  }
+
+  private func finish(_ completed: UInt32, name: String = "", mime: String = "", data: Data = Data()) {
+    guard completed != 0, request == completed else { return }
     request = 0
-    if completed != 0 { controller?.deliverPickedMedia(completed, name: name, mime: mime, data: data) }
+    activePicker = nil
+    if data.isEmpty || data.count > Self.limit {
+      deliver(completed, "", "", Data())
+    } else {
+      deliver(completed, name, mime, data)
+    }
   }
 
   nonisolated private static func read(_ url: URL) -> Data? {
@@ -96,19 +123,95 @@ final class NativeMediaPicker: NSObject, PHPickerViewControllerDelegate,
     return bytes
   }
 
+  struct Photo: Sendable {
+    let name: String
+    let mime: String
+    let data: Data
+  }
+
+  static func loadPhoto(
+    from provider: NSItemProvider, completion: @escaping @Sendable (Photo?) -> Void
+  ) {
+    let direct: Set<UTType> = [.jpeg, .png, .webP, .gif, .bmp]
+    let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }.filter { $0.conforms(to: .image) }
+    let compatible = types.filter { direct.contains($0) }
+    let fallback = types.first { !direct.contains($0) }
+    let name = provider.suggestedName ?? "Photo"
+
+    Task {
+      for type in compatible + [fallback].compactMap({ $0 }) {
+        let (provided, bytes): (Bool, Data?) = await withCheckedContinuation { continuation in
+          provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+            // The provider deletes the file when this callback returns.
+            continuation.resume(returning: (url != nil, url.flatMap(read)))
+          }
+        }
+        if !provided { continue }
+        guard let bytes else {
+          completion(nil)
+          return
+        }
+        let mime = direct.contains(type) ? type.preferredMIMEType : nil
+        worker.async {
+          completion(photoWithUprightPixels(bytes, name: name, compatibleMIME: mime))
+        }
+        return
+      }
+      completion(nil)
+    }
+  }
+
+  nonisolated private static func photoWithUprightPixels(
+    _ data: Data, name: String, compatibleMIME: String?
+  ) -> Photo? {
+    let source = CGImageSourceCreateWithData(data as CFData, nil)
+    let properties = source.flatMap {
+      CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any]
+    }
+    let orientation = properties?[kCGImagePropertyOrientation] as? Int ?? 1
+    if let compatibleMIME {
+      let animatedGIF = compatibleMIME == "image/gif" && (source.map(CGImageSourceGetCount) ?? 0) > 1
+      if !(2...8).contains(orientation) || animatedGIF {
+        return Photo(name: name, mime: compatibleMIME, data: data)
+      }
+    }
+
+    guard let source,
+      let width = properties?[kCGImagePropertyPixelWidth] as? Int,
+      let height = properties?[kCGImagePropertyPixelHeight] as? Int,
+      let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: max(width, height),
+      ] as CFDictionary)
+    else { return nil }
+
+    let jpeg = NSMutableData()
+    guard let output = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil)
+    else { return nil }
+    CGImageDestinationAddImage(output, image, [
+      kCGImageDestinationLossyCompressionQuality: 0.9,
+    ] as CFDictionary)
+    guard CGImageDestinationFinalize(output), jpeg.length <= limit else { return nil }
+    let stem = (name as NSString).deletingPathExtension
+    return Photo(name: stem + ".jpg", mime: "image/jpeg", data: jpeg as Data)
+  }
+
   func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+    guard let request = takeResult(from: picker) else { return }
     picker.dismiss(animated: true)
-    guard let provider = results.first?.itemProvider,
-      let type = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true })
-    else {
-      finish()
+    guard let provider = results.first?.itemProvider else {
+      finish(request)
       return
     }
-    let name = provider.suggestedName ?? "Photo"
-    provider.loadFileRepresentation(forTypeIdentifier: type) { [weak self] url, _ in
-      let bytes = url.flatMap(Self.read) ?? Data()
-      let mime = UTType(type)?.preferredMIMEType ?? "application/octet-stream"
-      DispatchQueue.main.async { self?.finish(name: name, mime: mime, data: bytes) }
+    Self.loadPhoto(from: provider) { [weak self] photo in
+      DispatchQueue.main.async {
+        if let photo {
+          self?.finish(request, name: photo.name, mime: photo.mime, data: photo.data)
+        } else {
+          self?.finish(request)
+        }
+      }
     }
   }
 
@@ -116,80 +219,128 @@ final class NativeMediaPicker: NSObject, PHPickerViewControllerDelegate,
     _ picker: UIImagePickerController,
     didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
   ) {
+    guard let request = takeResult(from: picker) else { return }
     picker.dismiss(animated: true)
-    let bytes = (info[.originalImage] as? UIImage)?.jpegData(compressionQuality: 0.9) ?? Data()
-    finish(name: "Camera.jpg", mime: "image/jpeg", data: bytes.count <= Self.limit ? bytes : Data())
+    guard let image = info[.originalImage] as? UIImage else {
+      finish(request)
+      return
+    }
+    Self.worker.async { [weak self] in
+      let bytes = image.jpegData(compressionQuality: 0.9) ?? Data()
+      DispatchQueue.main.async {
+        self?.finish(request, name: "Camera.jpg", mime: "image/jpeg", data: bytes)
+      }
+    }
   }
 
   func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+    guard let request = takeResult(from: picker) else { return }
     picker.dismiss(animated: true)
-    finish()
+    finish(request)
   }
 
-  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+  func documentPicker(_ picker: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    guard let request = takeResult(from: picker) else { return }
     guard let url = urls.first else {
-      finish()
+      finish(request)
       return
     }
     let name = url.lastPathComponent
     let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+    Self.worker.async { [weak self] in
       let scoped = url.startAccessingSecurityScopedResource()
       defer { if scoped { url.stopAccessingSecurityScopedResource() } }
       let data = Self.read(url) ?? Data()
-      DispatchQueue.main.async { self?.finish(name: name, mime: mime, data: data) }
+      DispatchQueue.main.async { self?.finish(request, name: name, mime: mime, data: data) }
     }
   }
 
-  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-    finish()
+  func documentPickerWasCancelled(_ picker: UIDocumentPickerViewController) {
+    guard let request = takeResult(from: picker) else { return }
+    finish(request)
   }
 }
 
 @MainActor
 final class ShellEdgeBack: NSObject, UIGestureRecognizerDelegate {
-  private weak var controller: MetalHostViewController?
+  private let canSwipe: () -> Bool
+  private let commit: () -> Bool
   private weak var content: UIView?
+  private lazy var pan = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(move(_:)))
 
-  init(controller: MetalHostViewController) {
-    self.controller = controller
+  convenience init(controller: MetalHostViewController) {
+    self.init(canSwipe: { [weak controller] in
+      guard let controller, controller.presentedViewController == nil,
+        let handle = controller.hostPointer
+      else { return false }
+      return affine_ios_host_can_swipe_back(handle)
+    }, commit: { [weak controller] in
+      guard let controller, let handle = controller.hostPointer,
+        affine_ios_host_handle_back(handle)
+      else { return false }
+      controller.renderFrameNow()
+      controller.syncDocumentSelectionFromEditor()
+      return true
+    })
   }
 
-  func install(on view: UIView, content: UIView) {
+  init(canSwipe: @escaping () -> Bool, commit: @escaping () -> Bool) {
+    self.canSwipe = canSwipe
+    self.commit = commit
+  }
+
+  func install(on view: UIView, content: UIView, languageTag: String) {
     self.content = content
+    // The shell uses the preferred language even when UIKit has no localization for it.
+    if view.semanticContentAttribute == .unspecified,
+      Locale.Language(identifier: languageTag).characterDirection == .rightToLeft
+    {
+      view.semanticContentAttribute = .forceRightToLeft
+    }
     view.clipsToBounds = true
-    let pan = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(move(_:)))
-    pan.edges = .left
     pan.delegate = self
     view.addGestureRecognizer(pan)
+    syncDirection()
+  }
+
+  func syncDirection() {
+    guard let view = pan.view else { return }
+    let edge: UIRectEdge = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? .right : .left
+    guard pan.edges != edge else { return }
+    if pan.state == .began || pan.state == .changed {
+      pan.isEnabled = false
+      content?.transform = .identity
+      pan.isEnabled = true
+    }
+    pan.edges = edge
   }
 
   func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-    guard let controller, controller.presentedViewController == nil,
-      let handle = controller.hostPointer
-    else { return false }
-    return affine_ios_host_can_swipe_back(handle)
+    canSwipe()
   }
 
   @objc private func move(_ pan: UIScreenEdgePanGestureRecognizer) {
+    guard let view = pan.view else { return }
+    updatePreview(state: pan.state, translation: pan.translation(in: view).x, velocity: pan.velocity(in: view).x)
+  }
+
+  func updatePreview(state: UIGestureRecognizer.State, translation: CGFloat, velocity: CGFloat) {
     guard let content, let view = pan.view else { return }
     let width = max(view.bounds.width, 1)
-    let offset = min(width, max(0, pan.translation(in: view).x))
-    if pan.state == .began || pan.state == .changed {
-      content.transform = CGAffineTransform(translationX: offset, y: 0)
+    let sign: CGFloat = pan.edges == .right ? -1 : 1
+    let offset = min(width, max(0, translation * sign))
+    if state == .began || state == .changed {
+      content.transform = CGAffineTransform(translationX: offset * sign, y: 0)
       return
     }
-    if pan.state == .ended, offset > width * 0.30 || (offset > 16 && pan.velocity(in: view).x > 650),
-      let controller, let handle = controller.hostPointer, affine_ios_host_can_swipe_back(handle),
-      affine_ios_host_handle_back(handle)
+    if state == .ended, offset >= width * 0.30 || (offset > 16 && velocity * sign > 650),
+      canSwipe(), commit()
     {
       content.transform = .identity
-      controller.renderFrameNow()
-      controller.syncDocumentSelectionFromEditor()
-    } else {
-      UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
-        content.transform = .identity
-      }
+      return
+    }
+    UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
+      content.transform = .identity
     }
   }
 }

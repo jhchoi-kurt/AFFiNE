@@ -4484,6 +4484,9 @@ private class ShellMediaPicker(
         return
       } catch (_: android.content.ActivityNotFoundException) {
         // Older devices use the system document picker.
+      } catch (_: SecurityException) {
+        finish()
+        return
       }
     }
     launch(documentIntent("image/*"))
@@ -4528,6 +4531,7 @@ private class ShellMediaPicker(
       finish()
       return true
     }
+    val completed = request
     Thread {
       val picked = runCatching {
         if (file != null) {
@@ -4542,7 +4546,10 @@ private class ShellMediaPicker(
       }.getOrNull()
       file?.delete()
       activity.runOnUiThread {
-        if (picked == null) finish() else finish(picked.first, picked.second, picked.third)
+        if (request == completed) {
+          if (picked == null || picked.third.isEmpty()) finish()
+          else finish(picked.first, picked.second, picked.third)
+        }
       }
     }.start()
     return true

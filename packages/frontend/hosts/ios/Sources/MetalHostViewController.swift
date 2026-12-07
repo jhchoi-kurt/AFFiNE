@@ -2084,7 +2084,6 @@ final class MetalHostViewController:
     )
     hostView.frame = clampedInitial
     view.addSubview(hostView)
-    if root == .shell { edgeBack.install(on: view, content: hostView) }
 
     let scale = Float(view.window?.screen.scale ?? UIScreen.main.scale)
     let rawLayer = Unmanaged.passUnretained(hostView.metalLayer).toOpaque()
@@ -2094,6 +2093,7 @@ final class MetalHostViewController:
     switch root {
     case .shell:
       let language = Locale.preferredLanguages.first ?? "en"
+      edgeBack.install(on: view, content: hostView, languageTag: language)
       handle = language.withCString { tag in
         affine_ios_host_create_shell(
           rawLayer,
@@ -2290,6 +2290,7 @@ final class MetalHostViewController:
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
+    if root == .shell { edgeBack.syncDirection() }
     attachSystemGestureObservers()
     updateEditorMetalLayout()
     sampleInsets(timestamp: CACurrentMediaTime())
