@@ -204,6 +204,7 @@ impl Boot {
     pub fn mount(mut self, cx: &mut ui::Context<DesktopShellView>) -> (DesktopShellView, Running) {
         self.state.store.start_local_workspace_ids();
         let mut shell = self.options.mount_shell(self.state, cx);
+        shell.set_clock(self.pool.clock.clone(), cx);
         let (window, store) = self.pool.window_store();
         let workspaces = shell.bind_local_workspaces(self.sessions, store.clone(), self.now_ms, cx);
         let pending_link = self.link.filter(|target| !open_target(&mut shell, target));

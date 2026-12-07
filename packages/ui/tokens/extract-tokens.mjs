@@ -138,6 +138,9 @@ const CORE_ICONS = [
   ['FILE', 'FileIcon'],
   ['HISTORY', 'HistoryIcon'],
   ['VIEW', 'ViewIcon'],
+  ['SMILE_SOLID', 'SmileSolidIcon'],
+  ['TEMPLATE', 'TemplateIcon'],
+  ['ARROW_UP_SMALL', 'ArrowUpSmallIcon'],
   // Import and export
   ['EXPORT', 'ExportIcon'],
   ['EXPORT_TO_HTML', 'ExportToHtmlIcon'],

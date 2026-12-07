@@ -230,8 +230,16 @@ fn explorer_icon_crdt_roundtrip_soft_delete_and_unknown_field_preservation() {
     );
 }
 
+fn has_page_header(harness: &ShellHarness) -> bool {
+    harness
+        .frame()
+        .elements
+        .keys()
+        .any(|id| id.starts_with("desktop.page_header."))
+}
+
 #[test]
-fn page_header_icon_picker_properties_drawer_and_mode_visibility() {
+fn page_header_icon_picker_page_width_and_mode_visibility() {
     let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-06");
     let harness = ShellHarness::open(state, 1280, 800);
     let doc_id = harness.update(|shell, _, _| {
@@ -245,15 +253,14 @@ fn page_header_icon_picker_properties_drawer_and_mode_visibility() {
             .to_owned()
     });
 
-    // Page mode mounts unified Page Header with Add icon and + Tag.
+    // Page mode mounts the icon picker above the title and the closed table below it.
     let snap = harness.frame();
-    assert!(snap.elements.contains_key("desktop.page_header"));
     assert!(snap.elements.contains_key("desktop.page_header.add_icon"));
-    assert!(snap.elements.contains_key("desktop.page_header.add_tag"));
     assert!(
         snap.elements
             .contains_key("desktop.page_header.properties_toggle")
     );
+    assert!(!snap.elements.contains_key("desktop.page_header.add_tag"));
 
     // Open Icon Picker, pick first emoji, confirm CRDT updated, then remove icon.
     harness.click_snapshot("desktop.page_header.add_icon");
@@ -277,17 +284,16 @@ fn page_header_icon_picker_properties_drawer_and_mode_visibility() {
             .is_none()
     );
 
-    // Expand properties drawer and toggle page_full_width.
+    // Open the table, show its hidden rows, and change the page width.
     harness.click_snapshot("desktop.page_header.properties_toggle");
-    let expanded_snap = harness.frame();
-    assert!(
-        expanded_snap
-            .elements
-            .contains_key("desktop.page_header.properties_drawer")
-    );
+    harness.click_snapshot("desktop.page_header.properties.more");
     let initial_full =
         harness.update(|shell, _, _| shell.state.store.effective_page_full_width(&doc_id));
-    harness.click_snapshot("desktop.page_header.prop.width");
+    harness.click_snapshot(if initial_full {
+        "desktop.page_header.prop.width.standard"
+    } else {
+        "desktop.page_header.prop.width.full"
+    });
     let toggled_full =
         harness.update(|shell, _, _| shell.state.store.effective_page_full_width(&doc_id));
     assert_ne!(initial_full, toggled_full);
@@ -301,13 +307,13 @@ fn page_header_icon_picker_properties_drawer_and_mode_visibility() {
             .set_mode(DocViewMode::Edgeless);
         cx.notify();
     });
-    assert!(!harness.frame().elements.contains_key("desktop.page_header"));
+    assert!(!has_page_header(&harness));
 
     harness.update(|shell, _, cx| {
         shell.state.navigate_active_pane(DesktopRoute::AllDocs);
         cx.notify();
     });
-    assert!(!harness.frame().elements.contains_key("desktop.page_header"));
+    assert!(!has_page_header(&harness));
 }
 
 #[test]
@@ -838,7 +844,8 @@ fn explorer_icon_survives_sqlite_backup_and_cold_reopen() {
 }
 
 #[test]
-fn split_pane_page_header_uses_distinct_snapshot_ids_and_prunes_closed_tab_locks() {
+fn split_pane_page_header_uses_distinct_snapshot_ids_opens_its_own_tag_picker_and_prunes_closed_tab_locks()
+ {
     let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-06");
     let doc_id = state
         .split
@@ -864,14 +871,31 @@ fn split_pane_page_header_uses_distinct_snapshot_ids_and_prunes_closed_tab_locks
 
     let split_snap = harness.frame();
     assert!(
-        split_snap.elements.contains_key("desktop.page_header"),
-        "pane 0 should keep desktop.page_header"
+        split_snap
+            .elements
+            .contains_key("desktop.page_header.properties_toggle"),
+        "pane 0 keeps the unscoped page header IDs"
     );
     assert!(
         split_snap
             .elements
-            .contains_key("desktop.pane.1.page_header"),
-        "pane 1 should use a distinct pane-scoped Page Header snapshot ID"
+            .contains_key("desktop.pane.1.page_header.properties_toggle"),
+        "pane 1 uses pane-scoped page header IDs"
+    );
+
+    // Each pane opens the tag picker of its own tab, and the locked pane opens none.
+    const PICKER: &str = "desktop.page_header.tag_picker";
+    harness.click_snapshot("desktop.page_header.properties_toggle");
+    harness.click_snapshot("desktop.pane.1.page_header.properties_toggle");
+    let _ = harness.frame();
+    harness.click_snapshot("desktop.pane.1.page_header.prop.tags.value");
+    assert!(!harness.frame().elements.contains_key(PICKER));
+    let value = harness.frame().elements["desktop.page_header.prop.tags.value"].bounds;
+    harness.click_snapshot("desktop.page_header.prop.tags.value");
+    let picker = harness.frame().elements[PICKER].bounds;
+    assert!(
+        (value.x..value.x + value.width).contains(&picker.x),
+        "the picker of pane 0 opens below its value: {picker:?} {value:?}"
     );
 
     // Closing pane 1 and redrawing must prune pane 1's stale lock entry.

@@ -8,23 +8,7 @@
 
 use std::rc::Rc;
 
-use affine_client::WorkspaceSession;
-use affine_store::workspace_db::{
-    DocCustomPropertyInfoRow, WorkspaceDb, WorkspaceDbTableName, YjsTableDoc,
-};
-
-use crate::doc_store::DesktopDocStore;
-
-pub(super) type CustomRows = Rc<[(DocCustomPropertyInfoRow, String)]>;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct RowsKey {
-    workspace: usize,
-    connected: bool,
-    meta_rev: u64,
-    definitions: Option<u64>,
-    values: Option<u64>,
-}
+use crate::doc_store::{CustomPropertyRowsCache, CustomRows, DesktopDocStore};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct LinksKey {
@@ -43,7 +27,7 @@ pub(super) struct CacheBuilds {
 #[derive(Default)]
 pub(super) struct PanelCache {
     doc: String,
-    rows: Option<(RowsKey, CustomRows)>,
+    rows: CustomPropertyRowsCache,
     backlinks: Option<(LinksKey, Rc<[String]>)>,
     builds: CacheBuilds,
 }
@@ -56,62 +40,13 @@ impl PanelCache {
         doc: &str,
     ) -> (CustomRows, Rc<[String]>, bool) {
         if self.doc != doc {
-            *self = Self {
-                doc: doc.to_owned(),
-                builds: self.builds,
-                ..Self::default()
-            };
+            self.doc = doc.to_owned();
+            self.backlinks = None;
         }
-        let (rows, settled) = self.rows(store, doc);
+        let before_builds = self.rows.builds;
+        let (rows, settled) = self.rows.resolve(store, doc);
+        self.builds.rows += self.rows.builds - before_builds;
         (rows, self.backlinks(store, doc), settled)
-    }
-
-    fn rows(&mut self, store: &mut DesktopDocStore, doc: &str) -> (CustomRows, bool) {
-        let workspace = store.active_workspace_idx;
-        let connected = store.saves_active_workspace();
-        let meta_rev = store.derived.meta_rev;
-        let key = |db: &WorkspaceDb| RowsKey {
-            workspace,
-            connected,
-            meta_rev,
-            definitions: table_revision(db, WorkspaceDbTableName::DocCustomPropertyInfo),
-            values: table_revision(db, WorkspaceDbTableName::DocProperties),
-        };
-        if !connected {
-            let rows = self.resolve_rows(key(store.directory.db()), || {
-                store.custom_property_rows(doc)
-            });
-            return (rows, true);
-        }
-        // Read the key and rows under the same lock. A writer can change both tables.
-        if let Some(rows) = store.try_read_connected_property_db(|db| {
-            self.resolve_rows(key(db), || WorkspaceSession::custom_property_rows(db, doc))
-        }) {
-            return (rows, true);
-        }
-        // The caller clears the cache when the document changes.
-        let rows = self
-            .rows
-            .as_ref()
-            .filter(|(cached, _)| cached.workspace == workspace && cached.connected)
-            .map_or_else(|| Rc::from([]), |(_, rows)| Rc::clone(rows));
-        (rows, false)
-    }
-
-    fn resolve_rows(
-        &mut self,
-        key: RowsKey,
-        read: impl FnOnce() -> Vec<(DocCustomPropertyInfoRow, String)>,
-    ) -> CustomRows {
-        if let Some((cached, rows)) = &self.rows
-            && key == *cached
-        {
-            return Rc::clone(rows);
-        }
-        let rows: CustomRows = read().into();
-        self.builds.rows += 1;
-        self.rows = Some((key, Rc::clone(&rows)));
-        rows
     }
 
     fn backlinks(&mut self, store: &DesktopDocStore, doc: &str) -> Rc<[String]> {
@@ -134,10 +69,6 @@ impl PanelCache {
         self.backlinks = Some((key, Rc::clone(&ids)));
         ids
     }
-}
-
-fn table_revision(db: &WorkspaceDb, table: WorkspaceDbTableName) -> Option<u64> {
-    db.db_table(table).map(YjsTableDoc::revision)
 }
 
 #[cfg(test)]

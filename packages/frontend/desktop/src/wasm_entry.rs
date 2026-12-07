@@ -748,6 +748,7 @@ pub fn mount_web_desktop_with_configure(
         if let Err(err) = cx.open_window(ui::WindowOptions::default(), |window, cx| {
             cx.new(|cx| {
                 let mut shell = options.mount_shell(state, cx);
+                shell.set_clock(std::rc::Rc::new(|| js_sys::Date::now() as i64), cx);
                 crate::dnd::wasm_external_drop::bind(window.to_async(cx), cx.weak_entity());
                 if let Some(host) = &host {
                     let shell = cx.weak_entity();

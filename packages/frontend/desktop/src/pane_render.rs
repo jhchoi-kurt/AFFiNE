@@ -18,7 +18,10 @@ use crate::{
         TRASH_FOOTER_HEIGHT, render_doc_list_view, render_journals, render_outline_rail,
         render_trash_footer, render_trash_view,
     },
-    workbench::DesktopShellView,
+    workbench::{
+        DesktopShellView,
+        page_header::{PanePageHeader, TEMPLATE_BANNER_HEIGHT},
+    },
 };
 
 /// Render the body of one workbench pane (live interactive `Entity<PlaygroundView>` or scrollable list).
@@ -35,8 +38,7 @@ pub(crate) fn render_pane_content(
     pane_width: f32,
     pane_height: f32,
     show_outline_rail: bool,
-    pane_readonly: bool,
-    page_header: Option<(AnyElement, f32)>,
+    page_header: PanePageHeader,
     cx: &mut Context<DesktopShellView>,
 ) -> AnyElement {
     let scroll_y = pane.scroll_y;
@@ -50,22 +52,25 @@ pub(crate) fn render_pane_content(
             } else {
                 pane_height
             };
-            let (page_header_el, page_header_h) =
-                page_header.map_or((None, 0.0), |(el, h)| (Some(el), h));
-            let header_flow_h = if page_header_h > crate::workbench::page_header::INLINE_SLOT_HEIGHT
-            {
-                page_header_h
+            let PanePageHeader {
+                readonly,
+                template_banner,
+                above_title,
+                below_title,
+            } = page_header;
+            let banner_height = if template_banner.is_some() {
+                TEMPLATE_BANNER_HEIGHT
             } else {
                 0.0
             };
-            let editor_height = (body_height - header_flow_h).max(0.0);
+            let editor_height = (body_height - banner_height).max(0.0);
             let Some(entity) = editor_host.ensure_pane_editor(
                 pane.id,
                 &doc_id,
                 pane.active_mode(),
                 theme,
                 origin_x,
-                origin_y + header_flow_h,
+                origin_y + banner_height,
                 pane_width,
                 editor_height,
                 store,
@@ -84,22 +89,20 @@ pub(crate) fn render_pane_content(
             let (readonly_changed, width_changed) = {
                 let editor = entity.read(cx);
                 (
-                    editor.page_readonly() != pane_readonly
-                        || editor.edgeless_readonly() != pane_readonly,
+                    editor.page_readonly() != readonly || editor.edgeless_readonly() != readonly,
                     editor.is_current_page_full_width() != effective_full_width,
                 )
             };
-            if readonly_changed || width_changed {
-                entity.update(cx, |editor, cx| {
-                    if readonly_changed {
-                        editor.set_readonly_immediate(pane_readonly, cx);
-                    }
-                    if width_changed {
-                        editor.set_page_full_width(doc_id.as_str(), effective_full_width);
-                        cx.notify();
-                    }
-                });
-            }
+            entity.update(cx, |editor, cx| {
+                editor.set_page_slots(above_title, below_title);
+                if readonly_changed {
+                    editor.set_readonly_immediate(readonly, cx);
+                }
+                if width_changed {
+                    editor.set_page_full_width(doc_id.as_str(), effective_full_width);
+                    cx.notify();
+                }
+            });
 
             let outline_rail = (show_outline_rail && pane.active_mode() == DocViewMode::Page)
                 .then(|| {
@@ -114,22 +117,6 @@ pub(crate) fn render_pane_content(
                     )
                 })
                 .flatten();
-            let scroll_offset = entity.read(cx).scroll_offset().max(0.0);
-            let (flow_header, overlay_header) = match page_header_el {
-                Some(el) if header_flow_h > 0.0 => (Some(el), None),
-                Some(el) if scroll_offset < crate::workbench::page_header::INLINE_SLOT_HEIGHT => (
-                    None,
-                    Some(
-                        div()
-                            .absolute()
-                            .top(px(-scroll_offset))
-                            .left_0()
-                            .w_full()
-                            .child(el),
-                    ),
-                ),
-                _ => (None, None),
-            };
             div()
                 .relative()
                 .flex()
@@ -138,7 +125,7 @@ pub(crate) fn render_pane_content(
                 .h(px(pane_height))
                 .overflow_hidden()
                 .bg(palette.bg_canvas)
-                .children(flow_header)
+                .children(template_banner)
                 .child(
                     reference_pointer_listeners(
                         div().w_full().h(px(editor_height)).flex_shrink(0.0),
@@ -149,7 +136,6 @@ pub(crate) fn render_pane_content(
                     )
                     .child(entity),
                 )
-                .children(overlay_header)
                 .children(outline_rail)
                 .children(trashed.then(|| render_trash_footer(pane_idx, &doc_id, palette, cx)))
                 .into_any_element()

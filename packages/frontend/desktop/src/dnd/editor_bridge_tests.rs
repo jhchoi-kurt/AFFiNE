@@ -121,7 +121,8 @@ fn a_document_drag_writes_one_card_into_an_inactive_page_pane_and_survives_a_col
             .get_doc("doc-sync")
             .map(|e| e.snapshot.clone())
     });
-    let at = ui.editor_point(&editor, 160.0);
+    // A point between the body blocks, below the title and the closed properties table.
+    let at = ui.editor_point(&editor, 320.0);
     ui.hover_drag(&list("doc-sync"), at);
     assert_eq!(ui.editor_target(), (Some(pane), true));
     assert!(ui.preview_has("desktop.dnd.editor_drop.indicator"));

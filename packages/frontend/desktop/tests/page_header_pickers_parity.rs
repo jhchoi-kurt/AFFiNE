@@ -20,6 +20,7 @@ use ui_tokens::ThemeMode;
 
 const DOC: &str = "doc-arch";
 const TODAY: &str = "2026-12-07";
+const TOGGLE: &str = "desktop.page_header.properties_toggle";
 const TAG_PICKER: &str = "desktop.page_header.tag_picker";
 const ICON_PICKER: &str = "desktop.page_header.icon_picker";
 
@@ -202,13 +203,38 @@ fn center(bounds: SnapshotRect) -> Point<Pixels> {
 }
 
 #[test]
-fn tag_capsule_and_remove_button_preserve_the_body_caret() {
+fn the_tags_value_opens_the_picker_and_the_remove_button_only_removes_its_tag() {
     let shell = Shell::open(ThemeMode::Light, &[]);
     let selection = shell.select_caret();
-    shell.click("desktop.page_header.tag.rust");
-    assert_eq!(shell.selection(), Some(selection.clone()));
+    shell.click(TOGGLE);
+    let bounds = |id: &str| {
+        shell
+            .bounds(&format!("desktop.page_header.{id}"))
+            .unwrap_or_else(|| panic!("missing {id}"))
+    };
+    let value = bounds("prop.tags.value");
+    let blank = point(
+        px(value.x + value.width - 8.0),
+        px(value.y + value.height / 2.0),
+    );
+    for (case, press) in [
+        ("tag text", center(bounds("tag.rust"))),
+        ("blank", blank),
+        ("add button", center(bounds("add_tag"))),
+    ] {
+        shell.click_at(press);
+        let picker = shell.bounds(TAG_PICKER).expect(case);
+        assert!(
+            picker.y >= value.y + value.height,
+            "{case}: below the value"
+        );
+        shell.key("escape");
+        assert!(shell.bounds(TAG_PICKER).is_none(), "{case}");
+        assert_eq!(shell.selection(), Some(selection.clone()), "{case}");
+    }
     shell.click("desktop.page_header.tag.remove.rust");
     assert!(!shell.has_tag("rust"));
+    assert!(shell.bounds(TAG_PICKER).is_none());
     assert_eq!(shell.selection(), Some(selection));
 
     let editor = shell.editor();
@@ -240,6 +266,7 @@ fn both_pickers_scroll_to_and_click_the_last_result() {
             (LAST_TAG, "Last label", "#aabbcc"),
         ],
     );
+    shell.click(TOGGLE);
     shell.click("desktop.page_header.add_icon");
     assert_eq!(EXPLORER_EMOJI_CATALOG.len(), 72);
     let (emoji, _) = EXPLORER_EMOJI_CATALOG[71];
@@ -266,6 +293,7 @@ fn picker_ime_paste_keyboard_navigation_and_escape_restore_editor_focus() {
         ],
     );
     let selection = shell.select_caret();
+    shell.click(TOGGLE);
     shell.click("desktop.page_header.add_tag");
     shell.input(|handler| handler.replace_and_mark_text_in_range(None, "中文", Some(2..2)));
     assert!(
@@ -334,6 +362,7 @@ fn tag_picker_resolves_theme_tokens_and_preserves_custom_rgb() {
                 ("b-custom", "Custom RGB", "#345678"),
             ],
         );
+        shell.click(TOGGLE);
         shell.click("desktop.page_header.add_tag");
         let token = shell
             .bounds(&format!("{TAG_PICKER}.item.a-token"))

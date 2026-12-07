@@ -608,6 +608,21 @@ pub const VIEW: IconDef = IconDef {
     svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M12 5.75a9.25 9.25 0 0 0-8.635 5.926.9.9 0 0 0 0 .648 9.254 9.254 0 0 0 17.27 0 .9.9 0 0 0 0-.648A9.25 9.25 0 0 0 12 5.75M1.966 11.137C3.516 7.11 7.424 4.25 12 4.25s8.484 2.86 10.035 6.887c.214.555.214 1.17 0 1.726-1.55 4.027-5.458 6.887-10.034 6.887s-8.484-2.86-10.035-6.887a2.4 2.4 0 0 1 0-1.726M12 9.75a2.25 2.25 0 1 0 0 4.5 2.25 2.25 0 0 0 0-4.5M8.25 12a3.75 3.75 0 1 1 7.5 0 3.75 3.75 0 0 1-7.5 0\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>",
 };
 
+pub const SMILE_SOLID: IconDef = IconDef {
+    name: "SmileSolidIcon",
+    svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M11.95 2.3c5.385 0 9.75 4.365 9.75 9.75s-4.365 9.75-9.75 9.75-9.75-4.365-9.75-9.75S6.565 2.3 11.95 2.3m4.368 11.397c-1.008.162-2.93.439-4.318.439-1.375 0-3.275-.272-4.291-.435-.37-.059-.71.229-.638.596.412 2.086 2.572 3.764 4.929 3.764 2.367 0 4.61-1.691 4.956-3.79.06-.36-.277-.632-.638-.574M8.55 7.75a.75.75 0 0 0-.75.75V10a.75.75 0 0 0 1.5 0V8.5a.75.75 0 0 0-.75-.75m6.8 0a.75.75 0 0 0-.75.75V10a.75.75 0 0 0 1.5 0V8.5a.75.75 0 0 0-.75-.75\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>",
+};
+
+pub const TEMPLATE: IconDef = IconDef {
+    name: "TemplateIcon",
+    svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M4.5 7.25A2.25 2.25 0 0 0 2.25 9.5v9a2.25 2.25 0 0 0 2.25 2.25h13.36a2.25 2.25 0 0 0 2.168-1.648l1.667-6a2.25 2.25 0 0 0-1.05-2.556q.105-.508.105-1.046a5.25 5.25 0 0 0-8.586-4.054l-.91-1.874c-.45-.927-1.765-.942-2.236-.026L7.114 7.25zm0 1.5a.75.75 0 0 0-.75.75v4.998l.722-2.6c.146-.524.47-.962.896-1.254l.974-1.894zm-.25 9.55a.75.75 0 0 0 .723.95H17.86a.75.75 0 0 0 .723-.55l1.167-4.202.5-1.797a.746.746 0 0 0-.5-.917.8.8 0 0 0-.223-.034H6.64a.75.75 0 0 0-.723.55l-.393 1.416zm5.874-13.623.22.455.741 1.525.288.593.548 1.128.18.372.73 1.5H7.257l.771-1.5.771-1.5zM18.75 7.63a3.748 3.748 0 0 0-5.904-.78l.194.4.728 1.5.729 1.5h4.677a3.77 3.77 0 0 0-.424-2.62\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>",
+};
+
+pub const ARROW_UP_SMALL: IconDef = IconDef {
+    name: "ArrowUpSmallIcon",
+    svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M17.58 15.03a.75.75 0 0 0 0-1.06l-5-5a.75.75 0 0 0-1.06 0l-5 5a.75.75 0 1 0 1.06 1.06l4.47-4.47 4.47 4.47a.75.75 0 0 0 1.06 0\" fill=\"#000\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"/></svg>",
+};
+
 pub const EXPORT: IconDef = IconDef {
     name: "ExportIcon",
     svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M11.47 3.47a.75.75 0 0 1 1.06 0l4 4a.75.75 0 0 1-1.06 1.06l-2.72-2.72V16a.75.75 0 0 1-1.5 0V5.81L8.53 8.53a.75.75 0 0 1-1.06-1.06z\" fill=\"#000\" fill-rule=\"nonzero\" clip-rule=\"nonzero\"/><path d=\"M4 15.25a.75.75 0 0 1 .75.75v1A2.25 2.25 0 0 0 7 19.25h10A2.25 2.25 0 0 0 19.25 17v-1a.75.75 0 0 1 1.5 0v1A3.75 3.75 0 0 1 17 20.75H7A3.75 3.75 0 0 1 3.25 17v-1a.75.75 0 0 1 .75-.75\" fill=\"#000\" fill-rule=\"nonzero\" clip-rule=\"nonzero\"/></svg>",
@@ -707,6 +722,7 @@ pub const ALL_ICONS: &[IconDef] = &[
     ARROW_RIGHT_SMALL,
     ARROW_UP_BIG,
     ARROW_UP_BIG_TOP,
+    ARROW_UP_SMALL,
     ATTACHMENT,
     BLOCK_LINK,
     BOLD,
@@ -807,6 +823,7 @@ pub const ALL_ICONS: &[IconDef] = &[
     SHAPE,
     SHARE,
     SIDEBAR,
+    SMILE_SOLID,
     SPLIT_VIEW,
     SQUARE,
     START_POINT_ARROW,
@@ -814,6 +831,7 @@ pub const ALL_ICONS: &[IconDef] = &[
     STRIKETHROUGH,
     TAG,
     TEX,
+    TEMPLATE,
     TEXT,
     TOC,
     TODAY,

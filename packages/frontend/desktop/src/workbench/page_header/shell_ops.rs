@@ -7,8 +7,15 @@ use ui::{
 };
 use ui_tokens::icons;
 
-use super::{PageHeaderOverlay, icon_picker::PickerSearch};
-use crate::{DesktopPalette, split_view::PaneId, workbench::DesktopShellView};
+use super::{
+    HeaderTarget, PageHeaderOverlay, PanePageHeader, PropertiesTableState, doc_icon,
+    icon_picker::PickerSearch, properties_table, render_template_banner,
+};
+use crate::{
+    DesktopPalette,
+    split_view::{DocViewMode, PaneId},
+    workbench::DesktopShellView,
+};
 
 impl DesktopShellView {
     /// Whether the active cloud workspace is currently write-fenced (e.g. during move/leave).
@@ -134,26 +141,30 @@ impl DesktopShellView {
         Some(new_id)
     }
 
-    pub(crate) fn is_page_header_expanded(
+    /// State of the open properties table of a pane, `None` while it is closed.
+    pub(super) fn properties_table(
         &self,
         pane_id: PaneId,
         tab_id: u64,
         doc_id: &str,
-    ) -> bool {
+    ) -> Option<PropertiesTableState> {
         self.page_header_expanded
-            .contains(&self.pane_doc_key(pane_id, tab_id, doc_id))
+            .get(&self.pane_doc_key(pane_id, tab_id, doc_id))
+            .copied()
     }
 
-    pub(crate) fn toggle_page_header_expanded(
+    pub(super) fn set_properties_table(
         &mut self,
         pane_id: PaneId,
         tab_id: u64,
         doc_id: &str,
+        state: Option<PropertiesTableState>,
     ) {
         let key = self.pane_doc_key(pane_id, tab_id, doc_id);
-        if !self.page_header_expanded.remove(&key) {
-            self.page_header_expanded.insert(key);
-        }
+        match state {
+            Some(state) => self.page_header_expanded.insert(key, state),
+            None => self.page_header_expanded.remove(&key),
+        };
     }
 
     pub(super) fn new_page_header_search(
@@ -268,7 +279,14 @@ impl DesktopShellView {
         self.locked_panes
             .retain(|(_, pane_id, tab_id, _)| live_tabs.contains(&(*pane_id, *tab_id)));
         self.page_header_expanded
-            .retain(|(_, pane_id, tab_id, _)| live_tabs.contains(&(*pane_id, *tab_id)));
+            .retain(|(_, pane_id, tab_id, _), _| live_tabs.contains(&(*pane_id, *tab_id)));
+        let live_docs: std::collections::BTreeSet<&str> = self
+            .page_header_expanded
+            .keys()
+            .map(|(_, _, _, doc_id)| doc_id.as_str())
+            .collect();
+        self.page_header_property_rows
+            .retain(|doc_id, _| live_docs.contains(doc_id.as_str()));
     }
 
     pub(in crate::workbench) fn drop_stale_page_header_overlay(&mut self, force_close: bool) {
@@ -283,57 +301,55 @@ impl DesktopShellView {
         }
     }
 
-    /// Compute `(pane_readonly, page_header_el, page_header_height)` for pane `idx`.
+    /// Build the header elements of pane `idx`. Only a Page-mode document has some.
     pub(in crate::workbench) fn prepare_pane_page_header(
-        &self,
+        &mut self,
         idx: usize,
-        pane_w: f32,
-        origin_x: f32,
-        origin_y: f32,
+        pane_width: f32,
         palette: DesktopPalette,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (bool, Option<ui::AnyElement>, f32) {
+    ) -> PanePageHeader {
         let pane = &self.state.split.panes[idx];
-        let pane_id = pane.id;
-        let tab_id = pane.active_tab().id;
-        let pane_mode = pane.active_mode();
-        let pane_doc_id = pane.active_route().doc_id();
-        let workspace_readonly = self.is_workspace_readonly();
-        let pane_readonly =
-            pane_doc_id.is_some_and(|doc_id| self.is_pane_readonly(pane_id, tab_id, doc_id));
-        if pane_mode != crate::split_view::DocViewMode::Page {
-            return (pane_readonly, None, 0.0);
+        let Some(doc_id) = pane.active_route().doc_id().map(str::to_owned) else {
+            return PanePageHeader::default();
+        };
+        let (pane_id, tab_id, mode) = (pane.id, pane.active_tab().id, pane.active_mode());
+        let target = HeaderTarget {
+            pane_idx: idx,
+            pane_id,
+            tab_id,
+            readonly: self.is_pane_readonly(pane_id, tab_id, &doc_id),
+            doc_id,
+            palette,
+        };
+        let mut header = PanePageHeader {
+            readonly: target.readonly,
+            ..PanePageHeader::default()
+        };
+        let Some(trashed) = self
+            .state
+            .store
+            .get_doc(&target.doc_id)
+            .filter(|_| mode == DocViewMode::Page)
+            .map(|entry| entry.meta.trashed)
+        else {
+            return header;
+        };
+        if !trashed && self.state.store.doc_is_template(&target.doc_id) {
+            let column = playground::block_flow::page_geometry_with_full_width(
+                pane_width,
+                self.state.store.effective_page_full_width(&target.doc_id),
+            );
+            header.template_banner = Some(render_template_banner(&target, self, column, cx));
         }
-        let Some(doc_id) = pane_doc_id else {
-            return (pane_readonly, None, 0.0);
-        };
-        let Some(entry) = self.state.store.get_doc(doc_id) else {
-            return (pane_readonly, None, 0.0);
-        };
-        let is_template = self.state.store.doc_is_template(doc_id);
-        let trashed = entry.meta.trashed;
-        let expanded = self.is_page_header_expanded(pane_id, tab_id, doc_id);
-        let full_width = self.state.store.effective_page_full_width(doc_id);
-        let h = super::page_header_height(is_template, trashed, expanded);
-        let el = super::render_page_header(
-            self,
-            super::PageHeaderProps {
-                pane_idx: idx,
-                pane_id,
-                tab_id,
-                doc_id,
-                pane_width: pane_w,
-                origin_x,
-                origin_y,
-                full_width,
-                readonly: pane_readonly,
-                workspace_readonly,
-                expanded,
-                palette,
-            },
-            cx,
-        );
-        (pane_readonly, el, h)
+        header.above_title = doc_icon::slot(&target, self, cx);
+        let (below_title, settled) = properties_table::slot(&target, self, cx);
+        if !settled {
+            window.request_animation_frame();
+        }
+        header.below_title = Some(below_title);
+        header
     }
 }
 

@@ -51,6 +51,7 @@ pub(crate) struct LayoutKey {
     db_revision: u64,
     table_focus_hash: u64,
     images_rev: u64,
+    slots: crate::page_slots::PageSlotHeights,
     environment: LayoutEnvironment,
 }
 
@@ -533,6 +534,7 @@ impl PlaygroundView {
             db_revision: self.flow.database_state.revision(),
             table_focus_hash,
             images_rev: self.images.rev(),
+            slots: self.page_slots.heights(width),
             environment: LayoutEnvironment {
                 width_bits: width.to_bits(),
                 theme: self.theme,
@@ -588,6 +590,7 @@ impl PlaygroundView {
                     && old.draft_hash == key.draft_hash
                     && old.db_revision == key.db_revision
                     && old.table_focus_hash == key.table_focus_hash
+                    && old.slots == key.slots
                     && old.environment == key.environment
                     && self.flow.focused_table_block.as_deref() == focused_table
                     && self.dirty_text.as_ref().is_some_and(BTreeSet::is_empty)
@@ -649,10 +652,11 @@ impl PlaygroundView {
             set.append(&mut img_dirty);
         }
         self.active_note_flow.invalidate();
-        let layout = Rc::new(
-            self.flow
-                .layout_changed(&flow_input, window, dirty.as_ref()),
-        );
+        let mut layout = self
+            .flow
+            .layout_changed(&flow_input, window, dirty.as_ref());
+        key.slots.make_room(&mut layout);
+        let layout = Rc::new(layout);
         self.dirty_text = Some(BTreeSet::new());
         self.layout = Some((key, layout.clone()));
         Some(layout)

@@ -15,7 +15,7 @@ mod trash;
 pub(crate) use docs_explorer::render_doc_list_view;
 pub(crate) use history_modal::render_history_modal;
 pub(crate) use invite_modal::render_invite_modal;
-pub(crate) use journals::render_journals;
+pub(crate) use journals::{LocalZone, render_journals};
 pub(crate) use outline_rail::render_outline_rail;
 pub(crate) use public_reader::render_public_doc_reader;
 pub use right_sidebar::WORKBENCH_SIDEBAR_WIDTH;

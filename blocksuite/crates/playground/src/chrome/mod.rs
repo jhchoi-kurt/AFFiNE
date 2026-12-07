@@ -237,6 +237,7 @@ impl PlaygroundView {
         let modal_blocks_input = self.has_non_text_modal_open();
         let calc_hover = self.database_calc_hover_labels(palette, window);
         let find_bar = self.render_page_find(viewport_width, palette, window, cx);
+        let slots = self.page_slot_elements(&layout, viewport, window, cx);
         surface
             .children(page_elements(&layout, marks, viewport, &paint))
             .children(self.page_find_highlights(&layout, viewport, &paint, palette))
@@ -257,6 +258,7 @@ impl PlaygroundView {
                     .size_full(),
                 )
             })
+            .children(slots)
             .children(controls)
             .children(calc_hover)
             .children(table_toolbar)

@@ -34,6 +34,7 @@ pub(crate) use explorer_prefs::{
 };
 pub(crate) use load::{LoadedWorkspace, load_workspace};
 pub use properties::TemplateDocSettings;
+pub(crate) use properties::{CustomPropertyRowsCache, CustomRows};
 pub(crate) use skeleton::{build_basic_doc_session, populate_note_and_surface_ids};
 pub use views::DerivedWork;
 pub(crate) use views::{

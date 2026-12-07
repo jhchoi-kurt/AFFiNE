@@ -35,6 +35,8 @@ pub mod overlays;
 mod page_find;
 mod page_outline;
 mod page_scroll;
+mod page_slots;
+pub use page_slots::PageSlot;
 pub mod room_client;
 
 mod showcase;
@@ -222,6 +224,7 @@ pub struct PlaygroundView {
     pub(crate) flow: BlockFlow,
     editor_typography: block_flow::EditorTypography,
     pub(crate) layout: Option<(layout_cache::LayoutKey, Rc<FlowLayout>)>,
+    page_slots: page_slots::PageSlots,
     pub(crate) scroll_y: f32,
     pub(crate) max_scroll: f32,
     /// Window size of the latest frame, in logical pixels.
@@ -417,6 +420,7 @@ impl PlaygroundView {
             flow,
             editor_typography: Default::default(),
             layout: None,
+            page_slots: page_slots::PageSlots::default(),
             scroll_y: 0.0,
             max_scroll: 0.0,
             window_size: (0.0, 0.0),
@@ -740,28 +744,6 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
     ) {
         if self.apply_edgeless_readonly(readonly, Some(window), cx) {
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn on_edgeless_pan_start(
-        &mut self,
-        event: &ui::MouseDownEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.edgeless_camera_transition = None;
-        self.edgeless.drag_pan_anchor = Some(event.position);
-        cx.notify();
-    }
-
-    pub(crate) fn on_edgeless_pan_end(
-        &mut self,
-        _: &ui::MouseUpEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.edgeless.drag_pan_anchor.take().is_some() {
             cx.notify();
         }
     }

@@ -18,8 +18,11 @@ use crate::{
     split_view::{DesktopRoute, DocViewMode, SplitLayout},
 };
 
+mod calendar;
 mod doc_width;
 mod peek;
+
+pub(crate) use calendar::parse_day;
 
 /// Active tab of the right inspector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

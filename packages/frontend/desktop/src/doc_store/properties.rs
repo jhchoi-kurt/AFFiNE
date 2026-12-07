@@ -1,11 +1,13 @@
 //! Document display properties stored in the workspace CRDT.
 
+use std::rc::Rc;
+
 use affine_client::{ClientResult, WorkspaceSession};
 use affine_store::{
     directory::DocMode,
     workspace_db::{
         DocCustomPropertyInfoRow, PendingDocUpdate, SettingsRow, UserdataTableName, WorkspaceDb,
-        WorkspaceDbTableName,
+        WorkspaceDbTableName, YjsTableDoc,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,7 @@ pub struct TemplateDocSettings {
 }
 
 impl DesktopDocStore {
+    #[cfg(test)]
     pub(crate) fn custom_property_rows(
         &mut self,
         doc_id: &str,
@@ -587,6 +590,87 @@ fn patch_local_property(
     let mut row = json!({"id": doc_id, "primaryMode": default_mode.as_str()});
     row[field] = value;
     Ok(Some(db.upsert_db_row(DOC_PROPERTIES, &row)?))
+}
+
+pub(crate) type CustomRows = Rc<[(DocCustomPropertyInfoRow, String)]>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CustomRowsKey {
+    workspace: usize,
+    connected: bool,
+    meta_rev: u64,
+    definitions: Option<u64>,
+    values: Option<u64>,
+}
+
+/// Custom property rows of one document, read without blocking the workspace writer and kept until
+/// a revision they depend on changes.
+#[derive(Default)]
+pub(crate) struct CustomPropertyRowsCache {
+    doc: String,
+    rows: Option<(CustomRowsKey, CustomRows)>,
+    pub(crate) builds: u64,
+}
+
+impl CustomPropertyRowsCache {
+    /// Resolve custom property rows for `doc` without waiting for an active session writer.
+    /// Returns `(rows, settled)` where `settled` is `false` when the writer currently holds the
+    /// session directory lock.
+    pub(crate) fn resolve(&mut self, store: &DesktopDocStore, doc: &str) -> (CustomRows, bool) {
+        if self.doc != doc {
+            self.doc = doc.to_owned();
+            self.rows = None;
+        }
+        let workspace = store.active_workspace_idx;
+        let connected = store.saves_active_workspace();
+        let meta_rev = store.derived.meta_rev;
+        let key = |db: &WorkspaceDb| CustomRowsKey {
+            workspace,
+            connected,
+            meta_rev,
+            definitions: table_revision(db, WorkspaceDbTableName::DocCustomPropertyInfo),
+            values: table_revision(db, WorkspaceDbTableName::DocProperties),
+        };
+        if !connected {
+            let db = store.directory.db();
+            let rows =
+                self.resolve_rows(key(db), || WorkspaceSession::custom_property_rows(db, doc));
+            return (rows, true);
+        }
+        // Read the key and rows under the same lock. A writer can change both tables.
+        if let Some(rows) = store.try_read_connected_property_db(|db| {
+            self.resolve_rows(key(db), || WorkspaceSession::custom_property_rows(db, doc))
+        }) {
+            return (rows, true);
+        }
+        // `self.rows` was cleared above if the document changed.
+        let rows = self
+            .rows
+            .as_ref()
+            .filter(|(cached, _)| cached.workspace == workspace && cached.connected)
+            .map_or_else(|| Rc::from([]), |(_, rows)| Rc::clone(rows));
+        (rows, false)
+    }
+
+    fn resolve_rows(
+        &mut self,
+        key: CustomRowsKey,
+        read: impl FnOnce() -> Vec<(DocCustomPropertyInfoRow, String)>,
+    ) -> CustomRows {
+        if let Some((cached, rows)) = &self.rows
+            && key == *cached
+        {
+            return Rc::clone(rows);
+        }
+        let rows: CustomRows = read().into();
+        self.builds += 1;
+        self.rows = Some((key, Rc::clone(&rows)));
+        rows
+    }
+}
+
+fn table_revision(db: &WorkspaceDb, table: WorkspaceDbTableName) -> Option<u64> {
+    db.db_table(table).map(YjsTableDoc::revision)
 }
 
 #[cfg(test)]

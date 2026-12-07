@@ -149,6 +149,28 @@ impl EdgelessToolbarHost for crate::PlaygroundView {
 }
 
 impl crate::PlaygroundView {
+    pub(crate) fn on_edgeless_pan_start(
+        &mut self,
+        event: &ui::MouseDownEvent,
+        _: &mut ui::Window,
+        cx: &mut ui::Context<Self>,
+    ) {
+        self.edgeless_camera_transition = None;
+        self.edgeless.drag_pan_anchor = Some(event.position);
+        cx.notify();
+    }
+
+    pub(crate) fn on_edgeless_pan_end(
+        &mut self,
+        _: &ui::MouseUpEvent,
+        _: &mut ui::Window,
+        cx: &mut ui::Context<Self>,
+    ) {
+        if self.edgeless.drag_pan_anchor.take().is_some() {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn reset_document_canvas(&mut self) {
         self.reset_presentation();
         self.edgeless = EdgelessCanvasState::new();

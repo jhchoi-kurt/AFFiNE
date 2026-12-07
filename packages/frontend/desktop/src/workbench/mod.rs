@@ -1,6 +1,7 @@
 //! Root `DesktopShellView` (`Workbench`, topbar, multi-tab strip, split-view panes,
 //! keyboard shortcuts, and modal layers).
 
+mod calendar_clock;
 #[cfg(not(target_family = "wasm"))]
 mod connected_workspace;
 mod interaction;
@@ -92,6 +93,10 @@ pub struct DesktopShellView {
     pub(crate) public_reader_runtime: crate::cloud::public_reader::PublicReaderRuntime,
     pub(crate) cloud_focus: FocusHandle,
     pub(crate) cloud_clock: (ui::BackgroundExecutor, ui::scheduler::Instant),
+    pub(in crate::workbench) local_zone: crate::views_extra::LocalZone,
+    calendar_clock: Option<ui::Task<()>>,
+    pub(in crate::workbench) page_header_property_rows:
+        std::collections::BTreeMap<String, crate::doc_store::CustomPropertyRowsCache>,
     pub(crate) explorer_prefs: ui::Entity<crate::doc_store::ExplorerPrefsStore>,
     pub(crate) editor_host: DesktopEditorHost,
     pending_block: Option<PendingBlockLink>,
@@ -106,8 +111,7 @@ pub struct DesktopShellView {
     header_overlay: Option<HeaderOverlay>,
     pub(crate) page_header_overlay: Option<page_header::PageHeaderOverlay>,
     locked_panes: std::collections::BTreeSet<(String, crate::split_view::PaneId, u64, String)>,
-    page_header_expanded:
-        std::collections::BTreeSet<(String, crate::split_view::PaneId, u64, String)>,
+    page_header_expanded: page_header::OpenPropertiesTables,
     title_edit: Option<TitleEdit>,
     three_pane_drag: Option<ThreePaneDrag>,
     #[cfg(target_arch = "wasm32")]
@@ -149,6 +153,9 @@ impl DesktopShellView {
             public_reader_runtime: Default::default(),
             cloud_focus: cx.focus_handle(),
             cloud_clock: (clock, started),
+            local_zone: crate::views_extra::LocalZone::system(),
+            calendar_clock: None,
+            page_header_property_rows: std::collections::BTreeMap::new(),
             explorer_prefs: Self::new_explorer_prefs(cx),
             editor_host: DesktopEditorHost::new(),
             pending_block: None,
@@ -166,7 +173,7 @@ impl DesktopShellView {
             header_overlay: None,
             page_header_overlay: None,
             locked_panes: std::collections::BTreeSet::new(),
-            page_header_expanded: std::collections::BTreeSet::new(),
+            page_header_expanded: page_header::OpenPropertiesTables::new(),
             title_edit: None,
             three_pane_drag: None,
             #[cfg(target_arch = "wasm32")]
@@ -488,14 +495,7 @@ impl Render for DesktopShellView {
                 .then(|| crate::cloud::chrome::recovery_banner(self, palette, cx))
                 .flatten();
             let banner_height = if banner.is_some() { 40.0 } else { 0.0 };
-            let (pane_readonly, page_header_el, page_header_h) = self.prepare_pane_page_header(
-                idx,
-                pane_w,
-                pane_origin_x,
-                pane_origin_y + banner_height,
-                palette,
-                cx,
-            );
+            let page_header = self.prepare_pane_page_header(idx, pane_w, palette, window, cx);
             let content = render_pane_content(
                 &mut self.state.split.panes[idx],
                 idx,
@@ -508,8 +508,7 @@ impl Render for DesktopShellView {
                 pane_w,
                 (pane_body_h - banner_height).max(0.0),
                 self.state.inspector_tab.is_none(),
-                pane_readonly,
-                page_header_el.map(|el| (el, page_header_h)),
+                page_header,
                 cx,
             );
             if idx == self.state.split.active_pane
