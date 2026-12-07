@@ -188,24 +188,27 @@ impl<'a> TextReplacementSpans<'a> {
                     }
                 }
 
-                advance_utf16(self.source, &mut utf16_cur, &mut byte_cur, range.start);
+                advance_utf16(self.source, &mut utf16_cur, &mut byte_cur, range.start)?;
                 let byte_start = byte_cur;
-                advance_utf16(self.source, &mut utf16_cur, &mut byte_cur, range.end);
-                let old_slice = &self.source[byte_start..byte_cur];
+                advance_utf16(self.source, &mut utf16_cur, &mut byte_cur, range.end)?;
+                let old_slice = self.source.get(byte_start..byte_cur).ok_or_else(|| {
+                    DocError::InvalidState("text splice UTF-16 slice out of bounds".into())
+                })?;
                 let (prefix_utf16, suffix_utf16, trimmed_new) =
                     trim_common_affixes(old_slice, replacement);
                 let trimmed_range = (range.start + prefix_utf16)..(range.end - suffix_utf16);
 
                 if trimmed_range.is_empty() {
                     if !trimmed_new.is_empty() {
-                        let span_idx = if trimmed_range.start < range.end {
-                            self.spans
-                                .partition_point(|span| span.end <= trimmed_range.start)
-                        } else {
-                            orig_end_idx
-                        };
-                        let live_pos = self.spans[span_idx].live_offset(trimmed_range.start);
-                        let format = self.spans[span_idx].format.clone();
+                        let (mut live_pos, mut format) = self.insert_point(trimmed_range.start)?;
+                        // Keep insertions from a range after an inline embed past that embed,
+                        // and clear marks across the embed boundary.
+                        let min_live_pos =
+                            self.spans[orig_start_idx].live_offset(trimmed_range.start);
+                        if live_pos < min_live_pos {
+                            live_pos = min_live_pos;
+                            format = None;
+                        }
                         if live_pos > cursor {
                             delta.push(TextDeltaOp::Retain {
                                 retain: (live_pos - cursor) as u64,
@@ -266,6 +269,8 @@ impl<'a> TextReplacementSpans<'a> {
             let live_pos = self.spans.first().map_or(0, |span| span.live_offset(0));
             return Ok((live_pos, None));
         }
+        // Trailing embeds add no span entry, so `pos == visible_len` selects the last text span
+        // before any trailing embed (`"hello" -> "hello world"` stays contiguous).
         let index = self.spans.partition_point(|span| span.end < pos);
         let span = &self.spans[index];
         if pos < span.end && span.inline_object {
@@ -359,7 +364,7 @@ impl PageDocSession {
     ) -> DocResult<PageCommit> {
         let (prop_key, target) = self.editable_text_key_and_target(id)?;
         let delta = self.session.read_text_delta(&target)?;
-        let plain = self.session.read_text_string(&target)?;
+        let plain = plain_text_from_insert_delta(&delta)?;
         let spans = TextReplacementSpans::new(&delta, &plain).ok_or_else(|| {
             DocError::InvalidState("editable text contains non-insert ops".into())
         })?;
@@ -371,15 +376,38 @@ impl PageDocSession {
     }
 }
 
-fn advance_utf16(text: &str, utf16_cur: &mut usize, byte_cur: &mut usize, target: usize) {
+fn plain_text_from_insert_delta(delta: &[TextDeltaOp]) -> DocResult<String> {
+    let mut plain = String::new();
+    for op in delta {
+        let TextDeltaOp::Insert { insert, .. } = op else {
+            return Err(DocError::InvalidState(
+                "editable text contains non-insert ops".into(),
+            ));
+        };
+        if let TextInsert::Text(text) = insert {
+            plain.push_str(text);
+        }
+    }
+    Ok(plain)
+}
+
+fn advance_utf16(
+    text: &str,
+    utf16_cur: &mut usize,
+    byte_cur: &mut usize,
+    target: usize,
+) -> DocResult {
     while *utf16_cur < target {
-        let ch = text[*byte_cur..]
-            .chars()
-            .next()
-            .expect("valid utf16 offset");
+        let ch = text
+            .get(*byte_cur..)
+            .and_then(|rest| rest.chars().next())
+            .ok_or_else(|| {
+                DocError::InvalidState("text splice UTF-16 offset out of bounds".into())
+            })?;
         *utf16_cur += ch.len_utf16();
         *byte_cur += ch.len_utf8();
     }
+    Ok(())
 }
 
 fn trim_common_affixes<'b>(old: &str, new: &'b str) -> (usize, usize, &'b str) {
@@ -840,10 +868,12 @@ mod tests {
             assert!(!fresh.can_undo(), "{name}: expected 0 Undo steps");
         }
 
-        // 3. Nonempty ranges that trim down to pure insertions keep exact span offset and format.
+        // 3. Nonempty ranges that trim down to pure insertions follow insert_point boundary rules
+        //    without leaking right-hand link/code marks, and preserve trailing-embed placement.
         let code = TextAttributes::from([("code".into(), Any::True)]);
+        let italic = TextAttributes::from([("italic".into(), Any::True)]);
         let embed_prefix_delta = [
-            text("ab", None),
+            text("ab", Some(italic.clone())),
             TextDeltaOp::Insert {
                 insert: TextInsert::Embed(vec![Any::Null]),
                 format: None,
@@ -852,6 +882,21 @@ mod tests {
         ];
         let code_delta = [text("foo", Some(code.clone()))];
         let bold_delta = [text("foo", Some(bold.clone()))];
+        let visit_link_delta = [
+            text("visit ", None),
+            text("example.com", Some(link.clone())),
+        ];
+        let visit_code_delta = [
+            text("visit ", None),
+            text("example.com", Some(code.clone())),
+        ];
+        let trailing_embed_delta = [
+            text("hello", None),
+            TextDeltaOp::Insert {
+                insert: TextInsert::Embed(vec![Any::Null]),
+                format: None,
+            },
+        ];
         let trimmed_insert_cases: [(
             &str,
             &[TextDeltaOp],
@@ -859,9 +904,9 @@ mod tests {
             Range<usize>,
             &str,
             Vec<TextDeltaOp>,
-        ); 3] = [
+        ); 9] = [
             (
-                "trimmed pure insert after embed stays past embed and keeps bold",
+                "trimmed pure insert after embed stays past embed without leaking marks",
                 &embed_prefix_delta,
                 "abfoo",
                 2..5,
@@ -871,11 +916,25 @@ mod tests {
                         retain: 3,
                         format: None,
                     },
-                    text("bar", Some(bold.clone())),
+                    text("bar", None),
                 ],
             ),
             (
-                "trimmed pure insert at end of code span keeps code mark",
+                "trimmed pure insert before embed stays before embed and keeps left italic",
+                &embed_prefix_delta,
+                "abfoo",
+                0..2,
+                "abbar",
+                vec![
+                    TextDeltaOp::Retain {
+                        retain: 2,
+                        format: None,
+                    },
+                    text("bar", Some(italic)),
+                ],
+            ),
+            (
+                "trimmed pure insert at end of code span exits code mark",
                 &code_delta,
                 "foo",
                 0..3,
@@ -885,22 +944,147 @@ mod tests {
                         retain: 3,
                         format: None,
                     },
-                    text("bar", Some(code)),
+                    text("bar", None),
                 ],
             ),
             (
-                "trimmed pure insert at start of bold span keeps bold mark",
+                "trimmed pure insert at start of bold span inherits no mark at offset 0",
                 &bold_delta,
                 "foo",
                 0..3,
                 "barfoo",
-                vec![text("bar", Some(bold))],
+                vec![text("bar", None)],
+            ),
+            (
+                "trimmed pure insert at end of bold span keeps bold mark",
+                &bold_delta,
+                "foo",
+                0..3,
+                "foobar",
+                vec![
+                    TextDeltaOp::Retain {
+                        retain: 3,
+                        format: None,
+                    },
+                    text("bar", Some(bold)),
+                ],
+            ),
+            (
+                "trimmed pure insert before link span does not leak link mark",
+                &visit_link_delta,
+                "visit example.com",
+                0..17,
+                "visit my example.com",
+                vec![
+                    TextDeltaOp::Retain {
+                        retain: 6,
+                        format: None,
+                    },
+                    text("my ", None),
+                ],
+            ),
+            (
+                "trimmed pure insert before code span does not leak code mark",
+                &visit_code_delta,
+                "visit example.com",
+                0..17,
+                "visit my example.com",
+                vec![
+                    TextDeltaOp::Retain {
+                        retain: 6,
+                        format: None,
+                    },
+                    text("my ", None),
+                ],
+            ),
+            (
+                "trimmed append before trailing embed stays before embed",
+                &trailing_embed_delta,
+                "hello",
+                0..5,
+                "hello world",
+                vec![
+                    TextDeltaOp::Retain {
+                        retain: 5,
+                        format: None,
+                    },
+                    text(" world", None),
+                ],
+            ),
+            (
+                "empty-range insert at visible_len stays before trailing embed",
+                &trailing_embed_delta,
+                "hello",
+                5..5,
+                " world",
+                vec![
+                    TextDeltaOp::Retain {
+                        retain: 5,
+                        format: None,
+                    },
+                    text(" world", None),
+                ],
             ),
         ];
         for (name, delta, plain, range, replacement, expected) in trimmed_insert_cases {
             let spans = TextReplacementSpans::new(delta, plain).unwrap();
             assert_eq!(spans.try_splice(range, replacement)?, expected, "{name}");
         }
+
+        // 4. Single-pass plain text extraction matches read_text_string across embeds and U+FFFC.
+        let mut embed_page = PageDocSession::new("doc:embed-plain-splice", 23)?;
+        embed_page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Title".into(),
+            },
+            None,
+            None,
+            0,
+        )?;
+        embed_page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            1,
+        )?;
+        embed_page.add_block(
+            "p1",
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: String::new(),
+            },
+            Some("note"),
+            None,
+            2,
+        )?;
+        embed_page.apply_text_delta(
+            "p1",
+            "prop:text",
+            &[
+                text("hello", None),
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Embed(vec![Any::Null]),
+                    format: None,
+                },
+            ],
+            3,
+        )?;
+        let commit = embed_page.splice_editable_text("p1", &[(0..5, "hello world")], 4)?;
+        assert!(commit.is_some());
+        let (rich, _) = embed_page.read_editable_text("p1")?;
+        assert_eq!(rich.plain, "hello world");
+        assert_eq!(
+            rich.delta,
+            vec![
+                text("hello world", None),
+                TextDeltaOp::Insert {
+                    insert: TextInsert::Embed(vec![Any::Null]),
+                    format: None,
+                },
+            ]
+        );
         Ok(())
     }
 }

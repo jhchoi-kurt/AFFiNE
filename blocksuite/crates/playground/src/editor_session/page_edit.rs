@@ -8,8 +8,8 @@ use blocksuite_playground_doc::{
 use ui::Context;
 use y_octo::{PathSegment, SessionCommit};
 
-use super::{DocPoint, DocumentSelection, text_content};
-use crate::PlaygroundView;
+use super::{DocPoint, DocumentSelection};
+use crate::{PlaygroundMode, PlaygroundView};
 
 /// Outcome of a committed [`PlaygroundView::edit_page`] compound edit.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,7 +120,7 @@ impl PlaygroundView {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut PageDocSession) -> DocResult<R> + Clone,
     ) -> Result<PageEdit<R>, EditRejected> {
-        if self.page_readonly {
+        if self.page_readonly || (self.mode == PlaygroundMode::Edgeless && self.edgeless_readonly) {
             return Err(EditRejected::ReadOnly);
         }
         if self.has_active_ime_composition(cx) {
@@ -130,67 +130,91 @@ impl PlaygroundView {
         let before_sel = self.selection_snapshot();
         let prev_reveal = self.editor.reveal;
         let now_ms = self.now_ms(cx) as u64;
-        let (root_id, snapshot_title) = match self.snapshot.as_ref().and_then(|s| s.root.as_ref()) {
-            Some(root) => (Some(root.id.clone()), text_content(root).map(str::to_owned)),
-            None => (None, None),
-        };
+        let root_id = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.root.as_ref())
+            .map(|root| root.id.clone());
+        let cached_title = self.page_titles.get(&page_id).cloned();
         let page = self
             .state
             .workspace
             .page_mut(&page_id)
             .ok_or(EditRejected::MissingPage)?;
-        let previous_title = match snapshot_title {
-            Some(title) => title,
-            None => read_root_title(page, root_id.as_deref())?,
-        };
+        let previous_title = read_root_title(page, root_id.as_deref())?;
+        let restore_title = cached_title.unwrap_or_else(|| previous_title.clone());
         let dir: &mut dyn WorkspaceDocDirectory = match self.custom_doc_directory.as_deref_mut() {
             Some(custom) => custom,
             None => &mut self.default_doc_directory,
         };
-        let title_check = Rc::new(RefCell::new(Some((dir, &mut self.preflight_renamed_title))));
+        let dir_slot = Rc::new(RefCell::new(Some(dir)));
+        let preflight_title = Rc::new(RefCell::new(None));
+        let preflight_slot = Rc::clone(&preflight_title);
         let output = Rc::new(RefCell::new(None));
         let slot = Rc::clone(&output);
+        let page_id_for_check = page_id.clone();
         let root_id_ref = root_id.as_deref();
-        let commit = page
-            .structural_edit(now_ms, move |page| {
-                let value = edit(page)?;
-                if let Some((dir, preflight_slot)) = title_check.borrow_mut().take() {
-                    let next_title = read_root_title(page, root_id_ref)?;
-                    if next_title != previous_title {
-                        let summary = dir
-                            .rename_doc_title(&EditorDocId::new(&page_id), &next_title)
-                            .map_err(|err| {
-                                DocError::InvalidState(format!("title update rejected: {err}"))
-                            })?;
-                        *preflight_slot = Some((page_id, summary.title));
-                    }
+        let commit = page.structural_edit(now_ms, move |page| {
+            let value = edit(page)?;
+            if let Some(dir) = dir_slot.borrow_mut().take() {
+                let next_title = read_root_title(page, root_id_ref)?;
+                if next_title != previous_title {
+                    let summary = dir
+                        .rename_doc_title(&EditorDocId::new(&page_id_for_check), &next_title)
+                        .map_err(|err| {
+                            DocError::InvalidState(format!("title update rejected: {err}"))
+                        })?;
+                    *preflight_slot.borrow_mut() = Some(summary.title);
                 }
-                *slot.borrow_mut() = Some(value);
-                Ok(())
-            })
-            .map_err(EditRejected::Doc)?;
-        let value = output.borrow_mut().take().ok_or_else(|| {
-            EditRejected::Doc(DocError::InvalidState("missing edit output".into()))
-        })?;
-        let changed_blocks = commit.as_ref().map_or_else(Vec::new, changed_block_ids);
-        if let Some(commit) = commit {
-            if let Some(before) = before_sel
-                && let Some(page) = self.page()
-            {
-                let selection = page.resolve_selection_snapshot(&before)?;
-                page.set_undo_selection_snapshot(before)?;
-                self.editor.selection = selection.map(|selection| DocumentSelection {
-                    anchor: DocPoint::new(selection.anchor.0, selection.anchor.1),
-                    focus: DocPoint::new(selection.focus.0, selection.focus.1),
-                });
             }
-            self.editor.last_typing = None;
-            self.capture_reading_anchor();
-            self.did_edit_in(Some(commit), None, None, cx);
-            self.editor.reveal = prev_reveal;
-            self.prune_dangling_selection(None, cx);
-            self.sync_equation_target();
+            *slot.borrow_mut() = Some(value);
+            Ok(())
+        });
+        let preflight_title = preflight_title.borrow_mut().take();
+        let outcome = commit.and_then(|maybe_commit| {
+            let value = output
+                .borrow_mut()
+                .take()
+                .ok_or_else(|| DocError::InvalidState("missing edit output".into()))?;
+            Ok((maybe_commit, value))
+        });
+        let (commit, value) = if let Ok((Some(commit), value)) = outcome {
+            (commit, value)
+        } else {
+            if preflight_title.is_some() {
+                let _ = self
+                    .doc_directory_mut()
+                    .rename_doc_title(&EditorDocId::new(&page_id), &restore_title);
+            }
+            self.preflight_renamed_title = None;
+            return match outcome {
+                Ok((_, value)) => Ok(PageEdit {
+                    value,
+                    changed_blocks: Vec::new(),
+                }),
+                Err(err) => Err(EditRejected::Doc(err)),
+            };
+        };
+        if let Some(accepted) = preflight_title {
+            self.preflight_renamed_title = Some((page_id, accepted));
         }
+        let changed_blocks = changed_block_ids(&commit);
+        if let Some(before) = before_sel
+            && let Some(page) = self.page()
+        {
+            let selection = page.resolve_selection_snapshot(&before)?;
+            page.set_undo_selection_snapshot(before)?;
+            self.editor.selection = selection.map(|selection| DocumentSelection {
+                anchor: DocPoint::new(selection.anchor.0, selection.anchor.1),
+                focus: DocPoint::new(selection.focus.0, selection.focus.1),
+            });
+        }
+        self.editor.last_typing = None;
+        self.capture_reading_anchor();
+        self.did_edit_in(Some(commit), None, None, cx);
+        self.editor.reveal = prev_reveal;
+        self.prune_dangling_selection(None, cx);
+        self.sync_equation_target();
         Ok(PageEdit {
             value,
             changed_blocks,
@@ -200,7 +224,7 @@ impl PlaygroundView {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{cell::Cell, time::Duration};
 
     use blocksuite_editor::directory::{
         DirectoryError, DocQueryPage, DocQueryRequest, EditorDocId, EditorDocMode,
@@ -214,7 +238,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        PlaygroundMode, PlaygroundOptions,
+        PlaygroundOptions,
+        editor_session::text_content,
         overlays::{ActiveSelection, FormatAction, OverlayEvent},
         tests::{open, set_caret, type_text},
     };
@@ -240,6 +265,7 @@ mod tests {
         #[derive(Clone, Copy)]
         enum GuardCase {
             ReadOnly,
+            EdgelessReadOnly,
             BodyComposition,
             LinkBarComposition,
             EdgelessLabelLinkComposition,
@@ -248,6 +274,7 @@ mod tests {
 
         let cases = [
             ("read_only", GuardCase::ReadOnly),
+            ("edgeless_read_only", GuardCase::EdgelessReadOnly),
             ("body_composition", GuardCase::BodyComposition),
             ("link_bar_composition", GuardCase::LinkBarComposition),
             (
@@ -265,6 +292,17 @@ mod tests {
             match case {
                 GuardCase::ReadOnly => {
                     session.view(|v, cx| v.set_page_readonly(true, cx));
+                }
+                GuardCase::EdgelessReadOnly => {
+                    session.app.update(|cx| {
+                        session
+                            .window
+                            .update(cx, |v, w, cx| {
+                                v.set_mode(PlaygroundMode::Edgeless, w, cx);
+                                v.set_edgeless_readonly(true, w, cx);
+                            })
+                            .unwrap();
+                    });
                 }
                 GuardCase::BodyComposition => {
                     set_caret(&session, &first_id, 0);
@@ -341,7 +379,7 @@ mod tests {
             });
 
             match case {
-                GuardCase::ReadOnly => {
+                GuardCase::ReadOnly | GuardCase::EdgelessReadOnly => {
                     assert!(matches!(result, Err(EditRejected::ReadOnly)), "{name}")
                 }
                 GuardCase::BodyComposition
@@ -600,6 +638,7 @@ mod tests {
         struct TitleDirectory {
             accepts: bool,
             calls: Rc<RefCell<Vec<String>>>,
+            current_title: Rc<RefCell<String>>,
         }
 
         impl WorkspaceDocDirectory for TitleDirectory {
@@ -617,9 +656,11 @@ mod tests {
             ) -> Result<EditorDocSummary, DirectoryError> {
                 self.calls.borrow_mut().push(title.to_string());
                 if self.accepts {
+                    let trimmed = title.trim().to_string();
+                    *self.current_title.borrow_mut() = trimmed.clone();
                     Ok(EditorDocSummary {
                         id: id.clone(),
-                        title: title.trim().to_string(),
+                        title: trimmed,
                         mode: EditorDocMode::Page,
                         updated_at_ms: 0,
                     })
@@ -649,23 +690,31 @@ mod tests {
             fn mark_doc_root_registered(&mut self, _: &EditorDocId) {}
         }
 
-        for accepts in [false, true] {
+        let open_title_session = |accepts: bool| {
             let session = open(1280, 800, PlaygroundOptions::default());
             let _ = session.frame();
             let calls = Rc::new(RefCell::new(Vec::new()));
-            let (root_id, old_title, sv0, rev0) = session.view(|v, _cx| {
+            let current_title = Rc::new(RefCell::new(String::new()));
+            let (root_id, old_title, sv0, rev0) = session.view(|v, _| {
+                let snap = v.page_snapshot().unwrap();
+                let root_id = snap.root.as_ref().unwrap().id.clone();
+                let old_title = snap.title().to_string();
+                let sv0 = v.page().unwrap().encode_state_vector_v1().unwrap();
+                let rev0 = v.doc_rev();
+                *current_title.borrow_mut() = old_title.clone();
                 v.set_doc_directory(Box::new(TitleDirectory {
                     accepts,
                     calls: Rc::clone(&calls),
+                    current_title: Rc::clone(&current_title),
                 }));
-                let snap = v.page_snapshot().unwrap();
-                (
-                    snap.root.as_ref().unwrap().id.clone(),
-                    snap.title().to_string(),
-                    v.page().unwrap().encode_state_vector_v1().unwrap(),
-                    v.doc_rev(),
-                )
+                (root_id, old_title, sv0, rev0)
             });
+            (session, calls, current_title, root_id, old_title, sv0, rev0)
+        };
+
+        for accepts in [false, true] {
+            let (session, calls, current_title, root_id, old_title, sv0, rev0) =
+                open_title_session(accepts);
 
             let rid = root_id.clone();
             let old_len = old_title.encode_utf16().count() as u64;
@@ -687,6 +736,8 @@ mod tests {
                         v.page_titles.get(&page_id).map(String::as_str),
                         Some("Updated Title")
                     );
+                    assert_eq!(current_title.borrow().as_str(), "Updated Title");
+                    assert!(v.preflight_renamed_title.is_none());
                     assert_eq!(v.doc_rev(), rev0 + 1);
                 });
             } else {
@@ -697,10 +748,89 @@ mod tests {
                 session.view(|v, _| {
                     assert_eq!(v.page().unwrap().encode_state_vector_v1().unwrap(), sv0);
                     assert_eq!(v.page_snapshot().unwrap().title(), old_title);
+                    assert_eq!(current_title.borrow().as_str(), old_title);
+                    assert!(v.preflight_renamed_title.is_none());
                     assert!(!v.page().unwrap().can_undo());
                     assert_eq!(v.doc_rev(), rev0);
                 });
             }
+        }
+
+        // Pass-2 failure rolls back external directory title and leaves no stale preflight state.
+        {
+            let (session, calls, current_title, root_id, old_title, sv0, rev0) =
+                open_title_session(true);
+
+            let rid = root_id.clone();
+            let old_len = old_title.encode_utf16().count() as u64;
+            let pass = Rc::new(Cell::new(0usize));
+            let res = session.view(|v, cx| {
+                let pass = Rc::clone(&pass);
+                v.edit_page(cx, move |page| {
+                    let step = pass.get() + 1;
+                    pass.set(step);
+                    if step == 1 {
+                        page.remove_text(&rid, "prop:title", 0, old_len, 10)?;
+                        page.insert_text(&rid, "prop:title", 0, "Transient Title", 10)?;
+                        Ok(())
+                    } else {
+                        Err(DocError::InvalidState("pass 2 rejected".into()))
+                    }
+                })
+            });
+            assert!(matches!(
+                res,
+                Err(EditRejected::Doc(DocError::InvalidState(_)))
+            ));
+            assert_eq!(
+                calls.borrow().as_slice(),
+                ["Transient Title", old_title.as_str()]
+            );
+            session.view(|v, _| {
+                assert_eq!(current_title.borrow().as_str(), old_title);
+                assert!(v.preflight_renamed_title.is_none());
+                assert_eq!(v.page().unwrap().encode_state_vector_v1().unwrap(), sv0);
+                assert_eq!(v.page_snapshot().unwrap().title(), old_title);
+                assert!(!v.page().unwrap().can_undo());
+                assert_eq!(v.doc_rev(), rev0);
+            });
+            let rid_follow = root_id.clone();
+            session
+                .view(|v, cx| {
+                    v.edit_page(cx, move |page| {
+                        page.remove_text(&rid_follow, "prop:title", 0, old_len, 20)?;
+                        page.insert_text(&rid_follow, "prop:title", 0, "Final Title", 20)?;
+                        Ok(())
+                    })
+                })
+                .expect("subsequent valid edit must succeed after Pass-2 rollback");
+            session.view(|v, _| {
+                let page_id = v.active_doc_id().unwrap().to_string();
+                assert_eq!(
+                    v.page_titles.get(&page_id).map(String::as_str),
+                    Some("Final Title")
+                );
+                assert_eq!(current_title.borrow().as_str(), "Final Title");
+                assert!(v.preflight_renamed_title.is_none());
+            });
+        }
+
+        // No-op commit performs zero directory mutations and leaves preflight state empty.
+        {
+            let (session, calls, current_title, _, old_title, sv0, rev0) = open_title_session(true);
+            let edit = session
+                .view(|v, cx| v.edit_page(cx, |_| Ok("noop")))
+                .unwrap();
+            assert_eq!(edit.value, "noop");
+            assert!(edit.changed_blocks.is_empty());
+            assert!(calls.borrow().is_empty());
+            session.view(|v, _| {
+                assert_eq!(current_title.borrow().as_str(), old_title);
+                assert!(v.preflight_renamed_title.is_none());
+                assert_eq!(v.page().unwrap().encode_state_vector_v1().unwrap(), sv0);
+                assert!(!v.page().unwrap().can_undo());
+                assert_eq!(v.doc_rev(), rev0);
+            });
         }
     }
 
