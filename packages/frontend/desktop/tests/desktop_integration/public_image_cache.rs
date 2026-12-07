@@ -16,7 +16,7 @@ use ui::{
 };
 use ui_tokens::ThemeMode;
 
-const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/blue.png");
+const PNG: &[u8] = include_bytes!("../../../../../tests/fixtures/blue.png");
 
 struct Gallery {
     snapshot: Vec<u8>,

@@ -13,13 +13,13 @@ use blocksuite_playground_doc::{
 };
 use serde_json::{Value, json};
 
-#[path = "../src/import_export/compat_bs_zip_v1.rs"]
+#[path = "../../src/import_export/compat_bs_zip_v1.rs"]
 mod compat_bs_zip_v1;
-#[path = "../src/import_export/image_mime.rs"]
+#[path = "../../src/import_export/image_mime.rs"]
 mod image_mime;
-#[path = "../src/import_export/mini_zip.rs"]
+#[path = "../../src/import_export/mini_zip.rs"]
 mod mini_zip;
-#[path = "../src/import_export/portable.rs"]
+#[path = "../../src/import_export/portable.rs"]
 mod portable;
 
 use portable::{PortableBlob, PortableDoc, PortableDocBundle, SnapshotKind, snapshot_kind};

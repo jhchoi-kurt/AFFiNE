@@ -1,5 +1,3 @@
-#![cfg(not(target_family = "wasm"))]
-
 //! Layout of the document icon, title, properties table, and body against the JS `0.27.5` page.
 
 use std::{cell::RefCell, rc::Rc};

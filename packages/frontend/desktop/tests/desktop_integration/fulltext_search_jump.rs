@@ -1,5 +1,3 @@
-#![cfg(not(target_family = "wasm"))]
-
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use affine_client::search::{BlockSearchHit, SnippetPart, searchable_blocks};

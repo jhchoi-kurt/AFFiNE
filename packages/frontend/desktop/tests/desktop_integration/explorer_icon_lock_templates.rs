@@ -1,5 +1,3 @@
-#![cfg(not(target_family = "wasm"))]
-
 use std::{cell::RefCell, collections::HashSet, path::PathBuf, rc::Rc};
 
 use affine_desktop::{

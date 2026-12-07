@@ -8,7 +8,7 @@ use ui_tokens::ThemeMode;
 
 #[test]
 fn persistence_clicks_hit_the_desktop_controls() {
-    let script = include_str!("../../hosts/web/scripts/verify-desktop-persistence.mjs");
+    let script = include_str!("../../../hosts/web/scripts/verify-desktop-persistence.mjs");
     let (clicks, _) = script
         .split_once("const CLICKS = JSON.parse(`")
         .and_then(|(_, rest)| rest.split_once("`);"))

@@ -1,5 +1,3 @@
-#![cfg(not(target_family = "wasm"))]
-
 use affine_desktop::{DesktopDocStore, doc_store::TemplateDocSettings};
 use affine_store::directory::DocMode;
 use blocksuite_playground_doc::{

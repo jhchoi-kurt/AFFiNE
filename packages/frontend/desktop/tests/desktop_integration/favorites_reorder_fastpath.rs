@@ -1,5 +1,3 @@
-#![cfg(not(target_family = "wasm"))]
-
 use affine_client::{HostKind, SqliteWorkspaceStore, WorkspaceSession};
 use affine_store::workspace_db::{FavoriteKind, FavoritePosition, FavoriteRef, UserdataTableName};
 

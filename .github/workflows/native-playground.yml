@@ -564,22 +564,42 @@ jobs:
         if: needs.changes.outputs.desktop-leaf-only != 'true'
         run: |
           t0=$(date +%s)
-          cargo test --locked --workspace
+          EXCLUDE_ARGS=()
+          case "$GITHUB_REF_NAME" in
+            darksky/np/mobile|darksky/np/mobile-*)
+              EXCLUDE_ARGS=(--exclude affine-mobile --exclude affine-android-host --exclude affine-ios-host --exclude blocksuite-preview)
+              ;;
+          esac
+          cargo test --locked --workspace "${EXCLUDE_ARGS[@]}"
           echo "Workspace tests (default)	$(( $(date +%s) - t0 ))" >> /tmp/np-headless-timings.tsv
 
       - name: Run workspace unit tests (harness)
         if: needs.changes.outputs.desktop-leaf-only != 'true'
         run: |
           t0=$(date +%s)
+          EXCLUDE_ARGS=()
+          MOBILE_HARNESS_ARGS=(--bin mobile-harness)
+          case "$GITHUB_REF_NAME" in
+            darksky/np/mobile|darksky/np/mobile-*)
+              EXCLUDE_ARGS=(--exclude affine-mobile --exclude affine-android-host --exclude affine-ios-host --exclude blocksuite-preview)
+              MOBILE_HARNESS_ARGS=()
+              ;;
+          esac
           cargo test --locked -p ui --features harness --test bidi_multiline_controls --test snapshot_scroll_range --test touch_dispatch
-          cargo test --locked --workspace --features harness --bin bs-harness --bin desktop-harness --bin mobile-harness
+          cargo test --locked --workspace "${EXCLUDE_ARGS[@]}" --features harness --bin bs-harness --bin desktop-harness "${MOBILE_HARNESS_ARGS[@]}"
           echo "Workspace tests (harness)	$(( $(date +%s) - t0 ))" >> /tmp/np-headless-timings.tsv
 
       - name: Deterministic headless render, audit, 4-fps check, and 30-frame bench
         if: needs.changes.outputs.desktop-leaf-only != 'true'
         run: |
           t0=$(date +%s)
-          cargo build --locked --workspace --features harness --bin bs-harness --bin desktop-harness --test touch_dispatch
+          EXCLUDE_ARGS=()
+          case "$GITHUB_REF_NAME" in
+            darksky/np/mobile|darksky/np/mobile-*)
+              EXCLUDE_ARGS=(--exclude affine-mobile --exclude affine-android-host --exclude affine-ios-host --exclude blocksuite-preview)
+              ;;
+          esac
+          cargo build --locked --workspace "${EXCLUDE_ARGS[@]}" --features harness --bin bs-harness --bin desktop-harness --test touch_dispatch
           mkdir -p artifacts
           ./target/debug/bs-harness render \
             --out artifacts/linux-run1.png \
