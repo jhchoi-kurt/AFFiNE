@@ -1,11 +1,13 @@
 //! A picker result applies only to the page and workspace that requested it.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
-use affine_client::PickedMediaInput;
+use affine_client::{PickedMediaInput, PickedMediaKind};
 use ui::Context;
 
 use crate::{MobileSheet, MobileShellView, host_sync_bridge::WorkspaceKey};
+
+use super::page_editor::PreparedMedia;
 
 pub const MAX_PICKED_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 
@@ -96,8 +98,9 @@ impl MobileShellView {
         let doc = doc.to_owned();
         let id = self.native_media.next_id.wrapping_add(1) & 0x3fff_ffff;
         self.native_media.next_id = id;
-        self.native_media.pending = Some((id, key, doc));
-        (id << 2) | u32::from(source)
+        let request = (id << 2) | u32::from(source);
+        self.native_media.pending = Some((request, key, doc));
+        request
     }
 
     /// Store a content-addressed blob before publishing its document reference.
@@ -108,25 +111,25 @@ impl MobileShellView {
         now_ms: i64,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.native_media.pending.as_ref().map(|(id, _, _)| *id) != Some(request >> 2) {
+        if self.native_media.pending.as_ref().map(|(id, _, _)| *id) != Some(request) {
             return false;
         }
-        let Some((id, key, doc)) = self.native_media.pending.take() else {
+        let Some((_, key, doc)) = self.native_media.pending.take() else {
             return false;
         };
-        if self.media_page() != Some((key, doc.as_str()))
+        let Some((shown, page)) = self.media_page() else {
+            return false;
+        };
+        if shown != key
+            || page != doc
             || input.bytes.is_empty()
             || input.bytes.len() > MAX_PICKED_MEDIA_BYTES
         {
             return false;
         }
-        if self
-            .page_editor
-            .media_editor(&self.state, &doc, cx)
-            .is_none()
-        {
+        let Some(editor) = self.page_editor.media_editor(&self.state, &doc, cx) else {
             return false;
-        }
+        };
         let (Some(connection), Some(shared)) = (&self.connection, &self.workspace_bridge) else {
             return false;
         };
@@ -136,24 +139,36 @@ impl MobileShellView {
         let Ok(record) = affine_client::prepare_ingested_blob(&input, now_ms) else {
             return false;
         };
-        // Hold the bridge until the editor accepts the block or the bridge discards the blob.
+        let bytes = Arc::new(input.bytes);
+        let cache = (record.kind == PickedMediaKind::Image).then(|| Arc::clone(&bytes));
+        // Keep sync from reading the blob before the editor accepts it.
         let mut bridge = shared.lock().unwrap_or_else(|error| error.into_inner());
-        let Ok(created) =
-            bridge.persist_picked_blob(&connection.host, &record, input.bytes.clone())
+        let peer = affine_store::sqlite::resolve_peer_key(
+            key.account.as_ref(),
+            None,
+            bridge.session().auth().server_id(),
+        );
+        let Ok(created) = bridge.persist_picked_blob(&connection.host, &record, bytes, &peer)
         else {
             return false;
         };
-        let block_id = format!("media-native-{replica}-{id}");
+        let key = record.key.clone();
+        let media = PreparedMedia {
+            record,
+            cache,
+            caption: input.caption,
+        };
+        let block_id = format!("media-native-{replica}-{}", request >> 2);
         if self
             .page_editor
-            .ingest_media(&mut self.state, &input, &block_id, now_ms, cx)
+            .insert_media(&mut self.state, editor, media, &block_id, cx)
             .is_some()
         {
-            bridge.keep_picked_blob(record.key);
+            bridge.keep_picked_blob(key);
             return true;
         }
         if created {
-            bridge.discard_picked_blob(&connection.host, record.key, now_ms);
+            bridge.discard_picked_blob(&connection.host, key, now_ms);
         }
         false
     }
@@ -161,7 +176,7 @@ impl MobileShellView {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     use affine_client::{
         HostKind, MemoryHostBridge, SqliteSyncHost, SqliteWorkspaceStore, prepare_ingested_blob,
@@ -227,15 +242,19 @@ mod tests {
                 .unwrap();
             window
                 .update(cx, |shell, window, cx| {
-                    let media = PickedMediaInput {
-                        filename: "shared.txt".into(),
-                        mime_type: "text/plain".into(),
-                        bytes: b"Shared media".to_vec(),
-                        dimensions: None,
-                        caption: String::new(),
-                    };
-                    let key = prepare_ingested_blob(&media, 40).unwrap().key;
-                    for (switching, existing) in [(true, false), (false, false), (false, true)] {
+                    for (switching, existing, size) in [
+                        (true, false, 8 * 1024 * 1024),
+                        (false, false, MAX_PICKED_MEDIA_BYTES),
+                        (false, true, MAX_PICKED_MEDIA_BYTES),
+                    ] {
+                        let media = PickedMediaInput {
+                            filename: "shared.txt".into(),
+                            mime_type: "text/plain".into(),
+                            bytes: vec![0x53; size],
+                            dimensions: None,
+                            caption: String::new(),
+                        };
+                        let key = prepare_ingested_blob(&media, 40).unwrap().key;
                         shell.state.open_document(&target, 40.0);
                         shell
                             .page_editor
@@ -290,7 +309,7 @@ mod tests {
                                     })
                                     .await
                                     .unwrap();
-                                store.mark_blob_uploaded("peer", &key, 42).await.unwrap();
+                                store.mark_blob_uploaded("local", &key, 42).await.unwrap();
                             });
                         }
                         let before = shell.state.active_workspace().doc_crdt_updates().clone();
@@ -298,7 +317,13 @@ mod tests {
                         assert_eq!(shell.state.active_workspace().doc_crdt_updates(), &before);
                         assert!(shell.state.active_workspace().local_blobs().is_empty());
                         runtime.block_on(async {
-                            assert!(store.pending_blob_uploads("peer").await.unwrap().is_empty());
+                            assert!(
+                                store
+                                    .pending_blob_uploads("local")
+                                    .await
+                                    .unwrap()
+                                    .is_empty()
+                            );
                             let blob = store.get_blob(&key).await.unwrap();
                             if existing {
                                 let blob = blob.unwrap();
@@ -307,7 +332,7 @@ mod tests {
                                 assert!(
                                     store
                                         .storage()
-                                        .get_blob_uploaded_at("peer", &key)
+                                        .get_blob_uploaded_at("local", &key)
                                         .await
                                         .unwrap()
                                         .is_some()

@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -101,6 +101,13 @@ impl Default for DocRevisions {
     }
 }
 
+/// Bytes and MIME type shared by the workspace and editor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalMediaBlob {
+    pub mime: String,
+    pub bytes: Arc<Vec<u8>>,
+}
+
 /// Isolated per-workspace data slice swapped on `select_workspace`.
 #[derive(Clone, Debug)]
 pub struct WorkspaceData {
@@ -129,7 +136,7 @@ pub struct WorkspaceData {
     /// Authoritative Yjs V1 CRDT state bytes per document id (single persistence/reload source of truth).
     pub(crate) doc_crdt_updates: BTreeMap<String, Vec<u8>>,
     /// Bytes of media that the shell imported, by blob key, until a store keeps them.
-    pub(crate) local_blobs: BTreeMap<String, affine_client::enable_cloud::SourceBlob>,
+    pub(crate) local_blobs: BTreeMap<String, LocalMediaBlob>,
     /// The shell connected the workspace to a SQLite store, which then holds its pages.
     pub store_backed: bool,
     /// Creation time in Unix milliseconds per document id, where the workspace records one.
@@ -325,15 +332,15 @@ impl WorkspaceData {
     }
 
     /// Bytes of the media that the shell imported, by blob key.
-    pub fn local_blobs(&self) -> &BTreeMap<String, affine_client::enable_cloud::SourceBlob> {
+    pub fn local_blobs(&self) -> &BTreeMap<String, LocalMediaBlob> {
         &self.local_blobs
     }
 
     /// Keep the bytes of imported media under `key`.
-    pub fn put_local_blob(&mut self, key: &str, mime: &str, bytes: Vec<u8>) {
-        let blob = affine_client::enable_cloud::SourceBlob {
+    pub fn put_local_blob(&mut self, key: &str, mime: &str, bytes: impl Into<Arc<Vec<u8>>>) {
+        let blob = LocalMediaBlob {
             mime: mime.to_string(),
-            bytes,
+            bytes: bytes.into(),
         };
         self.local_blobs.insert(key.to_string(), blob);
     }

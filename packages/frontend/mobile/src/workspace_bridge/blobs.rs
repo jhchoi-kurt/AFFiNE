@@ -2,6 +2,8 @@
 
 #[cfg(not(target_family = "wasm"))]
 use affine_client::{ClientError, ClientResult, SqliteWorkspaceStore};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::Arc;
 
 use super::MobileWorkspaceBridge;
 use crate::state::WorkspaceData;
@@ -11,7 +13,13 @@ impl MobileWorkspaceBridge {
     pub(crate) fn queue_local_blobs(&mut self, ws: &WorkspaceData) {
         for (key, blob) in ws.local_blobs() {
             if !self.stored_blobs.contains(key) && !self.pending_blobs.contains_key(key) {
-                self.pending_blobs.insert(key.clone(), blob.clone());
+                self.pending_blobs.insert(
+                    key.clone(),
+                    affine_client::enable_cloud::SourceBlob {
+                        mime: blob.mime.clone(),
+                        bytes: blob.bytes.as_ref().clone(),
+                    },
+                );
             }
         }
     }
@@ -22,21 +30,22 @@ impl MobileWorkspaceBridge {
         &self,
         host: &affine_client::SqliteSyncHost,
         record: &affine_client::IngestedBlobRecord,
-        bytes: Vec<u8>,
+        bytes: Arc<Vec<u8>>,
+        peer: &str,
     ) -> ClientResult<bool> {
-        let blob = affine_store::sqlite::SetBlob {
-            key: record.key.clone(),
-            data: bytes,
-            mime: record.mime_type.clone(),
-        };
         let awaiting_removal = self.rejected_picked_blobs.contains(&record.key);
-        host.save_local_with(move |runtime, store| {
+        host.save_local_with(|runtime, store| {
             runtime.block_on(async {
-                let storage = store.storage();
-                if storage.has_active_blob(&blob.key).await? {
+                if store.storage().has_active_blob(&record.key).await? {
                     return Ok(awaiting_removal);
                 }
-                storage.set_blob(blob).await?;
+                // Only a preview holds another reference to the bytes.
+                let blob = affine_store::sqlite::SetBlob {
+                    key: record.key.clone(),
+                    data: Arc::unwrap_or_clone(bytes),
+                    mime: record.mime_type.clone(),
+                };
+                store.storage().set_blob_for_peer(peer, blob).await?;
                 Ok(true)
             })
         })

@@ -1,16 +1,15 @@
-//! Live [`playground::PlaygroundView`] host bridge for the mobile `Page` route.
-//!
-//! Hydrates the active workspace document from its authoritative Yjs V1 CRDT update bytes into a
-//! real editable `Entity<PlaygroundView>` with `hide_chrome = true`, registers a re-entrancy-safe
-//! `cx.observe` writeback back into [`MobileAppState`], and handles media ingestion dynamically.
+//! Load and edit the active mobile page in `PlaygroundView` and write its CRDT updates back.
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use affine_client::{PickedMediaInput, PickedMediaKind, Scope, ingest_media_into_doc_session};
+use affine_client::{
+    IngestedBlobRecord, InsertedMediaBlock, PickedMediaInput, PickedMediaKind, Scope,
+    prepare_ingested_blob,
+};
 use blocksuite_playground_doc::{
     read::BlockContent,
     schema::{BlockSpec, ParagraphType},
-    session::WorkspaceSession as DocWorkspaceSession,
+    session::{PageDocSession, WorkspaceSession as DocWorkspaceSession},
 };
 use playground::{
     FormFactor, PlaygroundMode, PlaygroundOptions, PlaygroundTheme, PlaygroundView,
@@ -79,22 +78,6 @@ pub(super) fn load_doc_into_playground_state(
                 };
                 page.inner_mut().set_client(next_id);
             }
-            for block in &doc.blocks {
-                if let MobileDocBlock::Image {
-                    blob_key,
-                    width,
-                    height,
-                    ..
-                } = block
-                    && !doc_state.blobs.contains_key(blob_key)
-                    && !blob_key.is_empty()
-                {
-                    let png = deterministic_preview_png(*width, *height);
-                    if !png.is_empty() {
-                        doc_state.blobs.insert(blob_key.clone(), Arc::new(png));
-                    }
-                }
-            }
         } else {
             let _ = page.add_block(
                 "page-root",
@@ -159,12 +142,6 @@ pub(super) fn load_doc_into_playground_state(
                                 None,
                                 now_ms,
                             );
-                            if !doc_state.blobs.contains_key(blob_key) && !blob_key.is_empty() {
-                                let png = deterministic_preview_png(*width, *height);
-                                if !png.is_empty() {
-                                    doc_state.blobs.insert(blob_key.clone(), Arc::new(png));
-                                }
-                            }
                         }
                         MobileDocBlock::Attachment {
                             id,
@@ -190,6 +167,22 @@ pub(super) fn load_doc_into_playground_state(
                             );
                         }
                     }
+                }
+            }
+        }
+        for block in &doc.blocks {
+            if let MobileDocBlock::Image {
+                blob_key,
+                width,
+                height,
+                ..
+            } = block
+                && !doc_state.blobs.contains_key(blob_key)
+                && !blob_key.is_empty()
+            {
+                let png = deterministic_preview_png(*width, *height);
+                if !png.is_empty() {
+                    doc_state.blobs.insert(blob_key.clone(), Arc::new(png));
                 }
             }
         }
@@ -618,13 +611,7 @@ impl EmbeddedPageEditor {
             let next_sv = (switched_doc
                 || remote_changed
                 || (!directory_only && doc_rev != self.last_doc_rev))
-                .then(|| {
-                    pv.document()
-                        .workspace
-                        .page(doc_id)
-                        .and_then(|p| p.encode_state_vector_v1().ok())
-                        .unwrap_or_default()
-                });
+                .then(|| state_vector(pv, doc_id));
             (doc_rev, next_sv)
         });
         if switched_doc || remote_changed {
@@ -669,22 +656,17 @@ impl EmbeddedPageEditor {
         doc_id: &str,
         cx: &ui::App,
     ) -> Option<Entity<PlaygroundView>> {
-        if state.page_readonly(doc_id)
-            || self.loaded_doc.as_ref().is_none_or(|(workspace, page)| {
-                workspace != &state.active_workspace().scope || page != doc_id
-            })
+        let (scope, page) = self.loaded_doc.as_ref()?;
+        if scope != &state.active_workspace().scope || page != doc_id || state.page_readonly(doc_id)
         {
             return None;
         }
         let editor = self.entity.as_ref()?;
         let view = editor.read(cx);
-        if view.page_readonly()
-            || view.active_page_id() != Some(doc_id)
-            || view.document().workspace.page(doc_id).is_none()
-        {
-            return None;
-        }
-        Some(editor.clone())
+        (!view.page_readonly()
+            && view.active_page_id() == Some(doc_id)
+            && view.document().workspace.page(doc_id).is_some())
+        .then(|| editor.clone())
     }
 
     pub(super) fn ingest_media(
@@ -694,101 +676,125 @@ impl EmbeddedPageEditor {
         block_id: &str,
         now_ms: i64,
         cx: &mut Context<super::MobileShellView>,
-    ) -> Option<affine_client::InsertedMediaBlock> {
-        let crate::state::MobileRoute::Page(doc_id) = state.route.clone() else {
-            return None;
-        };
+    ) -> Option<InsertedMediaBlock> {
+        let doc_id = state.page_doc_id()?.to_owned();
         let editor = self.media_editor(state, &doc_id, cx)?;
+        let record = prepare_ingested_blob(input, now_ms).ok()?;
+        let media = PreparedMedia {
+            record,
+            cache: Some(Arc::new(input.bytes.clone())),
+            caption: input.caption.clone(),
+        };
+        self.insert_media(state, editor, media, block_id, cx)
+    }
+
+    pub(super) fn insert_media(
+        &mut self,
+        state: &mut MobileAppState,
+        editor: Entity<PlaygroundView>,
+        media: PreparedMedia,
+        block_id: &str,
+        cx: &mut Context<super::MobileShellView>,
+    ) -> Option<InsertedMediaBlock> {
+        let doc_id = state.page_doc_id()?.to_owned();
         self.syncing.set(true);
-        let res = editor.update(cx, |pv, cx| {
-            ingest_media_into_playground(pv, &doc_id, input, block_id, now_ms, cx)
+        let inserted = editor.update(cx, |pv, cx| {
+            pv.edit_document(cx, |doc| {
+                let page = doc.workspace.page_mut(&doc_id)?;
+                let inserted = media.insert_block(page, block_id)?;
+                if let Some(bytes) = &media.cache
+                    && media.record.kind == PickedMediaKind::Image
+                {
+                    doc.blobs
+                        .insert(media.record.key.clone(), Arc::clone(bytes));
+                }
+                Some(inserted)
+            })
         });
-        if let Some(inserted) = &res {
-            // The workspace keeps the bytes, so a move to the cloud uploads them.
-            if !input.bytes.is_empty() {
-                state.active_workspace_mut().put_local_blob(
-                    &inserted.blob.key,
-                    &inserted.blob.mime_type,
-                    input.bytes.clone(),
-                );
-            }
-            let pv = editor.read(cx);
-            let doc_rev = pv.doc_rev();
-            self.synced_crdt_rev = sync_playground_edits_back(state, &doc_id, pv);
-            if state.doc_by_id(&doc_id).is_some() {
-                self.loaded_doc = Some((state.active_workspace().scope.clone(), doc_id.clone()));
-                self.last_seen_view_sv = pv
-                    .document()
-                    .workspace
-                    .page(&doc_id)
-                    .and_then(|page| page.encode_state_vector_v1().ok())
-                    .unwrap_or_default();
-            }
-            self.last_doc_rev = doc_rev;
-            cx.notify();
-        }
         self.syncing.set(false);
-        res
+        let inserted = inserted?;
+        let pv = editor.read(cx);
+        if let Some(bytes) = media.cache {
+            let record = &media.record;
+            state
+                .active_workspace_mut()
+                .put_local_blob(&record.key, &record.mime_type, bytes);
+        }
+        self.synced_crdt_rev = sync_playground_edits_back(state, &doc_id, pv);
+        self.last_seen_view_sv = state_vector(pv, &doc_id);
+        self.last_doc_rev = pv.doc_rev();
+        cx.notify();
+        Some(inserted)
     }
 }
 
-/// Insert a local image or attachment directly through `PlaygroundView`'s real `PageDocSession`
-/// so it is rendered immediately and reverted by a single `undo()`.
-///
-/// Dynamically resolves the first page-visible Note under the page root (creating one if absent)
-/// rather than hardcoding a fixed note id.
-pub(super) fn ingest_media_into_playground(
-    pv: &mut PlaygroundView,
-    doc_id: &str,
-    input: &PickedMediaInput,
-    block_id: &str,
-    now_ms: i64,
-    cx: &mut Context<PlaygroundView>,
-) -> Option<affine_client::InsertedMediaBlock> {
-    let mut inserted = None;
-    pv.edit_document(cx, |doc_state| {
-        if let Some(page) = doc_state.workspace.page_mut(doc_id) {
-            let parent_note_id = page
-                .read_page_snapshot()
-                .ok()
-                .and_then(|snap| {
-                    snap.root.as_ref().and_then(|root| {
-                        root.children
-                            .iter()
-                            .find(|n| n.is_page_visible_note())
-                            .map(|n| n.id.clone())
-                    })
-                })
-                .or_else(|| {
-                    let root_id = page
-                        .read_page_snapshot()
-                        .ok()
-                        .and_then(|snap| snap.root.as_ref().map(|r| r.id.clone()))?;
-                    let fallback_note_id = format!("note-{now_ms}");
-                    page.add_block(
-                        &fallback_note_id,
-                        BlockSpec::Note { xywh: None },
-                        Some(&root_id),
-                        None,
-                        now_ms.max(0) as u64,
-                    )
-                    .ok()?;
-                    Some(fallback_note_id)
-                });
-            if let Some(parent_id) = parent_note_id
-                && let Ok(res) =
-                    ingest_media_into_doc_session(page, input, &parent_id, None, block_id, now_ms)
-            {
-                if matches!(res.blob.kind, PickedMediaKind::Image) && !input.bytes.is_empty() {
-                    doc_state
-                        .blobs
-                        .insert(res.blob.key.clone(), Arc::new(input.bytes.clone()));
+fn state_vector(pv: &PlaygroundView, doc_id: &str) -> Vec<u8> {
+    let page = pv.document().workspace.page(doc_id);
+    page.and_then(|page| page.encode_state_vector_v1().ok())
+        .unwrap_or_default()
+}
+
+pub(super) struct PreparedMedia {
+    pub(super) record: IngestedBlobRecord,
+    pub(super) cache: Option<Arc<Vec<u8>>>,
+    pub(super) caption: String,
+}
+
+impl PreparedMedia {
+    fn insert_block(
+        &self,
+        page: &mut PageDocSession,
+        block_id: &str,
+    ) -> Option<InsertedMediaBlock> {
+        let record = &self.record;
+        let snapshot = page.read_page_snapshot().ok()?;
+        let root = snapshot.root.as_ref()?;
+        let children = &root.children;
+        let note = children.iter().find(|node| node.is_page_visible_note());
+        let note_id = note
+            .map(|node| node.id.clone())
+            .unwrap_or_else(|| format!("note-{}", record.created_at_ms));
+        let spec = match record.kind {
+            PickedMediaKind::Image => {
+                let (width, height) = record.dimensions?;
+                BlockSpec::Image {
+                    source_id: record.key.clone(),
+                    caption: self.caption.clone(),
+                    width: f64::from(width),
+                    height: f64::from(height),
+                    xywh: None,
                 }
-                inserted = Some(res);
             }
-        }
-    });
-    inserted
+            PickedMediaKind::Attachment => BlockSpec::Attachment {
+                name: record.filename.clone(),
+                size: record.byte_size as i64,
+                mime_type: record.mime_type.clone(),
+                source_id: record.key.clone(),
+                caption: self.caption.clone(),
+                embed: false,
+            },
+        };
+        let now = record.created_at_ms.max(0) as u64;
+        let root_id = root.id.as_str();
+        let commit = page
+            .structural_edit(now, |page| {
+                if note.is_none() {
+                    let note = BlockSpec::Note { xywh: None };
+                    page.add_block(&note_id, note, Some(root_id), None, now)?;
+                }
+                page.add_block(block_id, spec, Some(&note_id), None, now)?;
+                Ok(())
+            })
+            .ok()?;
+        Some(InsertedMediaBlock {
+            block_id: block_id.to_owned(),
+            parent_id: note_id,
+            blob: record.clone(),
+            update_v1: commit
+                .map(|commit| commit.update)
+                .unwrap_or_else(|| page.encode_update_v1().unwrap_or_default()),
+        })
+    }
 }
 
 #[cfg(test)]

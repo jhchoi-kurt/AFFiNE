@@ -108,13 +108,24 @@ impl LocalWorkspaceCopySource {
             );
         }
         self.docs = next_docs;
-        let blobs = ws
-            .local_blobs
-            .iter()
-            .chain(stored.map(|s| &s.blobs).into_iter().flatten());
-        for (key, blob) in blobs {
-            self.blobs.insert(key.clone(), blob.clone());
+        let stored_blobs = stored.map(|snapshot| &snapshot.blobs);
+        for (key, blob) in &ws.local_blobs {
+            if stored_blobs.is_none_or(|blobs| !blobs.contains_key(key)) {
+                self.blobs.insert(
+                    key.clone(),
+                    SourceBlob {
+                        mime: blob.mime.clone(),
+                        bytes: blob.bytes.as_ref().clone(),
+                    },
+                );
+            }
         }
+        self.blobs.extend(
+            stored_blobs
+                .into_iter()
+                .flatten()
+                .map(|(key, blob)| (key.clone(), blob.clone())),
+        );
     }
 
     /// Blob keys that an image or attachment of a copied page refers to but that the source
