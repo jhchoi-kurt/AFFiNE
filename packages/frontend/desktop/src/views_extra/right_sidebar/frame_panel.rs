@@ -139,6 +139,7 @@ impl PanelState {
                             utc_offset_at: None,
                             editing_selection: None,
                             local_collapsed: None,
+                            default_code_line_numbers: None,
                         },
                         window,
                     ),

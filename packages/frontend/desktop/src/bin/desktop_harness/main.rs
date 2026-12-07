@@ -18,6 +18,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 mod cloud_fixture;
 mod collab_gallery;
 mod collab_gallery_ports;
+mod settings_gallery;
 
 use affine_client::remote::RemoteError;
 use affine_desktop::{
@@ -753,6 +754,10 @@ fn main() -> Result<()> {
         "collab-gallery" => collab_gallery::run_collab_gallery(PathBuf::from(
             args.next()
                 .context("collab-gallery needs an output directory")?,
+        )),
+        "settings-gallery" => settings_gallery::run_settings_gallery(PathBuf::from(
+            args.next()
+                .context("settings-gallery needs an output directory")?,
         )),
         "stress-sqlite" => {
             let mut db_path: Option<PathBuf> = None;

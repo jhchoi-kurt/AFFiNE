@@ -56,6 +56,7 @@ impl SettingsModal {
             let m = &view.collab.members;
             view.collab.has_members_port
                 && !m.is_busy()
+                && m.confirm.is_none()
                 && active_cloud.as_ref().is_some_and(|(scope, ws_id, _, _)| {
                     m.workspace.as_ref() != Some(&(scope.clone(), ws_id.clone()))
                 })

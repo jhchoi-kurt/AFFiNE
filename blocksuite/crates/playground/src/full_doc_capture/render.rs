@@ -113,6 +113,7 @@ fn canvas_input<'a>(
         utc_offset_at: None,
         editing_selection: None,
         local_collapsed: Some(&view.flow.local_collapsed),
+        default_code_line_numbers: view.default_code_line_numbers,
     }
 }
 
@@ -148,6 +149,7 @@ impl Content {
                         env_rev: view.env_rev,
                         direction: window.layout_direction(),
                         form_factor: view.form_factor,
+                        default_code_line_numbers: view.default_code_line_numbers,
                         utc_offset_minutes,
                         utc_offset_at: Some(&offset_at),
                     },

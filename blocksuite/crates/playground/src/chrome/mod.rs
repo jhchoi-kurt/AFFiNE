@@ -74,6 +74,7 @@ impl PlaygroundView {
             utc_offset_at: Some(&offset_at),
             editing_selection: None,
             local_collapsed: None,
+            default_code_line_numbers: self.default_code_line_numbers,
         };
         edgeless::prepare_edgeless_scene(state, &input, window)
     }
@@ -239,6 +240,10 @@ impl PlaygroundView {
         let find_bar = self.render_page_find(viewport_width, palette, window, cx);
         let slots = self.page_slot_elements(&layout, viewport, window, cx);
         surface
+            .snapshot_scroll_range(
+                point(px(0.0), px(paint_scroll_y)),
+                point(px(0.0), px(self.max_scroll)),
+            )
             .children(page_elements(&layout, marks, viewport, &paint))
             .children(self.page_find_highlights(&layout, viewport, &paint, palette))
             .children(local)
@@ -508,6 +513,7 @@ impl PlaygroundView {
                 utc_offset_at: Some(&offset_at),
                 editing_selection: None,
                 local_collapsed: Some(&self.flow.local_collapsed),
+                default_code_line_numbers: self.default_code_line_numbers,
             };
             let prepared =
                 edgeless::prepare_edgeless_scene(&mut self.edgeless, &prep_input, window);
@@ -567,6 +573,7 @@ impl PlaygroundView {
             utc_offset_at: Some(&offset_at),
             editing_selection,
             local_collapsed: Some(&self.flow.local_collapsed),
+            default_code_line_numbers: self.default_code_line_numbers,
         };
         self.edgeless.authoring.last_frame_now_ms = self.now_ms(cx);
         let layer = edgeless::build_edgeless_layer_prepared(

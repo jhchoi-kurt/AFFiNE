@@ -156,6 +156,18 @@ pub const fn code_line_number_default(form_factor: FormFactor) -> bool {
     matches!(form_factor, FormFactor::Desktop)
 }
 
+/// Effective default visibility of code block line numbers, honoring an explicit host setting
+/// before falling back to [`code_line_number_default`].
+pub const fn resolve_code_line_number_default(
+    default_override: Option<bool>,
+    form_factor: FormFactor,
+) -> bool {
+    match default_override {
+        Some(show) => show,
+        None => code_line_number_default(form_factor),
+    }
+}
+
 /// Vertical and horizontal padding `(pad_y, pad_x)` of a code block for `form_factor`.
 pub const fn code_padding_for_form_factor(form_factor: FormFactor) -> (f32, f32) {
     match form_factor {
@@ -740,6 +752,7 @@ mod tests {
             env_rev: 0,
             direction: Direction::Ltr,
             form_factor: FormFactor::Desktop,
+            default_code_line_numbers: None,
             utc_offset_minutes: 0,
             utc_offset_at: None,
         };

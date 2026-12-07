@@ -606,6 +606,7 @@ mod tests {
                     env_rev: 0,
                     direction,
                     form_factor: FormFactor::Desktop,
+                    default_code_line_numbers: None,
                     utc_offset_minutes: 0,
                     utc_offset_at: None,
                 };
@@ -625,6 +626,7 @@ mod tests {
                     scroll_y: 0.0,
                     direction,
                     form_factor: FormFactor::Desktop,
+                    default_code_line_numbers: None,
                     is_touch: false,
                     focused_code_block: None,
                     selected_image_block: None,

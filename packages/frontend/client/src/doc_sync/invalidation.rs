@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{DocSyncCoordinator, INVALIDATION_COALESCE_WINDOW_MS};
+use super::{DocSyncCoordinator, DocSyncPhase, INVALIDATION_COALESCE_WINDOW_MS};
 
 impl DocSyncCoordinator {
     /// Record a `space:broadcast-doc-invalidation` signal and schedule a coalesced 50 ms repair
@@ -40,6 +40,8 @@ impl DocSyncCoordinator {
 
     pub fn on_invalidation_repair_started(&mut self) {
         self.invalidation.in_flight = true;
+        self.invalidation.pending = false;
+        self.invalidation.scheduled_at_ms = None;
     }
 
     /// Process the peer inventory, returning document IDs whose server
@@ -78,5 +80,91 @@ impl DocSyncCoordinator {
         if self.invalidation.pending {
             self.schedule_invalidation_repair(now_ms);
         }
+    }
+
+    /// Reset sync tracking so known docs re-pull remote baselines while keeping pending pushes,
+    /// pending remote deletions, and any active in-flight `LoadingRemote` state intact.
+    pub fn reset_sync(&mut self) {
+        self.invalidation.pending = true;
+        for entry in self.entries.values_mut() {
+            if matches!(entry.phase, DocSyncPhase::PendingRemoteDelete { .. }) {
+                continue;
+            }
+            entry.remote_baseline_known = false;
+            entry.remote_ts = None;
+            if entry.load_in_flight {
+                entry.stale_reload_needed = true;
+            } else if matches!(
+                entry.phase,
+                DocSyncPhase::Synced
+                    | DocSyncPhase::MissingOnServer
+                    | DocSyncPhase::LoadingRemote { .. }
+            ) {
+                entry.phase = DocSyncPhase::Idle;
+            }
+            if entry.needs_push || !entry.in_flight_pushes.is_empty() {
+                entry.needs_reconcile_push = true;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_sync_clears_synced_baselines_while_preserving_pending_pushes_and_deletes() {
+        let mut coordinator = DocSyncCoordinator::new();
+        coordinator.on_doc_loaded("synced-doc", 100);
+        coordinator.on_doc_not_found("missing-doc", false);
+        let _ = coordinator.mark_local_write("dirty-doc");
+        coordinator.mark_permanently_deleted("deleted-doc");
+
+        coordinator.reset_sync();
+
+        assert!(coordinator.invalidation.pending);
+        let synced = coordinator.entry("synced-doc").expect("synced entry");
+        assert_eq!(synced.phase, DocSyncPhase::Idle);
+        assert!(!synced.remote_baseline_known);
+        let missing = coordinator.entry("missing-doc").expect("missing entry");
+        assert_eq!(missing.phase, DocSyncPhase::Idle);
+        let dirty = coordinator.entry("dirty-doc").expect("dirty entry");
+        assert!(dirty.needs_push);
+        assert!(dirty.needs_reconcile_push);
+        assert!(matches!(
+            coordinator.entry("deleted-doc").map(|e| &e.phase),
+            Some(DocSyncPhase::PendingRemoteDelete { .. })
+        ));
+    }
+
+    #[test]
+    fn reset_sync_preserves_in_flight_loading_remote_staged_deltas_and_converges() {
+        let mut coordinator = DocSyncCoordinator::new();
+        assert_eq!(coordinator.begin_remote_load("doc-remote"), Ok(true));
+        coordinator.mark_load_in_flight("doc-remote");
+        assert!(coordinator.stage_remote_delta_if_loading("doc-remote", &[1, 2, 3]));
+
+        coordinator.reset_sync();
+
+        assert!(coordinator.is_loading("doc-remote"));
+        assert!(coordinator.is_load_in_flight("doc-remote"));
+        assert!(
+            coordinator
+                .entry("doc-remote")
+                .is_some_and(|e| e.stale_reload_needed)
+        );
+        let staged = coordinator.on_doc_loaded("doc-remote", 500);
+        assert_eq!(staged, vec![vec![1, 2, 3]]);
+        assert!(coordinator.take_stale_reload_needed("doc-remote"));
+        assert!(!coordinator.is_load_in_flight("doc-remote"));
+        coordinator.mark_load_in_flight("doc-remote");
+        assert!(coordinator.on_doc_loaded("doc-remote", 600).is_empty());
+        assert!(coordinator.is_synced("doc-remote"));
+        assert!(
+            !coordinator
+                .entry("doc-remote")
+                .is_some_and(|e| e.stale_reload_needed)
+        );
     }
 }

@@ -329,6 +329,7 @@ impl FlowPass<'_> {
                     env_rev: self.input.env_rev,
                     direction: self.direction,
                     form_factor: self.input.form_factor,
+                    default_code_line_numbers: self.input.default_code_line_numbers,
                     utc_offset_minutes: self.input.utc_offset_minutes,
                     utc_offset_at: self.input.utc_offset_at,
                 };
@@ -806,6 +807,7 @@ mod tests {
                     env_rev: 1,
                     direction: ui::Direction::Ltr,
                     form_factor: crate::capabilities::FormFactor::Desktop,
+                    default_code_line_numbers: None,
                     utc_offset_minutes: 0,
                     utc_offset_at: None,
                 };

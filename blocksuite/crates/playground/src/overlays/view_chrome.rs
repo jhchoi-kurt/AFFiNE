@@ -74,6 +74,7 @@ impl PlaygroundView {
             ),
             direction,
             form_factor: self.form_factor,
+            default_code_line_numbers: self.default_code_line_numbers,
             is_touch: self.is_touch_host(),
             focused_code_block,
             selected_image_block,

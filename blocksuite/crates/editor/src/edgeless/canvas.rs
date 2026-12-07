@@ -653,6 +653,7 @@ pub(super) fn prepare_surface_block(
                 env_rev: input.env_rev,
                 direction: input.direction,
                 form_factor: input.form_factor,
+                default_code_line_numbers: input.default_code_line_numbers,
                 utc_offset_minutes: input.utc_offset_minutes,
                 utc_offset_at: input.utc_offset_at,
             };
@@ -790,6 +791,7 @@ pub struct EdgelessRenderInput<'a> {
     pub utc_offset_at: Option<&'a dyn Fn(i64) -> i32>,
     pub editing_selection: Option<(String, bool, DocumentSelection, DocPoint)>,
     pub local_collapsed: Option<&'a BTreeSet<String>>,
+    pub default_code_line_numbers: Option<bool>,
 }
 
 #[cfg(test)]

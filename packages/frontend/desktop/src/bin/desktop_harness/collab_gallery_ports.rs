@@ -140,7 +140,20 @@ impl SessionPort for GalleryCloud {
         Box::pin(async { Ok(()) })
     }
     fn sessions<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, Vec<SessionInfo>> {
-        Box::pin(async { Ok(Vec::new()) })
+        Box::pin(async {
+            Ok(vec![
+                SessionInfo {
+                    id: "sess-1".into(),
+                    device_name: Some("AFFiNE Desktop · macOS".into()),
+                    expires_at_ms: Some(1_798_000_000_000),
+                },
+                SessionInfo {
+                    id: "sess-2".into(),
+                    device_name: Some("Chrome 131 · Web".into()),
+                    expires_at_ms: Some(1_797_500_000_000),
+                },
+            ])
+        })
     }
 }
 
@@ -179,7 +192,12 @@ impl CatalogPort for GalleryCloud {
         })
     }
     fn quota<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, Quota> {
-        Box::pin(async { Err(RemoteError::ReadOnly) })
+        Box::pin(async {
+            Ok(Quota {
+                storage_used_bytes: 1_556_925_644,
+                storage_limit_bytes: Some(10_737_418_240),
+            })
+        })
     }
 }
 

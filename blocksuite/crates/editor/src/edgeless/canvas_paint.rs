@@ -911,6 +911,7 @@ mod tests {
                 utc_offset_at: None,
                 editing_selection: None,
                 local_collapsed: None,
+                default_code_line_numbers: None,
             };
             build_edgeless_layer(&mut state, &input, window, div().into_any_element(), None)
         }
@@ -1134,6 +1135,7 @@ mod tests {
                     utc_offset_at: None,
                     editing_selection: None,
                     local_collapsed: None,
+                    default_code_line_numbers: None,
                 },
                 window,
             ));

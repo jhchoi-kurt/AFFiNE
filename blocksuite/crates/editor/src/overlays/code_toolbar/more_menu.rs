@@ -7,7 +7,7 @@ use ui::{
 };
 
 use crate::{
-    block_flow::{FormFactor, code_line_number_default},
+    block_flow::{FormFactor, resolve_code_line_number_default},
     overlays::TOOLBAR_CHROME_RADIUS,
     theme::Palette,
 };
@@ -125,7 +125,12 @@ impl Overlays {
                 node.props
                     .get("prop:lineNumber")
                     .and_then(|v| v.as_bool())
-                    .unwrap_or(code_line_number_default(scene.form_factor)),
+                    .unwrap_or_else(|| {
+                        resolve_code_line_number_default(
+                            scene.default_code_line_numbers,
+                            scene.form_factor,
+                        )
+                    }),
             ),
             _ => return None,
         };

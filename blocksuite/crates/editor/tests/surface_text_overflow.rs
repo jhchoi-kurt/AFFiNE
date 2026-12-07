@@ -127,6 +127,7 @@ impl Render for Board {
             utc_offset_at: None,
             editing_selection: None,
             local_collapsed: None,
+            default_code_line_numbers: None,
         };
         let scene = prepare_edgeless_scene(&mut self.state, &input, window);
         build_edgeless_layer_prepared(&mut self.state, scene, &input, window, Vec::new(), true, [])

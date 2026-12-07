@@ -128,6 +128,7 @@ struct AccountState {
     access: AccountAccess,
     generation: Option<u64>,
     access_token: Option<String>,
+    session_id: Option<String>,
     sign_out_after_sync: bool,
     sign_out_after_local_copy: bool,
 }
@@ -186,11 +187,13 @@ impl AuthCoordinator {
                     access: AccountAccess::ReauthRequired,
                     generation: Some(record.generation),
                     access_token: None,
+                    session_id: None,
                     sign_out_after_sync: false,
                     sign_out_after_local_copy: false,
                 },
                 Ok(record) => {
                     let access_token = record.credential.access_token().map(str::to_string);
+                    let session_id = Some(record.session.id.clone());
                     effects.push(AuthEffect::ResumeSync {
                         scope: scope.clone(),
                         access_token: access_token.clone(),
@@ -199,6 +202,7 @@ impl AuthCoordinator {
                         access: AccountAccess::Active,
                         generation: Some(record.generation),
                         access_token,
+                        session_id,
                         sign_out_after_sync: false,
                         sign_out_after_local_copy: false,
                     }
@@ -207,6 +211,7 @@ impl AuthCoordinator {
                     access: AccountAccess::VaultLocked,
                     generation: None,
                     access_token: None,
+                    session_id: None,
                     sign_out_after_sync: false,
                     sign_out_after_local_copy: false,
                 },
@@ -248,6 +253,7 @@ impl AuthCoordinator {
             session_expired: false,
         };
         let access_token = record.credential.access_token().map(str::to_string);
+        let session_id = Some(record.session.id.clone());
         vault.compare_and_swap(expected, record).await?;
         self.accounts.insert(
             scope.clone(),
@@ -255,6 +261,7 @@ impl AuthCoordinator {
                 access: AccountAccess::Active,
                 generation: Some(generation),
                 access_token: access_token.clone(),
+                session_id,
                 sign_out_after_sync: false,
                 sign_out_after_local_copy: false,
             },
@@ -279,6 +286,12 @@ impl AuthCoordinator {
         self.accounts
             .get(scope)
             .and_then(|account| account.access_token.as_deref())
+    }
+
+    pub fn session_id(&self, scope: &AccountScope) -> Option<&str> {
+        self.accounts
+            .get(scope)
+            .and_then(|account| account.session_id.as_deref())
     }
 
     /// Refresh the session of `scope`. `observed_generation` is the generation whose credential
@@ -330,6 +343,7 @@ impl AuthCoordinator {
             return Err(AuthError::ScopeMismatch);
         }
         let generation = record.generation.saturating_add(1);
+        let session_id = Some(grant.session.id.clone());
         let next = AccountCredentials {
             generation,
             session: grant.session,
@@ -351,12 +365,14 @@ impl AuthCoordinator {
             access: AccountAccess::Active,
             generation: None,
             access_token: None,
+            session_id: None,
             sign_out_after_sync: false,
             sign_out_after_local_copy: false,
         });
         account.access = AccountAccess::Active;
         account.generation = Some(generation);
         account.access_token = access_token.clone();
+        account.session_id = session_id;
         Ok(RefreshOutcome::Refreshed {
             generation,
             access_token,
@@ -432,17 +448,20 @@ impl AuthCoordinator {
                     access: AccountAccess::ReauthRequired,
                     generation: None,
                     access_token: None,
+                    session_id: None,
                     sign_out_after_sync: false,
                     sign_out_after_local_copy: false,
                 });
             account.generation = Some(record.generation);
             account.access_token = None;
+            account.session_id = None;
             if account.access != AccountAccess::Sealed {
                 account.access = AccountAccess::ReauthRequired;
             }
             return Err(RemoteError::SessionExpired.into());
         }
         let access_token = record.credential.access_token().map(str::to_string);
+        let session_id = Some(record.session.id.clone());
         let account = self
             .accounts
             .entry(record.scope.clone())
@@ -450,11 +469,13 @@ impl AuthCoordinator {
                 access: AccountAccess::Active,
                 generation: None,
                 access_token: None,
+                session_id: None,
                 sign_out_after_sync: false,
                 sign_out_after_local_copy: false,
             });
         account.generation = Some(record.generation);
         account.access_token = access_token.clone();
+        account.session_id = session_id;
         if account.access != AccountAccess::Sealed {
             account.access = AccountAccess::Active;
         }

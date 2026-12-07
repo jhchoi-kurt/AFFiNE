@@ -2,7 +2,9 @@
 
 mod about_page;
 mod account_page;
+mod account_security;
 mod controls;
+mod editor_page;
 #[cfg(not(target_arch = "wasm32"))]
 mod file_save;
 mod font_size;
@@ -14,11 +16,15 @@ mod navigation;
 mod pages;
 mod properties_page;
 mod property_row;
+mod shortcuts_page;
 mod storage_page;
 mod template_picker;
 mod text_input;
 mod workspace_pages;
 mod workspace_profile;
+
+#[cfg(test)]
+mod settings_controls_tests;
 
 use affine_store::directory::DocMode;
 use ui::{
@@ -147,15 +153,29 @@ impl RenderOnce for SettingsModal {
         let close_down = close_focus.clone();
         let close_key_shell = shell.clone();
         let delete_prompt = workspace_pages::DeleteWorkspacePrompt::keyed(window, app);
+        let revoke_prompt = account_security::RevokeSessionPrompt::keyed(window, app);
         let lang_menu = language::menu_state(window, app);
         let tpl_menu = template_picker::menu_state(window, app);
+        let date_menu = editor_page::date_format_menu_state(window, app);
         let tab_delete_prompt = delete_prompt.clone();
+        let tab_revoke_prompt = revoke_prompt.clone();
         let key_delete_prompt = delete_prompt.clone();
+        let key_revoke_prompt = revoke_prompt.clone();
         let key_lang_menu = lang_menu.clone();
         let key_tpl_menu = tpl_menu.clone();
+        let key_date_menu = date_menu.clone();
         let esc_shell = shell.clone();
         let delete_overlay = workspace_pages::render_delete_confirm_overlay(
             &delete_prompt,
+            &selection,
+            &self.shell,
+            palette,
+            mode,
+            window,
+            app,
+        );
+        let revoke_overlay = account_security::render_revoke_session_overlay(
+            &revoke_prompt,
             &self.shell,
             palette,
             mode,
@@ -176,6 +196,7 @@ impl RenderOnce for SettingsModal {
                     && !m.alt
                     && !m.platform
                     && !tab_delete_prompt.read(app).open
+                    && tab_revoke_prompt.read(app).target.is_none()
                     && stops.step(m.shift, window, app)
                 {
                     window.prevent_default();
@@ -190,8 +211,15 @@ impl RenderOnce for SettingsModal {
                             window,
                             app,
                         );
+                    } else if key_revoke_prompt.read(app).target.is_some() {
+                        account_security::RevokeSessionPrompt::close(
+                            &key_revoke_prompt,
+                            window,
+                            app,
+                        );
                     } else if !template_picker::close_if_open(&key_tpl_menu, app)
                         && !language::close_if_open(&key_lang_menu, app)
+                        && !editor_page::close_date_format_if_open(&key_date_menu, app)
                         && !workspace_profile::close_avatar_picker(&avatar_picker, window, app)
                     {
                         let _ = esc_shell.update(app, |view, cx| view.dismiss_modal(window, cx));
@@ -235,6 +263,7 @@ impl RenderOnce for SettingsModal {
                 .child(nav)
                 .child(pane)
                 .children(delete_overlay)
+                .children(revoke_overlay)
                 .child(
                     button("desktop.settings.close")
                         .track_focus(&close_focus)
@@ -377,7 +406,7 @@ impl WorkspaceSummary {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{path::Path, rc::Rc};
 
     use ui::{
         AppContext, Application, ApplicationHandle, Bounds, Context, HeadlessPlatform,
@@ -390,14 +419,15 @@ mod tests {
 
     use super::*;
 
-    struct Session {
-        app: ApplicationHandle,
-        window: HeadlessWindow,
-        handle: WindowHandle<DesktopShellView>,
+    pub(super) struct Session {
+        pub(super) platform: Rc<HeadlessPlatform>,
+        pub(super) app: ApplicationHandle,
+        pub(super) window: HeadlessWindow,
+        pub(super) handle: WindowHandle<DesktopShellView>,
     }
 
     impl Session {
-        fn new(width: u32, height: u32, theme: ThemeMode) -> Self {
+        pub(super) fn new(width: u32, height: u32, theme: ThemeMode) -> Self {
             let platform = HeadlessPlatform::new(width, height, 1.0);
             let app = Application::with_platform(platform.clone()).run_embedded(|_| {});
             let handle = app.update(|cx| {
@@ -428,13 +458,19 @@ mod tests {
                 .expect("headless window");
             window.request_frame();
             Self {
+                platform,
                 app,
                 window,
                 handle,
             }
         }
 
-        fn shell<T>(
+        pub(super) fn run_until_parked(&self) {
+            self.platform.run_until_parked();
+            self.window.request_frame();
+        }
+
+        pub(super) fn shell<T>(
             &self,
             f: impl FnOnce(&mut DesktopShellView, &mut Window, &mut Context<DesktopShellView>) -> T,
         ) -> T {
@@ -442,7 +478,7 @@ mod tests {
                 .update(|cx| self.handle.update(cx, f).expect("desktop view"))
         }
 
-        fn bounds(&self, id: &str) -> Bounds<Pixels> {
+        pub(super) fn bounds(&self, id: &str) -> Bounds<Pixels> {
             self.shell(|_, window, _| {
                 let bounds = window.frame_snapshot().elements[id].bounds;
                 Bounds::new(
@@ -452,16 +488,16 @@ mod tests {
             })
         }
 
-        fn click(&self, id: &str) {
+        pub(super) fn click(&self, id: &str) {
             self.click_point(self.bounds(id).center());
         }
 
-        fn click_point(&self, at: Point<Pixels>) {
+        pub(super) fn click_point(&self, at: Point<Pixels>) {
             self.window.simulate_click(at);
             self.window.request_frame();
         }
 
-        fn press_key(&self, name: &'static str) -> bool {
+        pub(super) fn press_key(&self, name: &'static str) -> bool {
             let consumed = self.app.update(|cx| {
                 ui::AnyWindowHandle::from(self.handle)
                     .update(cx, |_, window, cx| {
@@ -1410,6 +1446,7 @@ mod tests {
         let (platform, app_handle, handle, window) =
             crate::editor_host::tests::open_test_shell(state, 1280, 800);
         let session = Session {
+            platform: platform.clone(),
             app: app_handle,
             window,
             handle,

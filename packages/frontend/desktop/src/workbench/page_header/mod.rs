@@ -43,6 +43,7 @@ pub(crate) struct PanePageHeader {
     pub(crate) template_banner: Option<AnyElement>,
     pub(crate) above_title: Option<PageSlot>,
     pub(crate) below_title: Option<PageSlot>,
+    pub(crate) page_footer: Option<PageSlot>,
 }
 
 /// The pane and document that a header element belongs to.

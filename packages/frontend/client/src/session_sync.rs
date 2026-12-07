@@ -106,6 +106,45 @@ impl WorkspaceSession {
         self.update_peer_credentials(host, url, now_ms)
     }
 
+    /// Reset per-document sync state and re-request remote inventory and incremental loads for the
+    /// workspace root, userdata tables, and open documents.
+    pub fn reset_sync(&mut self, doc_ids: &[String], now_ms: i64) -> ClientResult<()> {
+        if self.sync_scope.is_none() {
+            return Ok(());
+        }
+        self.doc_sync.reset_sync();
+        if let Some(peer) = &mut self.sync
+            && peer.state() == PeerSyncState::Ready
+        {
+            if peer.request_inventory(now_ms).is_ok() {
+                self.doc_sync.on_invalidation_repair_started();
+            } else {
+                self.doc_sync.on_doc_invalidated(now_ms);
+            }
+        } else {
+            return Ok(());
+        }
+        let root_id = self.space_id.clone();
+        self.ensure_loaded_doc_synced(&root_id, now_ms);
+        for table in affine_store::workspace_db::WORKSPACE_DB_TABLE_NAMES
+            .iter()
+            .map(|&t| affine_store::workspace_db::TableDocId::Db(t))
+            .chain([affine_store::workspace_db::TableDocId::Userdata(
+                affine_store::workspace_db::UserdataTableName::Favorite,
+            )])
+        {
+            let table_id = table.local_doc_id(&self.user_id);
+            self.ensure_loaded_doc_synced(&table_id, now_ms);
+        }
+        if let Some(active) = self.active_doc_id.clone() {
+            self.ensure_loaded_doc_synced(&active, now_ms);
+        }
+        for doc_id in doc_ids {
+            self.ensure_loaded_doc_synced(doc_id, now_ms);
+        }
+        Ok(())
+    }
+
     fn update_peer_credentials(
         &mut self,
         host: &mut dyn HostBridge,

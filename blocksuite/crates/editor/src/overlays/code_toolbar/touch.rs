@@ -7,7 +7,7 @@ use ui::{
 };
 
 use crate::{
-    block_flow::{CodePreviewKind, FlowRect, FormFactor, code_line_number_default},
+    block_flow::{CodePreviewKind, FlowRect, FormFactor, resolve_code_line_number_default},
     theme::{Palette, TYPOGRAPHY},
 };
 
@@ -64,7 +64,12 @@ impl Overlays {
                 node.props
                     .get("prop:lineNumber")
                     .and_then(|v| v.as_bool())
-                    .unwrap_or(code_line_number_default(scene.form_factor)),
+                    .unwrap_or_else(|| {
+                        resolve_code_line_number_default(
+                            scene.default_code_line_numbers,
+                            scene.form_factor,
+                        )
+                    }),
                 node.props
                     .get("prop:collapsed")
                     .and_then(|v| v.as_bool())

@@ -4,9 +4,11 @@
 mod calendar_clock;
 #[cfg(not(target_family = "wasm"))]
 mod connected_workspace;
+pub(crate) mod editor_prefs;
 mod interaction;
 mod keys;
 mod local_workspace;
+pub(crate) mod page_footer;
 pub(crate) mod page_header;
 pub(crate) mod preferences;
 mod registry;
@@ -23,26 +25,8 @@ pub use registry::LOCAL_REGISTRY_WORKSPACE_ID;
 use blocksuite_editor::inline_input::Utf16ImeBuffer;
 pub(crate) use interaction::backdrop;
 use interaction::{ResizeDrag, ResizeTarget, pointer_capture};
+pub(crate) use page_footer::{show_sync_reset_toast, show_workspace_move_complete};
 pub(crate) use search_input::search_input_handler;
-
-pub(crate) fn show_workspace_move_complete(cx: &mut Context<DesktopShellView>) {
-    search_input::show_shell_toast("Workspace is now on AFFiNE Cloud", cx);
-}
-
-impl DesktopShellView {
-    pub(crate) fn show_copied_link_toast(cx: &mut Context<Self>) {
-        search_input::show_shell_toast("Copied link to clipboard", cx);
-    }
-
-    pub(crate) fn set_modal_focus(
-        &mut self,
-        modal: Option<FocusHandle>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.update_shell_focus(modal, window, cx);
-    }
-}
 use topbar::{
     APP_TABS_HEIGHT, HEADER_HEIGHT, HeaderOverlay, HeaderPosition, SPLIT_BREAKPOINT, ThreePaneDrag,
     TitleEdit, render_app_tabs, render_detail_header, render_header_overlay, render_split_dividers,
@@ -112,6 +96,8 @@ pub struct DesktopShellView {
     pub(crate) page_header_overlay: Option<page_header::PageHeaderOverlay>,
     locked_panes: std::collections::BTreeSet<(String, crate::split_view::PaneId, u64, String)>,
     page_header_expanded: page_header::OpenPropertiesTables,
+    pub(crate) page_footer_expanded: std::collections::BTreeSet<(String, String)>,
+    pub(crate) page_footer_cache: std::cell::RefCell<page_footer::PageFooterCache>,
     title_edit: Option<TitleEdit>,
     three_pane_drag: Option<ThreePaneDrag>,
     #[cfg(target_arch = "wasm32")]
@@ -175,6 +161,8 @@ impl DesktopShellView {
             page_header_overlay: None,
             locked_panes: std::collections::BTreeSet::new(),
             page_header_expanded: page_header::OpenPropertiesTables::new(),
+            page_footer_expanded: std::collections::BTreeSet::new(),
+            page_footer_cache: std::cell::RefCell::default(),
             title_edit: None,
             three_pane_drag: None,
             #[cfg(target_arch = "wasm32")]
@@ -309,8 +297,7 @@ impl Render for DesktopShellView {
                 .sync_focused_pane(self.state.split.active().id, window, cx);
             self.editor_host.begin_html_embed_frame();
 
-            self.editor_host
-                .sync_editor_font(self.state.editor_font, cx);
+            self.editor_host.sync_editor_settings(&self.state, cx);
         }
         let palette = palette_for(self.state.theme);
         let mut root = div()

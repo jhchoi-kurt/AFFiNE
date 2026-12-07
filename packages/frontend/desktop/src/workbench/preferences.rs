@@ -41,7 +41,7 @@ impl SidebarPrefs {
 /// The JSON preference file of the native desktop app. Each value has its own key, so a
 /// write keeps the keys that it does not change.
 #[cfg(not(target_arch = "wasm32"))]
-mod prefs_file {
+pub(super) mod prefs_file {
     use std::path::Path;
 
     use serde_json::{Map, Value};
@@ -51,7 +51,7 @@ mod prefs_file {
     pub(super) const SHOW_LINKED_DOC: &str = "show_linked_doc_in_sidebar";
 
     /// The preferences of `path`. A missing, unreadable, or corrupt file reads as empty.
-    pub(super) fn read(path: &Path) -> Map<String, Value> {
+    pub(in crate::workbench) fn read(path: &Path) -> Map<String, Value> {
         match std::fs::read(path).map(|raw| serde_json::from_slice(&raw)) {
             Ok(Ok(Value::Object(prefs))) => prefs,
             _ => Map::new(),
@@ -60,7 +60,7 @@ mod prefs_file {
 
     /// Sets `entries` in the preferences of `path` and tells whether the file has them. A
     /// complete new file replaces the old file in one rename.
-    pub(super) fn write(path: &Path, entries: &[(&str, Value)]) -> bool {
+    pub(in crate::workbench) fn write(path: &Path, entries: &[(&str, Value)]) -> bool {
         let mut prefs = read(path);
         for (key, value) in entries {
             prefs.insert((*key).to_owned(), value.clone());

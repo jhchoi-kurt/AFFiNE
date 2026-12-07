@@ -1,5 +1,6 @@
 //! Desktop account, workspace, and collaboration state.
 
+mod account_ops;
 pub(crate) mod chrome;
 pub mod collab;
 pub(crate) mod comments;
@@ -28,6 +29,7 @@ pub(crate) mod view;
 pub mod web;
 pub mod web_replica;
 
+pub use account_ops::AccountSecurityState;
 pub use collab::{
     DesktopCollabPorts, DesktopCollabState, DesktopCopyBlobs, DesktopLocalCopyHost,
     HistoryModalState, HistoryTab, InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice,
@@ -97,6 +99,8 @@ pub struct DesktopCloudState {
     pub(crate) native: bool,
     pub(crate) servers: Vec<ServerEntry>,
     pub(crate) accounts: BTreeMap<AccountScope, DesktopCloudAccount>,
+    pub(crate) account_security: BTreeMap<AccountScope, AccountSecurityState>,
+    pub(crate) session_ids: BTreeMap<AccountScope, String>,
     pub(crate) access: BTreeMap<AccountScope, AccountAccess>,
     pub(crate) auth_generations: BTreeMap<AccountScope, u64>,
     pub(crate) workspace_access: BTreeMap<(AccountScope, String), AccountAccess>,

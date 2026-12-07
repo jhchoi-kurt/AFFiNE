@@ -306,8 +306,12 @@ impl FlowPass<'_> {
         let code_style = InlineStyle::new(FONT_CODE, font_size, 400.0, self.palette.text_primary);
         let number_style =
             InlineStyle::new(FONT_SANS, font_size, 400.0, self.palette.text_secondary);
-        let show_line_numbers =
-            explicit_line_number.unwrap_or(super::code_line_number_default(self.input.form_factor));
+        let show_line_numbers = explicit_line_number.unwrap_or_else(|| {
+            super::resolve_code_line_number_default(
+                self.input.default_code_line_numbers,
+                self.input.form_factor,
+            )
+        });
         let code_x = if show_line_numbers {
             pad_x + CODE_GUTTER
         } else {
@@ -801,6 +805,7 @@ mod tests {
                             env_rev: 0,
                             direction: Direction::Ltr,
                             form_factor: FormFactor::Desktop,
+                            default_code_line_numbers: None,
                             utc_offset_minutes: 0,
                             utc_offset_at: None,
                         };

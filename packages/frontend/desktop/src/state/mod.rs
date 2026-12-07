@@ -20,9 +20,11 @@ use crate::{
 
 mod calendar;
 mod doc_width;
+mod editor_settings;
 mod peek;
 
 pub(crate) use calendar::parse_day;
+pub use editor_settings::{EditorSettings, NewDocDateTitleFormat};
 
 /// Active tab of the right inspector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +120,7 @@ pub struct DesktopAppState {
     pub(crate) prefs_path: Option<std::path::PathBuf>,
     pub default_doc_mode: DocMode,
     pub editor_font: EditorFontPreferences,
+    pub editor_settings: EditorSettings,
     pub today_date: String,
     pub logical_clock_ms: i64,
     pub store: DesktopDocStore,
@@ -277,6 +280,8 @@ impl DesktopAppState {
         };
         let display_language =
             crate::workbench::preferences::load_language_from(prefs_path.as_deref());
+        let editor_settings =
+            crate::workbench::editor_prefs::load_editor_settings_from(prefs_path.as_deref());
 
         Self {
             theme,
@@ -286,6 +291,7 @@ impl DesktopAppState {
             prefs_path,
             default_doc_mode: DocMode::Page,
             editor_font: EditorFontPreferences::default(),
+            editor_settings,
             today_date: today_date.to_string(),
             logical_clock_ms: 1_764_301_000,
             store,
@@ -343,9 +349,11 @@ impl DesktopAppState {
         }
     }
 
-    /// Bind an explicit JSON preferences file path and reload `display_language` from it.
+    /// Bind an explicit JSON preferences file path and reload persisted preferences from it.
     pub fn bind_prefs_path(&mut self, path: std::path::PathBuf) {
         self.display_language = crate::workbench::preferences::load_language_from(Some(&path));
+        self.editor_settings =
+            crate::workbench::editor_prefs::load_editor_settings_from(Some(&path));
         self.prefs_path = Some(path);
     }
 
@@ -472,10 +480,7 @@ impl DesktopAppState {
             return String::new();
         }
         let now = self.tick_ms();
-        let title = match mode {
-            DocMode::Page => String::new(),
-            DocMode::Edgeless => format!("Untitled Board {}", self.store.docs.len() + 1),
-        };
+        let title = self.resolve_new_doc_title(mode);
         let id = self.store.create_doc(title, mode, None, now);
         if !id.is_empty() {
             self.open_doc_in_active_pane(&id);

@@ -9,7 +9,7 @@ use ui::{AnyElement, App, Context, MouseButton, Window, canvas, div, prelude::*,
 
 use crate::{
     PlaygroundView,
-    block_flow::{FlowLayout, FlowRect, PageViewport, TITLE_PADDING_Y},
+    block_flow::{BOTTOM_PADDING, FlowLayout, FlowRect, PageViewport, TITLE_PADDING_Y},
 };
 
 type RenderSlot = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -79,6 +79,7 @@ impl SlotState {
 pub(crate) struct PageSlotHeights {
     above_title: f32,
     below_title: f32,
+    below_blocks: f32,
 }
 
 impl PageSlotHeights {
@@ -93,7 +94,7 @@ impl PageSlotHeights {
                 block.y += self.below_title;
             }
         }
-        layout.height += self.above_title + self.below_title;
+        layout.height += self.above_title + self.below_title + self.below_blocks;
     }
 }
 
@@ -101,6 +102,7 @@ impl PageSlotHeights {
 pub(crate) struct PageSlots {
     above_title: SlotState,
     below_title: SlotState,
+    below_blocks: SlotState,
 }
 
 impl PageSlots {
@@ -108,6 +110,7 @@ impl PageSlots {
         PageSlotHeights {
             above_title: self.above_title.height(),
             below_title: self.below_title.height(),
+            below_blocks: self.below_blocks.height(),
         }
     }
 }
@@ -118,6 +121,11 @@ impl PlaygroundView {
     pub fn set_page_slots(&mut self, above_title: Option<PageSlot>, below_title: Option<PageSlot>) {
         self.page_slots.above_title.slot = above_title;
         self.page_slots.below_title.slot = below_title;
+    }
+
+    /// Set the host element placed below the page body blocks above the bottom padding.
+    pub fn set_page_footer_slot(&mut self, below_blocks: Option<PageSlot>) {
+        self.page_slots.below_blocks.slot = below_blocks;
     }
 
     pub(crate) fn page_slot_elements(
@@ -131,6 +139,8 @@ impl PlaygroundView {
             return Vec::new();
         };
         let heights = self.page_slots.heights(layout.width);
+        let below_blocks_y = (layout.height - BOTTOM_PADDING - heights.below_blocks)
+            .max(title.rect().bottom() + TITLE_PADDING_Y + heights.below_title);
         [
             (
                 &self.page_slots.above_title,
@@ -141,6 +151,11 @@ impl PlaygroundView {
                 &self.page_slots.below_title,
                 title.rect().bottom() + TITLE_PADDING_Y,
                 heights.below_title,
+            ),
+            (
+                &self.page_slots.below_blocks,
+                below_blocks_y,
+                heights.below_blocks,
             ),
         ]
         .into_iter()

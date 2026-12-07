@@ -65,6 +65,7 @@ struct LayoutEnvironment {
     preview_rev: u64,
     is_rtl: bool,
     form_factor: FormFactor,
+    default_code_line_numbers: Option<bool>,
     utc_offset_minutes: i32,
     local_day: i64,
 }
@@ -543,6 +544,7 @@ impl PlaygroundView {
                 preview_rev,
                 is_rtl,
                 form_factor: self.form_factor,
+                default_code_line_numbers: self.default_code_line_numbers,
                 utc_offset_minutes,
                 local_day,
             },
@@ -575,6 +577,7 @@ impl PlaygroundView {
             env_rev: self.env_rev,
             direction: window.layout_direction(),
             form_factor: self.form_factor,
+            default_code_line_numbers: self.default_code_line_numbers,
             utc_offset_minutes,
             utc_offset_at: Some(&offset_at),
         };

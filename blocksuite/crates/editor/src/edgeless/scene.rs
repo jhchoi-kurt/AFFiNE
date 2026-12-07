@@ -149,6 +149,7 @@ pub fn prepare_edgeless_scene(
                                 env_rev: input.env_rev,
                                 direction: input.direction,
                                 form_factor: input.form_factor,
+                                default_code_line_numbers: input.default_code_line_numbers,
                                 utc_offset_minutes: input.utc_offset_minutes,
                                 utc_offset_at: input.utc_offset_at,
                             };
@@ -278,6 +279,7 @@ pub fn prepare_edgeless_scene(
                                         env_rev: input.env_rev,
                                         direction,
                                         form_factor: input.form_factor,
+                                        default_code_line_numbers: input.default_code_line_numbers,
                                         utc_offset_minutes: input.utc_offset_minutes,
                                         utc_offset_at: input.utc_offset_at,
                                     };
@@ -918,6 +920,7 @@ mod tests {
                     utc_offset_at: None,
                     editing_selection: None,
                     local_collapsed: None,
+                    default_code_line_numbers: None,
                 };
                 prepare_edgeless_scene(&mut state, &input, window);
                 let frame_info = state

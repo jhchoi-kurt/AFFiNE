@@ -33,6 +33,23 @@ impl PlaygroundView {
             cx.notify();
         }
     }
+
+    pub fn default_code_line_numbers(&self) -> bool {
+        crate::block_flow::resolve_code_line_number_default(
+            self.default_code_line_numbers,
+            self.form_factor,
+        )
+    }
+
+    pub fn set_default_code_line_numbers(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.default_code_line_numbers != Some(show) {
+            self.default_code_line_numbers = Some(show);
+            self.layout = None;
+            self.edgeless.clear_flow_caches();
+            self.images.discard_dirty_tracking();
+            cx.notify();
+        }
+    }
 }
 
 #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
@@ -315,5 +332,88 @@ mod tests {
         for (i, a) in equal_size_images.iter().enumerate() {
             assert!(equal_size_images[i + 1..].iter().all(|b| a != b));
         }
+    }
+
+    #[test]
+    fn edgeless_note_code_line_numbers_follow_default_setting_toggle() {
+        let mut state = DocState::new("edgeless-code-ln", 47).unwrap();
+        state
+            .workspace
+            .create_page(HOME_PAGE_ID, "Edgeless code", 1)
+            .unwrap();
+        let page = state.workspace.ensure_page(HOME_PAGE_ID).unwrap();
+        for (id, parent, block) in [
+            (
+                "root",
+                None,
+                BlockSpec::Page {
+                    title: "Edgeless code".into(),
+                },
+            ),
+            (
+                "note",
+                Some("root"),
+                BlockSpec::Note {
+                    xywh: Some("[0,0,450,240]".into()),
+                },
+            ),
+            (
+                "code-note",
+                Some("note"),
+                BlockSpec::Code {
+                    language: Some("rust".into()),
+                    text: "fn main() {}".into(),
+                    caption: String::new(),
+                },
+            ),
+        ] {
+            page.add_block(id, block, parent, None, 2).unwrap();
+        }
+        let platform = ui::HeadlessPlatform::new(1280, 800, 1.0);
+        let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |window, cx| {
+                    cx.new(|cx| {
+                        let mut view = PlaygroundView::new(cx);
+                        view.set_document(state, cx);
+                        view.set_mode(crate::PlaygroundMode::Edgeless, window, cx);
+                        view.set_default_code_line_numbers(true, cx);
+                        view
+                    })
+                })
+            })
+            .unwrap();
+        let hw = platform.windows().into_iter().next().unwrap();
+        hw.request_frame();
+
+        let code_text_x = |cx: &mut ui::App| {
+            win.read_with(cx, |view, _| {
+                view.edgeless
+                    .cached_note_layout("note")
+                    .as_ref()
+                    .and_then(|layout| layout.block("code-note"))
+                    .and_then(|b| b.body.text.as_ref().map(|t| t.x))
+                    .expect("edgeless note code layout")
+            })
+        };
+        let x_with_numbers = app.update(code_text_x).unwrap();
+
+        app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                view.set_default_code_line_numbers(false, cx);
+            })
+        })
+        .unwrap();
+        hw.request_frame();
+        let x_without_numbers = app.update(code_text_x).unwrap();
+
+        assert!(
+            (x_with_numbers - x_without_numbers - blocksuite_editor::block_flow::CODE_GUTTER).abs()
+                < 0.5,
+            "edgeless note code block must hide line numbers when default disabled ({x_with_numbers} -> {x_without_numbers})"
+        );
     }
 }

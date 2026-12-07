@@ -20,7 +20,7 @@ use affine_store::{AccountScope, CanonicalOrigin};
 
 use super::{
     DesktopCloudAccount, DesktopCloudState, DesktopCloudWorkspace, DesktopMigration,
-    DesktopReleaseChannel, valid_sign_in_email,
+    DesktopReleaseChannel, account_ops::services_mut, valid_sign_in_email,
 };
 
 /// Services supplied by the composition root. These ports carry domain types.
@@ -106,10 +106,10 @@ pub enum DesktopSignInAction {
 
 pub struct DesktopCloud {
     pub(crate) registry: ServerRegistry,
-    services: Rc<RefCell<Box<dyn DesktopCloudServices>>>,
+    pub(super) services: Rc<RefCell<Box<dyn DesktopCloudServices>>>,
     vault: Box<dyn CredentialVault>,
     pub(super) host: Box<dyn DesktopCloudHost>,
-    coordinator: AuthCoordinator,
+    pub(super) coordinator: AuthCoordinator,
     flow: Option<SignInFlow>,
     pub(crate) migration: Option<DesktopMigration>,
     required_scope: Option<AccountScope>,
@@ -185,6 +185,7 @@ impl DesktopCloud {
                     .map(|generation| (scope.clone(), generation))
             })
             .collect();
+        self.publish_account_security(state);
         state.workspace_access = self
             .accounts
             .iter()
@@ -699,14 +700,6 @@ impl DesktopCloud {
                 .retain(|workspace| workspace.id != workspace_id);
         }
     }
-}
-
-fn services_mut(
-    services: &mut Rc<RefCell<Box<dyn DesktopCloudServices>>>,
-) -> Result<&mut (dyn DesktopCloudServices + 'static), RemoteError> {
-    Rc::get_mut(services)
-        .map(|services| services.get_mut().as_mut())
-        .ok_or(RemoteError::TransientNetwork)
 }
 
 // Keep the shared flow's code, captcha and exchange handling. The desktop form

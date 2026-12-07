@@ -57,6 +57,7 @@ pub(crate) fn render_pane_content(
                 template_banner,
                 above_title,
                 below_title,
+                page_footer,
             } = page_header;
             let banner_height = if template_banner.is_some() {
                 TEMPLATE_BANNER_HEIGHT
@@ -95,6 +96,7 @@ pub(crate) fn render_pane_content(
             };
             entity.update(cx, |editor, cx| {
                 editor.set_page_slots(above_title, below_title);
+                editor.set_page_footer_slot(page_footer);
                 if readonly_changed {
                     editor.set_readonly_immediate(readonly, cx);
                 }

@@ -344,11 +344,21 @@ impl DesktopShellView {
             header.template_banner = Some(render_template_banner(&target, self, column, cx));
         }
         header.above_title = doc_icon::slot(&target, self, cx);
-        let (below_title, settled) = properties_table::slot(&target, self, cx);
+        let mut settled = true;
+        if self.state.editor_settings.display_doc_info {
+            let (below_title, header_settled) = properties_table::slot(&target, self, cx);
+            settled &= header_settled;
+            header.below_title = Some(below_title);
+        }
+        if !trashed && self.state.editor_settings.display_bi_directional_link {
+            let (footer, footer_settled) =
+                self.prepare_page_footer_slot(target.pane_idx, &target.doc_id, target.palette, cx);
+            settled &= footer_settled;
+            header.page_footer = footer;
+        }
         if !settled {
             window.request_animation_frame();
         }
-        header.below_title = Some(below_title);
         header
     }
 }

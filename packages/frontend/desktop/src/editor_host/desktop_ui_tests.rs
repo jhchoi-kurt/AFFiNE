@@ -385,8 +385,9 @@ fn settings_modal_keyboard_navigation_shows_focus_rings_and_configures_editor_fo
     desktop.key("end");
     desktop.assert_font(Serif, 24);
 
-    // Tab across Standard, Full width -> Close button, verify focus ring, and dismiss with Enter.
-    for _ in 0..3 {
+    // Tab across Auto-title, Code line numbers, Standard, Full width, Display doc info,
+    // Display bi-directional links -> Close button, verify focus ring, and dismiss with Enter.
+    for _ in 0..7 {
         desktop.key("tab");
     }
     desktop.inspect(|_, window, _| {
@@ -453,14 +454,16 @@ fn settings_modal_keyboard_navigation_shows_focus_rings_and_configures_editor_fo
 #[test]
 fn settings_modal_keyboard_tab_scrolls_offscreen_controls_into_view_on_short_windows() {
     let editor_stops = [
-        ("desktop.settings.mode.page", None),
-        ("desktop.settings.mode.edgeless", None),
-        ("desktop.settings.font.sans", None),
-        ("desktop.settings.font.serif", None),
-        ("desktop.settings.font.mono", None),
-        ("desktop.settings.font.size", Some(4.0)),
-        ("desktop.settings.page_width.standard", None),
-        ("desktop.settings.page_width.full", None),
+        ("desktop.settings.mode.page", None, true),
+        ("desktop.settings.mode.edgeless", None, true),
+        ("desktop.settings.font.sans", None, true),
+        ("desktop.settings.font.serif", None, true),
+        ("desktop.settings.font.mono", None, true),
+        ("desktop.settings.font.size", Some(4.0), true),
+        ("desktop.settings.editor.auto_title_new_doc", None, false),
+        ("desktop.settings.editor.code_line_numbers", None, false),
+        ("desktop.settings.page_width.standard", None, true),
+        ("desktop.settings.page_width.full", None, true),
     ];
     for (w, h) in [(700, 480), (640, 400), (390, 640)] {
         let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-03");
@@ -475,7 +478,26 @@ fn settings_modal_keyboard_tab_scrolls_offscreen_controls_into_view_on_short_win
         for _ in 0..5 {
             desktop.key("tab");
         }
-        for (id, top_strip) in editor_stops {
+        let assert_stop = |label: &str, id: &str, top_strip: Option<f32>, accent_ring: bool| {
+            desktop.inspect(|_, window, _| {
+                let image = window.render_to_image().unwrap();
+                let elements = &window.frame_snapshot().elements;
+                let pane = elements["desktop.settings.scroll"].bounds;
+                let rect = elements[id].bounds;
+                assert!(elements[id].focused, "{label}");
+                assert!(
+                    rect.y >= pane.y && rect.bottom() <= pane.bottom(),
+                    "{label} {rect:?} not inside scroll pane {pane:?}"
+                );
+                if accent_ring {
+                    assert!(
+                        count_pixels(&image, rect, top_strip, is_accent) > 30,
+                        "{label} missing visible focus ring"
+                    );
+                }
+            });
+        };
+        for (id, top_strip, accent_ring) in editor_stops {
             desktop.key("tab");
             if id == "desktop.settings.font.size" {
                 desktop.key("end");
@@ -514,44 +536,16 @@ fn settings_modal_keyboard_tab_scrolls_offscreen_controls_into_view_on_short_win
                     );
                 });
             }
-            desktop.inspect(|_, window, _| {
-                let image = window.render_to_image().unwrap();
-                let elements = &window.frame_snapshot().elements;
-                let pane = elements["desktop.settings.scroll"].bounds;
-                let rect = elements[id].bounds;
-                assert!(elements[id].focused, "{w}x{h} {id}");
-                assert!(
-                    rect.y >= pane.y && rect.bottom() <= pane.bottom(),
-                    "{w}x{h} {id} {rect:?} not inside scroll pane {pane:?}"
-                );
-                assert!(
-                    count_pixels(&image, rect, top_strip, is_accent) > 30,
-                    "{w}x{h} {id} missing visible focus ring"
-                );
-            });
+            assert_stop(&format!("{w}x{h} {id}"), id, top_strip, accent_ring);
         }
         if (w, h) == (700, 480) {
             desktop.evidence("after-settings-700x480-page-width-light.png");
         }
 
         // Shift+Tab back up from Full width to Page mode option; every stop stays inside scroll pane.
-        for &(id, top_strip) in editor_stops[..editor_stops.len() - 1].iter().rev() {
+        for &(id, top_strip, accent_ring) in editor_stops[..editor_stops.len() - 1].iter().rev() {
             desktop.key("shift-tab");
-            desktop.inspect(|_, window, _| {
-                let image = window.render_to_image().unwrap();
-                let elements = &window.frame_snapshot().elements;
-                let pane = elements["desktop.settings.scroll"].bounds;
-                let rect = elements[id].bounds;
-                assert!(elements[id].focused, "{w}x{h} reverse {id}");
-                assert!(
-                    rect.y >= pane.y && rect.bottom() <= pane.bottom(),
-                    "{w}x{h} reverse {id} {rect:?} not inside scroll pane {pane:?}"
-                );
-                assert!(
-                    count_pixels(&image, rect, top_strip, is_accent) > 30,
-                    "{w}x{h} reverse {id} missing visible focus ring"
-                );
-            });
+            assert_stop(&format!("{w}x{h} reverse {id}"), id, top_strip, accent_ring);
         }
     }
 

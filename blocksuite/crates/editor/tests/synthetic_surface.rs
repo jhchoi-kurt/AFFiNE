@@ -93,6 +93,7 @@ fn prepare(state: &mut EdgelessCanvasState, doc: &PageSnapshot, rev: u64, window
         utc_offset_at: None,
         editing_selection: None,
         local_collapsed: None,
+        default_code_line_numbers: None,
     };
     black_box(prepare_edgeless_scene(state, &input, window));
 }

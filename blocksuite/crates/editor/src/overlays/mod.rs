@@ -312,6 +312,9 @@ pub struct OverlayScene<'a> {
     pub direction: ui::Direction,
     /// Explicit device form factor supplied by the host shell.
     pub form_factor: crate::block_flow::FormFactor,
+    /// Optional host override for code block line numbers when a block has no explicit
+    /// `prop:lineNumber` set.
+    pub default_code_line_numbers: Option<bool>,
     /// True when either the form factor or active pointer input is touch (`is_touch_host()`).
     pub is_touch: bool,
     /// Code block currently holding the caret or included in whole-block selection.
@@ -738,6 +741,7 @@ mod pane_dismissal_tests {
                 scroll_y: 0.0,
                 direction: Direction::Ltr,
                 form_factor: FormFactor::Desktop,
+                default_code_line_numbers: None,
                 is_touch: false,
                 focused_code_block: None,
                 selected_image_block: None,

@@ -37,6 +37,12 @@ impl SettingsModal {
         let access = active
             .as_ref()
             .map_or(AccountAccess::SignedOut, |scope| view.cloud.access(scope));
+        if access == AccountAccess::Active
+            && let Some(scope) = active.as_ref()
+        {
+            super::account_security::ensure_loaded(&self.shell, scope, app);
+        }
+        let view = self.shell.read(app);
         let busy = view.cloud.busy;
         let palette = self.palette;
         let mut card = div()
@@ -128,8 +134,9 @@ impl SettingsModal {
         }
         if access != AccountAccess::VaultLocked {
             let weak = self.shell.downgrade();
+            let active_for_btn = active.clone();
             let activate = move |app: &mut App| {
-                let _ = weak.update(app, |shell, cx| match (&active, access) {
+                let _ = weak.update(app, |shell, cx| match (&active_for_btn, access) {
                     (Some(scope), AccountAccess::Active) => {
                         shell.sign_out_cloud(scope.clone(), None, cx)
                     }
@@ -171,7 +178,28 @@ impl SettingsModal {
                 ),
             );
         }
-        vec![card]
+        let mut sections = vec![card];
+        if access == AccountAccess::Active
+            && let Some(scope) = active.as_ref()
+        {
+            let (sec, current_sid) = {
+                let view = self.shell.read(app);
+                (
+                    view.cloud.account_security.get(scope).cloned(),
+                    view.cloud.current_session_id(scope).map(str::to_owned),
+                )
+            };
+            sections.push(self.account_storage_section(scope, sec.as_ref(), stops, window, app));
+            sections.push(self.account_devices_section(
+                scope,
+                current_sid.as_deref(),
+                sec.as_ref(),
+                stops,
+                window,
+                app,
+            ));
+        }
+        sections
     }
 }
 

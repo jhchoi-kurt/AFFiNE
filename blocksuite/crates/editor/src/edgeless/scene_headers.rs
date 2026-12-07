@@ -322,6 +322,7 @@ mod tests {
             utc_offset_at: None,
             editing_selection: None,
             local_collapsed: None,
+            default_code_line_numbers: None,
         };
         prepare_edgeless_scene(state, &input, window)
     }

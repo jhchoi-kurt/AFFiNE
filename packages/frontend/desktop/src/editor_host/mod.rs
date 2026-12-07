@@ -10,6 +10,7 @@ mod directory;
 mod pane_focus;
 mod presentation;
 mod references;
+mod settings_sync;
 
 pub(crate) use references::{
     MiddlePress, configure_open_doc_host, reference_modifiers, reference_pointer_listeners,
@@ -71,6 +72,7 @@ pub struct DesktopEditorHost {
     peek_rendered_this_frame: bool,
     syncing: bool,
     editor_font: EditorFontPreferences,
+    hide_code_line_numbers: bool,
     stage: Option<presentation::Stage>,
     pub(super) today: Option<affine_client::domain::CivilDate>,
     pub(super) last_state_today: Option<affine_client::domain::CivilDate>,
@@ -170,23 +172,6 @@ fn apply_update_to_playground(
 impl DesktopEditorHost {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub(crate) fn sync_editor_font(
-        &mut self,
-        font: EditorFontPreferences,
-        cx: &mut Context<DesktopShellView>,
-    ) {
-        if self.editor_font == font {
-            return;
-        }
-        self.editor_font = font;
-        for mounted in self.pane_editors.values().chain(self.peek_editor.iter()) {
-            mounted.entity.update(cx, |view, cx| {
-                view.set_editor_font_style(font.style, cx);
-                view.set_editor_font_size(f32::from(font.size()), cx);
-            });
-        }
     }
 
     /// Synchronize any local edits made in any mounted `Entity<PlaygroundView>` back into
@@ -388,12 +373,14 @@ impl DesktopEditorHost {
         let fullscreen_changed = Rc::new(Cell::new(false));
         let fullscreen_callback = fullscreen_changed.clone();
         let font = self.editor_font;
+        let show_code_line_numbers = !self.hide_code_line_numbers;
         let (view_rev, view_sv) = entity.update(cx, |view, cx| {
             view.set_block_link_origin(origin);
             view.set_web_desktop_link_mode(cfg!(target_arch = "wasm32"));
             view.set_embedded_bounds(width, height);
             view.set_editor_font_style(font.style, cx);
             view.set_editor_font_size(f32::from(font.size()), cx);
+            view.set_default_code_line_numbers(show_code_line_numbers, cx);
             if pane_id.is_some() {
                 view.set_on_presentation_fullscreen_change(move |_| fullscreen_callback.set(true));
             }

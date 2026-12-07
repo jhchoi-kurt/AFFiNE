@@ -660,6 +660,9 @@ pub struct FlowInput<'a> {
     pub direction: ui::Direction,
     /// Explicit device form factor supplied by the host shell.
     pub form_factor: FormFactor,
+    /// Optional host override for code block line numbers when a block has no explicit
+    /// `prop:lineNumber` set (`None` falls back to [`super::code_line_number_default`]).
+    pub default_code_line_numbers: Option<bool>,
     /// Fallback local timezone offset in minutes east of UTC (e.g. `+480` for UTC+8, `-300` for EST).
     pub utc_offset_minutes: i32,
     /// Optional per-timestamp timezone offset resolver (`utc_ms -> offset_minutes_east`) so historical
