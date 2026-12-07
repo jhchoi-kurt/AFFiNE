@@ -226,6 +226,7 @@ pub struct PageDocSession {
     table_extra_axis_ids: RefCell<BTreeMap<String, (u64, Vec<String>, Vec<String>)>>,
     revision: Cell<u64>,
     order_key_counter: Cell<u64>,
+    in_untracked_tx: Cell<bool>,
     last_text_deletion: Option<(String, u64)>,
 }
 
@@ -265,6 +266,7 @@ impl PageDocSession {
             table_extra_axis_ids: RefCell::new(BTreeMap::new()),
             revision: Cell::new(0),
             order_key_counter: Cell::new(0),
+            in_untracked_tx: Cell::new(false),
             last_text_deletion: None,
         })
     }

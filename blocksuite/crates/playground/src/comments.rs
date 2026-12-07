@@ -3,11 +3,11 @@ use std::{ops::Range, rc::Rc};
 use blocksuite_editor::rich_text::DecorationKind;
 use blocksuite_playground_doc::{
     DocResult,
-    comment::inline_comment_key,
+    comment::{comment_spans, inline_comment_key},
     session::{PageDocSession, SelectionSnapshot},
 };
 use ui::{Context, Pixels, Point, Window, point, px};
-use y_octo::{Any, SessionCommit, TextAttributes, TextDeltaOp, TextInsert};
+use y_octo::{Any, SessionCommit, TextAttributes};
 
 use crate::{PlaygroundMode, PlaygroundView, block_flow::FlowKind};
 
@@ -31,7 +31,6 @@ impl CommentSelection {
         &self,
         page: &mut PageDocSession,
         id: &str,
-        now_ms: u64,
     ) -> DocResult<Option<SessionCommit<SelectionSnapshot>>> {
         if id.is_empty() {
             return Ok(None);
@@ -47,13 +46,12 @@ impl CommentSelection {
         if start == end {
             return Ok(None);
         }
-        page.format_text(
+        page.format_text_untracked(
             &self.block_id,
             "prop:text",
             start,
             end - start,
             TextAttributes::from([(inline_comment_key(id), Any::True)]),
-            now_ms,
         )
     }
 }
@@ -139,7 +137,7 @@ impl PlaygroundView {
         }
     }
 
-    /// Apply the mark after the server has created the comment, as one undo step of this view.
+    /// Apply the mark after the server has created the comment without adding an undo step.
     pub fn attach_comment(
         &mut self,
         selection: &CommentSelection,
@@ -152,14 +150,8 @@ impl PlaygroundView {
         {
             return Ok(false);
         }
-        let now = self.now_ms(cx) as u64;
         let page = self.page_mut()?;
-        page.stop_capturing()?;
-        let commit = selection.attach(page, id, now)?;
-        if commit.is_some() {
-            page.set_undo_selection_snapshot(selection.position.clone())?;
-        }
-        page.stop_capturing()?;
+        let commit = selection.attach(page, id)?;
         if let Some(commit) = commit {
             self.send_page_update(&selection.document_id, commit.update);
             self.refresh_document();
@@ -185,25 +177,23 @@ impl PlaygroundView {
             Some(false) => Any::False,
             None => Any::Null,
         };
-        let mut spans = Vec::new();
-        if let Some(snapshot) = &self.snapshot
-            && let Some(root) = &snapshot.root
-        {
-            comment_spans(root, &key, &value, &mut spans);
-        }
+        let spans = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.root.as_ref())
+            .map(|root| comment_spans(root, &key, &value))
+            .unwrap_or_default();
         if spans.is_empty() {
             return Ok(false);
         }
-        let now = self.now_ms(cx) as u64;
-        let commit = self.page_mut()?.structural_edit(now, |page| {
-            for (block, start, length) in spans {
-                page.format_text(
-                    &block,
+        let commit = self.page_mut()?.untracked_edit(|page| {
+            for (block, start, length) in &spans {
+                page.format_text_untracked(
+                    block,
                     "prop:text",
-                    start,
-                    length,
+                    *start,
+                    *length,
                     TextAttributes::from([(key.clone(), value.clone())]),
-                    now,
                 )?;
             }
             Ok(())
@@ -301,36 +291,6 @@ impl PlaygroundView {
     }
 }
 
-fn comment_spans(
-    block: &blocksuite_playground_doc::read::BlockNode,
-    key: &str,
-    value: &Any,
-    spans: &mut Vec<(String, u64, u64)>,
-) {
-    use blocksuite_playground_doc::read::BlockContent;
-
-    if let BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } = &block.content {
-        let mut offset = 0;
-        for operation in &text.delta {
-            if let TextDeltaOp::Insert { insert, format } = operation {
-                let length = match insert {
-                    TextInsert::Text(text) => text.encode_utf16().count(),
-                    TextInsert::Embed(embed) => embed.len(),
-                } as u64;
-                if let Some(old) = format.as_ref().and_then(|format| format.get(key))
-                    && old != value
-                {
-                    spans.push((block.id.clone(), offset, length));
-                }
-                offset += length;
-            }
-        }
-    }
-    for child in &block.children {
-        comment_spans(child, key, value, spans);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use blocksuite_playground_doc::{
@@ -338,6 +298,7 @@ mod tests {
         schema::{BlockSpec, ParagraphType},
     };
     use ui::{AppContext as _, Application, HeadlessPlatform};
+    use y_octo::{TextDeltaOp, TextInsert};
 
     use super::*;
 
@@ -384,10 +345,12 @@ mod tests {
                 )
                 .expect("format test paragraph");
                 page.stop_capturing().expect("isolate setup");
+                page.insert_text(id, "prop:text", 4, "!", 3)
+                    .expect("tracked edit after setup");
 
                 let before = page.encode_update_v1().expect("state before draft");
                 let selection = CommentSelection {
-                    document_id: doc_id,
+                    document_id: doc_id.clone(),
                     block_id: id.into(),
                     utf16_range: 1..3,
                     quote: "😀".into(),
@@ -426,19 +389,63 @@ mod tests {
                     [
                         ("a", Some(&Any::True), vec![]),
                         ("😀", Some(&Any::True), vec![("thread", true)]),
-                        ("b", Some(&Any::True), vec![]),
+                        ("b!", Some(&Any::True), vec![]),
                     ]
                 );
+                // Untracked attach skips the undo stack, so undo reverts the tracked "!" edit
+                // while preserving both bold and the attached comment mark.
                 assert!(page.undo().expect("undo").is_some());
-                let (rich, _) = page.read_editable_text(id).expect("unmarked text");
+                let (rich, _) = page.read_editable_text(id).expect("after undo");
                 assert_eq!(rich.plain, "a😀b");
                 assert_eq!(
                     rich.delta,
-                    vec![TextDeltaOp::Insert {
-                        insert: TextInsert::Text("a😀b".into()),
-                        format: Some(TextAttributes::from([("bold".into(), Any::True)])),
-                    }]
+                    vec![
+                        TextDeltaOp::Insert {
+                            insert: TextInsert::Text("a".into()),
+                            format: Some(TextAttributes::from([("bold".into(), Any::True)])),
+                        },
+                        TextDeltaOp::Insert {
+                            insert: TextInsert::Text("😀".into()),
+                            format: Some(TextAttributes::from([
+                                ("bold".into(), Any::True),
+                                (inline_comment_key("thread"), Any::True),
+                            ])),
+                        },
+                        TextDeltaOp::Insert {
+                            insert: TextInsert::Text("b".into()),
+                            format: Some(TextAttributes::from([("bold".into(), Any::True)])),
+                        },
+                    ]
                 );
+                assert!(page.can_redo());
+
+                for (open, expected) in [(Some(false), vec![("thread", false)]), (None, vec![])] {
+                    assert!(
+                        view.update_comment_mark(&doc_id, "thread", open, cx)
+                            .expect("update mark")
+                    );
+                    let page = view.page().expect("page");
+                    assert!(page.can_redo());
+                    let (rich, _) = page.read_editable_text(id).expect("updated text");
+                    let found: Vec<_> = rich
+                        .delta
+                        .iter()
+                        .filter_map(|op| match op {
+                            TextDeltaOp::Insert {
+                                format: Some(attrs),
+                                ..
+                            } => Some(inline_comments(attrs).collect::<Vec<_>>()),
+                            _ => None,
+                        })
+                        .flatten()
+                        .collect();
+                    assert_eq!(found, expected);
+                }
+
+                let page = view.page_mut().expect("page");
+                assert!(page.redo().expect("redo").is_some());
+                let (rich, _) = page.read_editable_text(id).expect("after redo");
+                assert_eq!(rich.plain, "a😀b!");
             });
         });
     }

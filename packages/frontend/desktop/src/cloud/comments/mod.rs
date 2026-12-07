@@ -555,12 +555,11 @@ impl DesktopShellView {
                 .unwrap_or(false)
             })
         });
-        let now = self.state.logical_clock_ms;
         let stored = handled
             || match update {
-                CommentDocUpdate::Attach(sel, id) => self.state.store.attach_comment(sel, id, now),
+                CommentDocUpdate::Attach(sel, id) => self.state.store.attach_comment(sel, id),
                 CommentDocUpdate::Mark(id, open) => {
-                    self.state.store.update_comment_mark(doc_id, id, open, now)
+                    self.state.store.update_comment_mark(doc_id, id, open)
                 }
             };
         if stored {

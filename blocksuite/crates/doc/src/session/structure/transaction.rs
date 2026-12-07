@@ -1,9 +1,14 @@
-use y_octo::SessionTxOrigin;
+use y_octo::{SessionTxOrigin, TextAttributes, TypePath, TypeTarget};
 
 use super::{DocResult, PageCommit, PageDocSession};
 use crate::DocError;
 
 impl PageDocSession {
+    /// Current nesting depth of open local transactions (`0` when idle).
+    pub fn tx_depth(&self) -> usize {
+        self.session.tx_depth()
+    }
+
     /// Validate the entire compound operation against the same CRDT state before opening
     /// the live transaction. y-octo cannot roll back an open transaction. Nested commands
     /// run under the outer validation pass. The closure must only mutate its page argument.
@@ -32,9 +37,76 @@ impl PageDocSession {
         close_capture_after: bool,
         apply: impl FnOnce(&mut Self) -> DocResult + Clone,
     ) -> DocResult<PageCommit> {
+        self.compound_edit_with_origin(
+            SessionTxOrigin::Tracked,
+            now_ms,
+            start_capture,
+            close_capture_after,
+            apply,
+        )
+    }
+
+    /// Run a compound operation with `SessionTxOrigin::Untracked` so it never enters the undo
+    /// stack, clears the redo stack, advances the undo clock, or closes the capture window.
+    ///
+    /// Rejects nested calls (`tx_depth() > 0`) so an outer tracked transaction can never promote
+    /// untracked writes into the undo stack.
+    pub fn untracked_edit(
+        &mut self,
+        apply: impl FnOnce(&mut Self) -> DocResult + Clone,
+    ) -> DocResult<PageCommit> {
+        self.compound_edit_with_origin(SessionTxOrigin::Untracked, 0, false, false, apply)
+    }
+
+    /// Apply inline formatting attributes to a range in a block's `Y.Text` property without
+    /// entering the undo stack or advancing the undo capture clock.
+    pub fn format_text_untracked(
+        &mut self,
+        block_id: &str,
+        prop_key: &str,
+        index: u64,
+        len: u64,
+        attrs: TextAttributes,
+    ) -> DocResult<PageCommit> {
+        if self.tx_depth() == 0 {
+            return self.untracked_edit(move |page| {
+                page.format_text_in_tx(block_id, prop_key, index, len, attrs.clone())
+            });
+        }
+        if !self.in_untracked_tx.get() {
+            return Err(DocError::InvalidState(
+                "cannot run format_text_untracked inside a tracked transaction".into(),
+            ));
+        }
+        self.format_text_in_tx(block_id, prop_key, index, len, attrs)?;
+        Ok(None)
+    }
+
+    fn format_text_in_tx(
+        &mut self,
+        block_id: &str,
+        prop_key: &str,
+        index: u64,
+        len: u64,
+        attrs: TextAttributes,
+    ) -> DocResult {
+        let target = TypeTarget::Path(TypePath::root("blocks").key(block_id).key(prop_key));
+        let _ = self.session.text_format(&target, index, len, attrs)?;
+        Ok(())
+    }
+
+    fn compound_edit_with_origin(
+        &mut self,
+        origin: SessionTxOrigin,
+        now_ms: u64,
+        start_capture: bool,
+        close_capture_after: bool,
+        apply: impl FnOnce(&mut Self) -> DocResult + Clone,
+    ) -> DocResult<PageCommit> {
         // Validation consumes a copy. The live edit consumes the original closure.
         let mut apply = Some(apply);
         self.apply_compound_edit(
+            origin,
             now_ms,
             start_capture,
             close_capture_after,
@@ -53,12 +125,24 @@ impl PageDocSession {
     #[inline(never)]
     fn apply_compound_edit(
         &mut self,
+        origin: SessionTxOrigin,
         now_ms: u64,
         start_capture: bool,
         close_capture_after: bool,
         apply: &mut dyn FnMut(&mut Self, bool) -> DocResult,
     ) -> DocResult<PageCommit> {
+        let untracked = matches!(origin, SessionTxOrigin::Untracked);
         if self.session.tx_depth() > 0 {
+            if untracked {
+                return Err(DocError::InvalidState(
+                    "cannot nest untracked_edit inside an active transaction".into(),
+                ));
+            }
+            if self.in_untracked_tx.get() {
+                return Err(DocError::InvalidState(
+                    "cannot nest tracked structural_edit inside an untracked transaction".into(),
+                ));
+            }
             apply(self, false)?;
             return Ok(None);
         }
@@ -67,20 +151,33 @@ impl PageDocSession {
             validation.apply_remote_update_v1(&self.encode_update_v1()?)?;
             // The private replica continues the source clock and never publishes its writes.
             validation.session.set_client(self.client_id());
-            validation.session.begin_tx(SessionTxOrigin::Tracked)?;
-            apply(&mut validation, true)?;
+            validation.session.begin_tx(origin.clone())?;
+            validation.in_untracked_tx.set(untracked);
+            let valid = apply(&mut validation, true);
+            validation.in_untracked_tx.set(false);
+            valid?;
         }
-        if start_capture {
-            self.stop_capturing()?;
+        if !untracked {
+            if start_capture {
+                self.stop_capturing()?;
+            }
+            self.advance_time(now_ms);
         }
-        self.advance_time(now_ms);
-        self.session.begin_tx(SessionTxOrigin::Tracked)?;
+        self.session.begin_tx(origin)?;
+        self.in_untracked_tx.set(untracked);
         let result = apply(self, false);
+        self.in_untracked_tx.set(false);
         let commit = self.session.commit_tx();
-        if close_capture_after {
+        if !untracked && close_capture_after {
             self.stop_capturing()?;
         }
         result?;
-        Ok(self.record_commit(commit?))
+        let commit = commit?;
+        if untracked {
+            self.record_revision(commit.as_slice());
+            Ok(commit)
+        } else {
+            Ok(self.record_commit(commit))
+        }
     }
 }
