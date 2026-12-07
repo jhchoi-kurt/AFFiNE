@@ -79,7 +79,7 @@ struct Shared {
 #[derive(Default)]
 struct DirtyWorkspace {
     docs: BTreeMap<String, bool>,
-    blobs: BTreeSet<String>,
+    blobs: BTreeMap<String, bool>,
 }
 
 impl WorkspaceSessionPool {
@@ -343,7 +343,7 @@ impl WorkspaceSessionPool {
             if self.store.is_deleted(&workspace) || self.store.is_quarantined(&workspace) {
                 continue;
             }
-            if let Change::Blob(id) = &change {
+            if let Change::Blob(id) | Change::DeletedBlob(id) = &change {
                 self.blobs
                     .borrow_mut()
                     .remove(&(workspace.clone(), id.clone()));
@@ -362,7 +362,10 @@ impl WorkspaceSessionPool {
                         dirty.docs.insert(id.clone(), true);
                     }
                     Change::Blob(id) => {
-                        dirty.blobs.insert(id.clone());
+                        dirty.blobs.insert(id.clone(), false);
+                    }
+                    Change::DeletedBlob(id) => {
+                        dirty.blobs.insert(id.clone(), true);
                     }
                     Change::Registry => {}
                 }
@@ -581,7 +584,7 @@ impl LocalDocStore for WindowStore {
         &self,
         workspace: &str,
         docs: &mut BTreeMap<String, Option<Vec<u8>>>,
-        blobs: &mut BTreeMap<String, Arc<Vec<u8>>>,
+        blobs: &mut BTreeMap<String, Option<Arc<Vec<u8>>>>,
     ) {
         self.live(workspace, |pool| {
             pool.drain_outbox();
@@ -605,7 +608,11 @@ impl LocalDocStore for WindowStore {
                     }
                 }
             });
-            dirty.blobs.retain(|id| {
+            dirty.blobs.retain(|id, deleted| {
+                if *deleted {
+                    blobs.insert(id.clone(), None);
+                    return false;
+                }
                 let key = (workspace.to_owned(), id.clone());
                 let cached = pool.blobs.borrow().get(&key).and_then(WeakBytes::upgrade);
                 match cached.map_or_else(
@@ -614,7 +621,7 @@ impl LocalDocStore for WindowStore {
                 ) {
                     Ok(Some(bytes)) => {
                         pool.blobs.borrow_mut().insert(key, Arc::downgrade(&bytes));
-                        blobs.insert(id.clone(), bytes);
+                        blobs.insert(id.clone(), Some(bytes));
                         false
                     }
                     Ok(None) => false,
@@ -652,6 +659,23 @@ impl LocalDocStore for WindowStore {
             }))
         })
         .unwrap_or(Ok(()))
+    }
+
+    fn list_blob_metadata(&self, workspace_id: &str) -> Result<Vec<(String, u64)>> {
+        self.live(workspace_id, |pool| {
+            Some(pool.store.list_blob_metadata(workspace_id))
+        })
+        .unwrap_or_else(|| Ok(Vec::new()))
+    }
+
+    fn delete_blob(&self, workspace_id: &str, blob_id: &str) -> Result<()> {
+        self.live(workspace_id, |pool| {
+            Some(pool.store.delete_blob(workspace_id, blob_id).map(|()| {
+                let change = Change::DeletedBlob(blob_id.to_owned());
+                pool.publish(Some(self.window), workspace_id, change);
+            }))
+        })
+        .unwrap_or_else(|| Err(anyhow::anyhow!("The workspace is deleted")))
     }
 
     fn set_tabs(&self, workspace_id: &str, tabs: &str) {
@@ -775,6 +799,23 @@ mod tests {
             3,
             "both receivers share one buffer"
         );
+        drop(received);
+        let editor_blobs = |shell: &ui::Entity<DesktopShellView>, cx: &mut ui::App| {
+            shell.read(cx).editor_host().workspace_blob_sizes(&key.0)
+        };
+        app.update(|cx| assert_eq!(editor_blobs(&b, cx), [(key.1.clone(), 11)]));
+        first.delete_blob(&key.0, &key.1).unwrap();
+        assert!(
+            matches!(pool.outbox.borrow().back().map(|event| &event.change), Some(Change::DeletedBlob(id)) if id == &key.1)
+        );
+        app.update(|cx| {
+            pool.deliver(cx);
+            for shell in [&b, &c] {
+                assert!(editor_blobs(shell, cx).is_empty());
+            }
+        });
+        assert!(!pool.blobs.borrow().contains_key(&key));
+        assert!(first.list_blob_metadata(&key.0).unwrap().is_empty());
 
         first.clear_workspace_blobs("new-space");
         assert!(pool.store.is_deleted("new-space"));

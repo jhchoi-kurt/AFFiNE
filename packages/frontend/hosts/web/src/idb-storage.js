@@ -462,7 +462,7 @@ function requestToPromise(request) {
 
 const WEB_DESKTOP_PENDING_PEER = 'web-desktop-pending';
 
-/** @typedef {{ docId: string, bin: Uint8Array, pendingWrite?: [string, number] } | { docId: string, delete: true, pendingWrite?: [string, number] } | { docId: string, acknowledgedWrites: [string, number][], deleteReceipt?: true } | { blobKey: string, data: Uint8Array }} DocOp */
+/** @typedef {{ docId: string, bin: Uint8Array, pendingWrite?: [string, number] } | { docId: string, delete: true, pendingWrite?: [string, number] } | { docId: string, acknowledgedWrites: [string, number][], deleteReceipt?: true } | { blobKey: string, data: Uint8Array } | { blobKey: string, removed: true }} DocOp */
 
 /**
  * @param {IDBObjectStore} store
@@ -1247,7 +1247,8 @@ export function createIdbWorkspaceStorage(options) {
     return new Promise((resolve, reject) => {
       const results = [{ resolve, reject }];
       if (retryState === 'paused') {
-        if (ops.length && !ops.some(op => 'delete' in op)) {
+        // A deletion frees space, so it goes through while writes wait.
+        if (ops.length && !ops.some(op => 'delete' in op || 'removed' in op)) {
           docWrites.push({ ops, state: 'failed', results: [] });
           if (ops.some(op => 'blobKey' in op)) dropStaleBlobs();
           reject(quotaError);
@@ -1325,7 +1326,10 @@ export function createIdbWorkspaceStorage(options) {
           docsUpdated: ops.flatMap(op => ('bin' in op ? [op.docId] : [])),
           docsDeleted: ops.flatMap(op => ('delete' in op ? [op.docId] : [])),
           blobsUpdated: ops.flatMap(op =>
-            'blobKey' in op ? [op.blobKey] : []
+            'data' in op && 'blobKey' in op ? [op.blobKey] : []
+          ),
+          blobsDeleted: ops.flatMap(op =>
+            'removed' in op ? [op.blobKey] : []
           ),
         });
         for (const { resolve } of results) resolve();
@@ -1489,6 +1493,11 @@ export function createIdbWorkspaceStorage(options) {
     try {
       for (const op of ops) {
         if ('acknowledgedWrites' in op) continue;
+        if ('blobKey' in op && 'removed' in op) {
+          tx.objectStore('blobs').delete(op.blobKey);
+          tx.objectStore('blobData').delete(op.blobKey);
+          continue;
+        }
         if ('blobKey' in op) {
           tx.objectStore('blobs').put({
             key: op.blobKey,

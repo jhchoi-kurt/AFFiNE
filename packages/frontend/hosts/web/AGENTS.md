@@ -4,6 +4,8 @@ This directory holds the zero-build Web Mobile host and the `desktop/` Workbench
 It uses plain HTML and standard ES modules with JSDoc types.
 `desktop/start.js` keeps each Workbench workspace in the same IndexedDB v3 store as the Web Mobile host (`src/idb-storage.js`), passes the stored update frames to `wasm_desktop_main`, and calls `flush_web_desktop` when the page is hidden or unloaded.
 
+`deleteBlob` deletes a blob for good. It queues a blob removal (`{ blobKey, removed: true }`) in the same per-workspace order as `putBlob`, so it takes the place of an earlier change of the key that has not started, writes after the changes that started before it, and writes before a later `putBlob` of the key. `loadBlob` returns `null` for a queued removal.
+
 With `lazyTier1`, `openDesktopStore` reads no media at startup. It reads only the workspace root, the `db$*` and `userdata$*` tables, and the documents of `initialDocIdsByWorkspace`. `loadDocFrames`, `loadBlob`, and `listStoredDocIds` read the rest on demand. They apply the uncommitted changes of the store on top.
 
 ## Block search

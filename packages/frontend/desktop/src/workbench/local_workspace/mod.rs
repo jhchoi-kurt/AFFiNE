@@ -25,6 +25,7 @@ use ui::{Context, Entity};
 use ui_tokens::ThemeMode;
 
 mod append;
+mod blobs;
 mod deferred;
 
 use super::{DesktopAppState, DesktopShellView, registry, topbar::SavedTabs};
@@ -79,7 +80,7 @@ pub trait LocalDocStore {
         &self,
         _workspace: &str,
         _docs: &mut BTreeMap<String, Option<Vec<u8>>>,
-        _blobs: &mut StoredBlobs,
+        _blobs: &mut BTreeMap<String, Option<Arc<Vec<u8>>>>,
     ) {
     }
 
@@ -107,6 +108,19 @@ pub trait LocalDocStore {
     }
     /// Remove stored media blobs and workspace-scoped records kept for `workspace_id`.
     fn clear_workspace_blobs(&self, _workspace_id: &str) {}
+    /// The key and byte size of each stored blob of workspace `workspace_id`, without the
+    /// bytes. The default reads the blobs that [`LocalDocStore::load_blobs`] gives.
+    fn list_blob_metadata(&self, workspace_id: &str) -> Result<Vec<(String, u64)>> {
+        let blobs = self.load_blobs(workspace_id);
+        Ok(blobs
+            .iter()
+            .map(|(id, bytes)| (id.clone(), bytes.len() as u64))
+            .collect())
+    }
+    /// Delete the blob `blob_id` of workspace `workspace_id` for good.
+    fn delete_blob(&self, _workspace_id: &str, _blob_id: &str) -> Result<()> {
+        Err(anyhow!("This storage cannot delete files"))
+    }
 }
 
 pub(super) struct LocalSession {
@@ -485,22 +499,15 @@ impl DesktopShellView {
             return false;
         };
         let mut docs = BTreeMap::new();
-        let mut blobs = StoredBlobs::new();
+        let mut blobs = BTreeMap::new();
         local
             .workspaces
             .store
             .take_stored_changes(&workspace, &mut docs, &mut blobs);
-        if !blobs.is_empty() {
-            let mut state = local_session.blobs.borrow_mut();
-            blobs.retain(|id, bytes| {
-                if state.pending.contains_key(id) {
-                    return false;
-                }
-                state.submitted.insert(id.clone(), Arc::downgrade(bytes));
-                true
-            });
-            self.editor_host.seed_workspace_blobs(&workspace, &blobs);
-        }
+        let blobs_changed = !blobs.is_empty();
+        let mut state = local_session.blobs.borrow_mut();
+        blobs::apply_stored_blobs(&mut self.editor_host, &workspace, &mut state, blobs);
+        drop(state);
         let changed = !docs.is_empty()
             && store.merge_stored_workspace(
                 &mut local_session
@@ -514,7 +521,7 @@ impl DesktopShellView {
         if changed {
             self.state.reconcile_doc_routes();
         }
-        changed || !blobs.is_empty()
+        changed || blobs_changed
     }
 
     /// Show committed updates from other windows in the active workspace.

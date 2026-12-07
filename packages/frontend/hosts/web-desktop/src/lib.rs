@@ -54,8 +54,8 @@ mod mount {
     use affine_client::{
         host::PlatformKind,
         remote::{
-            ByteStreamPort, PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocHead,
-            PublicDocReader, RemoteFuture,
+            BlobManagementPort, ByteStreamPort, PublicDocAddress, PublicDocBlob, PublicDocBundle,
+            PublicDocHead, PublicDocReader, RemoteFuture,
         },
     };
     use affine_compat_v027::{CompatV027PublicReader, api_client::ApiClientKind};
@@ -236,6 +236,12 @@ mod mount {
                         ports.history = Some(Box::new(services()));
                         ports.comments = Some(Box::new(services()));
                         ports.notifications = Some(Box::new(services()));
+                        let blob_ports = (http.clone(), origin.clone(), notices.clone());
+                        ports.blob_management = Some(Rc::new(move || {
+                            let (http, origin, notices) = blob_ports.clone();
+                            Box::new(CookiePorts::new(http, origin, notices))
+                                as Box<dyn BlobManagementPort>
+                        }));
                         let stream = (http.clone(), origin.clone(), notices.clone());
                         ports.stream_ports = Some(Rc::new(move || {
                             let (http, origin, notices) = stream.clone();

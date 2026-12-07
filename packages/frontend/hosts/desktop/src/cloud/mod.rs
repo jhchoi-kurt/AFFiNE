@@ -44,8 +44,8 @@ use std::{
 use affine_client::{
     host::PlatformKind,
     remote::{
-        ByteStreamPort, PublicDocAddress, PublicDocBlob, PublicDocBundle, PublicDocHead,
-        PublicDocReader, RemoteFuture,
+        BlobManagementPort, ByteStreamPort, PublicDocAddress, PublicDocBlob, PublicDocBundle,
+        PublicDocHead, PublicDocReader, RemoteFuture,
     },
 };
 use affine_compat_v027::{CompatV027PublicReader, api_client::ApiClientKind};
@@ -172,6 +172,13 @@ impl NativeCloud {
         Rc::new(move || Box::new(bearer_ports(&http, &shared)) as Box<dyn ByteStreamPort>)
     }
 
+    /// The ports that manage the blobs of the workspaces of a signed-in account, one for each
+    /// request.
+    fn blob_management_ports(&self) -> Rc<dyn Fn() -> Box<dyn BlobManagementPort>> {
+        let (http, shared) = (self.http.clone(), self.shared.clone());
+        Rc::new(move || Box::new(bearer_ports(&http, &shared)) as Box<dyn BlobManagementPort>)
+    }
+
     /// Give `shell` its cloud accounts, collaboration ports, and replica clock.
     pub fn attach(
         &self,
@@ -206,6 +213,7 @@ impl NativeCloud {
                     unix_ms(),
                 )))),
                 local_copy_host: None,
+                blob_management: Some(self.blob_management_ports()),
                 stream_ports: Some(self.stream_ports()),
             },
             cx,

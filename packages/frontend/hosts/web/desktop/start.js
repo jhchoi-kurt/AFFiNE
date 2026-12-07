@@ -95,7 +95,7 @@ export async function openDesktopStore(workspaceIds, env = globalThis, search) {
   /** @type {() => void} */
   let markSeeded = () => {};
   /** @typedef {{ docId: string, bin: Uint8Array } | { docId: string, delete: true }} DocOp */
-  /** @typedef {{ blobKey: string, data: Uint8Array }} BlobOp */
+  /** @typedef {{ blobKey: string, data: Uint8Array } | { blobKey: string, removed: true }} BlobOp */
   /**
    * A change of a workspace from the call that queued it until it and every
    * earlier change commit. `committed` turns true in the `complete` event of
@@ -248,6 +248,25 @@ export async function openDesktopStore(workspaceIds, env = globalThis, search) {
   const changed = slot => {
     ready.add(slot);
     scheduleFlush();
+  };
+
+  /**
+   * Queues a blob change in place of the change of the same key that has
+   * not started: that change never commits.
+   *
+   * @param {string} workspaceId
+   * @param {BlobOp} op
+   */
+  const queueBlob = (workspaceId, op) => {
+    const slot = getSlot(workspaceId);
+    const replaced = slot.blobs.get(op.blobKey);
+    slot.blobs.set(op.blobKey, op);
+    if (replaced !== undefined) {
+      const index = slot.pending.findIndex(change => change.op === replaced);
+      if (index >= 0) slot.pending.splice(index, 1);
+    }
+    slot.pending.push({ op, committed: false });
+    changed(slot);
   };
 
   const enqueue = (workspaceId, op) => {
@@ -499,17 +518,19 @@ export async function openDesktopStore(workspaceIds, env = globalThis, search) {
       });
     },
     putBlob(workspaceId, blobId, bytes) {
-      const slot = getSlot(workspaceId);
-      const replaced = slot.blobs.get(blobId);
-      const op = { blobKey: blobId, data: bytes };
-      slot.blobs.set(blobId, op);
-      // The replaced bytes were never sent, so they never commit.
-      if (replaced !== undefined) {
-        const index = slot.pending.findIndex(change => change.op === replaced);
-        if (index >= 0) slot.pending.splice(index, 1);
-      }
-      slot.pending.push({ op, committed: false });
-      changed(slot);
+      queueBlob(workspaceId, { blobKey: blobId, data: bytes });
+    },
+    /**
+     * Deletes one blob for good. The delete takes the place of the blob
+     * changes queued before it and writes after the changes that started
+     * before it, so a later `putBlob` of the same key writes after it.
+     *
+     * @param {string} workspaceId
+     * @param {string} blobId
+     */
+    deleteBlob(workspaceId, blobId) {
+      initialBlobs.get(workspaceId)?.delete(blobId);
+      queueBlob(workspaceId, { blobKey: blobId, removed: true });
     },
     /**
      * Reads the frames of one document: the stored frames with the changes
@@ -534,6 +555,13 @@ export async function openDesktopStore(workspaceIds, env = globalThis, search) {
      * @returns {Promise<Uint8Array | null>}
      */
     async loadBlob(workspaceId, blobId) {
+      const newest = slots
+        .get(workspaceId)
+        ?.pending.findLast(
+          ({ op, committed }) =>
+            !committed && 'blobKey' in op && op.blobKey === blobId
+        );
+      if (newest) return 'data' in newest.op ? newest.op.data : null;
       const { stored, pending } = await readWithPending(workspaceId, storage =>
         storage.getBlob(blobId)
       );
@@ -541,7 +569,7 @@ export async function openDesktopStore(workspaceIds, env = globalThis, search) {
         ({ op, committed }) =>
           !committed && 'blobKey' in op && op.blobKey === blobId
       );
-      if (change && 'data' in change.op) return change.op.data;
+      if (change) return 'data' in change.op ? change.op.data : null;
       return stored?.data ?? null;
     },
     /**

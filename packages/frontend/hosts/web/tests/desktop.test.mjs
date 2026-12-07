@@ -679,6 +679,50 @@ async function storedFrames(indexedDB, docId) {
   return store.docFrames('ws', docId).map(bin => [...bin]);
 }
 
+void test('the desktop store deletes a blob in call order with the blob writes of the same key', async () => {
+  const indexedDB = createMemoryIdbFactory();
+  const { store: seed } = await openTestStore(indexedDB);
+  seed.pushUpdate('ws', 'page', Uint8Array.of(1));
+  for (const key of ['stored', 'kept', 'again', 'sent']) {
+    seed.putBlob('ws', key, Uint8Array.of(1));
+  }
+  await seed.flush();
+
+  const { store } = await openTestStore(indexedDB);
+  assert.deepEqual(store.blobIds('ws').sort(), [
+    'again',
+    'kept',
+    'sent',
+    'stored',
+  ]);
+  // A queued write that a delete replaces never commits.
+  store.putBlob('ws', 'queued', Uint8Array.of(3));
+  store.deleteBlob('ws', 'queued');
+  // A read before the write sees the delete at once.
+  store.deleteBlob('ws', 'stored');
+  assert.equal(await store.loadBlob('ws', 'stored'), null);
+  // A write after the delete keeps its new bytes.
+  store.deleteBlob('ws', 'again');
+  store.putBlob('ws', 'again', Uint8Array.of(4));
+  assert.deepEqual(await store.loadBlob('ws', 'again'), Uint8Array.of(4));
+  assert.deepEqual(store.blobIds('ws').sort(), ['kept', 'sent']);
+  await store.flush();
+  // A write that already started commits before the delete that follows it.
+  store.putBlob('ws', 'sent', Uint8Array.of(5));
+  const started = store.flush();
+  store.deleteBlob('ws', 'sent');
+  store.putBlob('ws', 'sent', Uint8Array.of(6));
+  await started;
+  await store.flush();
+
+  const { store: cold } = await openTestStore(indexedDB);
+  assert.deepEqual(cold.blobIds('ws').sort(), ['again', 'kept', 'sent']);
+  assert.deepEqual(cold.blobBytes('ws', 'again'), Uint8Array.of(4));
+  assert.deepEqual(cold.blobBytes('ws', 'sent'), Uint8Array.of(6));
+  assert.equal(await cold.loadBlob('ws', 'stored'), null);
+  assert.equal(await cold.loadBlob('ws', 'queued'), null);
+});
+
 void test('desktop startup releases all initial frames after mount or mount failure and keeps writing', async t => {
   for (const fails of [false, true]) {
     await t.test(fails ? 'mount fails' : 'mount succeeds', async () => {
@@ -1048,7 +1092,13 @@ async function openQuotaLimitedDesktop(t, indexedDB, ids, quotaId, limit) {
 
 const MEDIA_SCOPE = 'blobData,blobs,clocks,snapshots,updates';
 
-for (const recovery of ['deleteDoc', 'retryBlobWrites', 'flush', 'pagehide']) {
+for (const recovery of [
+  'deleteDoc',
+  'deleteBlob',
+  'retryBlobWrites',
+  'flush',
+  'pagehide',
+]) {
   void test(`a quota-blocked desktop workspace keeps 16 updates and its media without new transactions, other workspaces keep saving, and ${recovery} writes all of them in one transaction`, async t => {
     const warnings = t.mock.method(console, 'warn', () => {});
     const errors = t.mock.method(console, 'error', () => {});
@@ -1093,6 +1143,9 @@ for (const recovery of ['deleteDoc', 'retryBlobWrites', 'flush', 'pagehide']) {
     if (recovery === 'deleteDoc') {
       store.deleteDoc('ws', 'old');
       for (let tick = 0; tick < 4; tick++) await turn();
+    } else if (recovery === 'deleteBlob') {
+      store.deleteBlob('ws', 'image');
+      for (let tick = 0; tick < 4; tick++) await turn();
     } else if (recovery === 'retryBlobWrites') {
       store.retryBlobWrites();
       for (let tick = 0; tick < 4; tick++) await turn();
@@ -1119,7 +1172,10 @@ for (const recovery of ['deleteDoc', 'retryBlobWrites', 'flush', 'pagehide']) {
       cold.docIds('ws').sort(),
       recovery === 'deleteDoc' ? ['page'] : ['old', 'page']
     );
-    assert.deepEqual(cold.blobBytes('ws', 'image'), image);
+    assert.deepEqual(
+      cold.blobBytes('ws', 'image'),
+      recovery === 'deleteBlob' ? undefined : image
+    );
     assert.deepEqual(cold.blobBytes('ws', 'icon'), icon);
     assert.deepEqual(cold.docFrames('ws2', 'page'), [Uint8Array.of(9)]);
   });

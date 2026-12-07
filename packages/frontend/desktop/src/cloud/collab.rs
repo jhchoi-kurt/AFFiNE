@@ -6,10 +6,11 @@ use affine_client::{
     enable_cloud::SourceFuture,
     history::{HistoryDiff, HistoryPreviewSession, HistoryRevertSession},
     remote::{
-        ByteStreamPort, CommentsPort, DocHistoryEntry, DocHistoryPort, DocHistorySnapshot,
-        DocPublicationPort, DocShareState, InviteLinkInfo, InviteLinkTtl, InviteOutcome,
-        InvitePreview, InviteToken, MemberInviteStatus, NotificationsPort, PublicDocReader,
-        RemoteWorkspace, WorkspaceCapabilities, WorkspaceMember, WorkspaceMembersPort,
+        BlobManagementPort, ByteStreamPort, CommentsPort, DocHistoryEntry, DocHistoryPort,
+        DocHistorySnapshot, DocPublicationPort, DocShareState, InviteLinkInfo, InviteLinkTtl,
+        InviteOutcome, InvitePreview, InviteToken, MemberInviteStatus, NotificationsPort,
+        PublicDocReader, RemoteWorkspace, WorkspaceCapabilities, WorkspaceMember,
+        WorkspaceMembersPort,
     },
 };
 use affine_store::{AccountScope, CanonicalOrigin};
@@ -22,6 +23,10 @@ pub type DesktopCopyBlobs = Vec<(String, String, Vec<u8>)>;
 /// Makes a new port for streamed responses on the server of a signed-in account, one for each
 /// caller, so that no caller holds a port that another one needs.
 pub type StreamPorts = Rc<dyn Fn() -> Box<dyn ByteStreamPort>>;
+
+/// Makes a new blob management port for each request of the storage settings, so that a
+/// request that a closed window drops takes no port from another one.
+pub type BlobManagementPorts = Rc<dyn Fn() -> Box<dyn BlobManagementPort>>;
 
 /// Host hook for persisting a local copy before leaving a cloud workspace with unsynced edits.
 pub trait DesktopLocalCopyHost {
@@ -58,6 +63,7 @@ pub struct DesktopCollabPorts {
     pub history: Option<Box<dyn DocHistoryPort>>,
     pub public_reader: Option<Box<dyn PublicDocReader>>,
     pub local_copy_host: Option<Box<dyn DesktopLocalCopyHost>>,
+    pub blob_management: Option<BlobManagementPorts>,
     /// The streamed responses that an app root reads through `WindowContributions`.
     pub stream_ports: Option<StreamPorts>,
 }
@@ -72,6 +78,7 @@ pub(crate) struct DesktopCollabRuntime {
     pub(crate) publication: Option<Box<dyn DocPublicationPort>>,
     pub(crate) history: Option<Box<dyn DocHistoryPort>>,
     pub(crate) local_copy_host: Option<Box<dyn DesktopLocalCopyHost>>,
+    pub(crate) blob_management: Option<BlobManagementPorts>,
     pub(crate) stream_ports: Option<StreamPorts>,
     pub(crate) catalog_changes: BTreeMap<(AccountScope, String), Option<RemoteWorkspace>>,
     pub(crate) catalog_observer: Option<ui::Subscription>,
