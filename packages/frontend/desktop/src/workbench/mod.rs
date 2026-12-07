@@ -130,6 +130,7 @@ impl DesktopShellView {
         let saved_sidebar = preferences::SidebarPrefs::of(&state.sidebar, None);
         let clock = cx.background_executor().clone();
         let started = clock.now();
+        let contributions = crate::contributions::Contributions::new(state.theme, cx);
         Self {
             state,
             cloud: Default::default(),
@@ -177,7 +178,7 @@ impl DesktopShellView {
             saved_sidebar,
             sidebar_prevent_hover: false,
             window_controls_inset: 0.0,
-            contributions: Default::default(),
+            contributions,
         }
     }
 

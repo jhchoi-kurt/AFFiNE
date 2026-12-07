@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use affine_store::AccountScope;
-use ui::{AnyView, App};
-use ui_tokens::icons::IconDef;
+use ui::{AnyView, App, AppContext as _, Entity};
+use ui_tokens::{ThemeMode, icons::IconDef};
 
 use crate::{DesktopShellView, DocInspectorTab, cloud::StreamPorts};
 
@@ -46,6 +46,17 @@ pub struct SidebarTab {
     pub build: Rc<dyn Fn(&DocScope, &mut App) -> AnyView>,
 }
 
+/// The theme of the shell. A contributed view that reads it while it renders renders again when
+/// the theme changes, and the shell does not build the view again.
+#[derive(Clone)]
+pub struct ShellTheme(Entity<ThemeMode>);
+
+impl ShellTheme {
+    pub fn get(&self, cx: &App) -> ThemeMode {
+        *self.0.read(cx)
+    }
+}
+
 /// The registration surface that [`ShellConfigure`] gets for one window. It has no access to
 /// the shell view.
 pub struct WindowContributions<'a> {
@@ -69,18 +80,40 @@ impl WindowContributions<'_> {
     pub fn stream_ports(&self) -> Option<StreamPorts> {
         self.shell.collab_runtime.stream_ports.clone()
     }
+
+    /// The theme of this shell, for the views of contributed tabs.
+    pub fn theme(&self) -> ShellTheme {
+        self.shell.contributions.theme.clone()
+    }
 }
 
 /// Extra composition that an app root runs on the shell of each new window after the host
 /// attaches its services.
 pub type ShellConfigure = fn(&mut WindowContributions<'_>);
 
-#[derive(Default)]
 pub(crate) struct Contributions {
     tabs: Vec<(SidebarTab, Option<(DocScope, AnyView)>)>,
+    theme: ShellTheme,
 }
 
 impl Contributions {
+    pub(crate) fn new(theme: ThemeMode, cx: &mut App) -> Self {
+        Self {
+            tabs: Vec::new(),
+            theme: ShellTheme(cx.new(|_| theme)),
+        }
+    }
+
+    /// Set the theme that contributed views read, and render them again when it changes.
+    pub(crate) fn set_theme(&self, theme: ThemeMode, cx: &mut App) {
+        if self.theme.get(cx) != theme {
+            self.theme.0.update(cx, |shown, cx| {
+                *shown = theme;
+                cx.notify();
+            });
+        }
+    }
+
     /// The tabs that show for `scope` at `placement`.
     pub(crate) fn shown_tabs<'a>(
         &'a self,
@@ -157,11 +190,11 @@ impl DesktopShellView {
 mod tests {
     use std::cell::{Cell, RefCell};
 
-    use ui::{AppContext as _, Context, IntoElement, Render, Styled, Window};
+    use ui::{Context, IntoElement, Render, Styled, Window};
     use ui_tokens::{ThemeMode, icons};
 
     use super::*;
-    use crate::{DesktopAppState, editor_host::tests::open_test_shell};
+    use crate::{DesktopAppState, ThemePreference, editor_host::tests::open_test_shell};
 
     thread_local! {
         /// The scopes that the sample tab built a view for.
@@ -295,6 +328,96 @@ mod tests {
             doc_id: first,
         };
         assert_eq!(last, expected);
+    }
+
+    thread_local! {
+        static THEMED_BUILDS: Cell<usize> = const { Cell::new(0) };
+        static SHELL_THEME: RefCell<Option<ShellTheme>> = const { RefCell::new(None) };
+    }
+
+    /// Fills its tab with a color of the theme that it reads while it renders.
+    struct ThemedPanel(ShellTheme);
+
+    impl Render for ThemedPanel {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let color = match self.0.get(cx) {
+                ThemeMode::Light => 0xff00ff,
+                ThemeMode::Dark => 0x00ffff,
+            };
+            ui::div().size_full().bg(ui::rgb(color))
+        }
+    }
+
+    fn configure_themed(slots: &mut WindowContributions<'_>) {
+        SHELL_THEME.with(|kept| *kept.borrow_mut() = Some(slots.theme()));
+        slots.add_sidebar_tab(SidebarTab {
+            build: Rc::new(|_, cx| {
+                THEMED_BUILDS.with(|built| built.set(built.get() + 1));
+                let theme = SHELL_THEME.with(|kept| kept.borrow().clone()).unwrap();
+                cx.new(|_| ThemedPanel(theme)).into()
+            }),
+            ..tab("contrib.themed", SidebarTabPlacement::AfterBuiltIn)
+        });
+    }
+
+    #[test]
+    fn contributed_tab_views_follow_the_shell_theme_without_a_new_build() {
+        let state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        // The preference, then (the theme that the view reads, the color of its tab).
+        let steps = [
+            (
+                ThemePreference::Light,
+                (ThemeMode::Light, [0xff, 0x00, 0xff]),
+            ),
+            (ThemePreference::Dark, (ThemeMode::Dark, [0x00, 0xff, 0xff])),
+            (
+                ThemePreference::Light,
+                (ThemeMode::Light, [0xff, 0x00, 0xff]),
+            ),
+        ];
+        for (index, (preference, (theme, rgb))) in steps.into_iter().enumerate() {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, cx| {
+                        if index == 0 {
+                            shell.configure(configure_themed);
+                            shell.state.inspector_tab =
+                                Some(DocInspectorTab::Contributed("contrib.themed"));
+                        }
+                        shell.state.set_theme_preference(preference);
+                        cx.notify();
+                    })
+                    .unwrap()
+            });
+            window.request_frame();
+            platform.run_until_parked();
+            let (read, painted) = app.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        let inspector =
+                            window.frame_snapshot().elements["desktop.inspector"].bounds;
+                        let frame = window.render_to_image().expect("render inspector");
+                        let painted = frame.enumerate_pixels().any(|(x, y, pixel)| {
+                            (x as f32) >= inspector.x
+                                && (x as f32) < inspector.x + inspector.width
+                                && (y as f32) >= inspector.y
+                                && (y as f32) < inspector.y + inspector.height
+                                && pixel.0[..3] == rgb
+                        });
+                        let read =
+                            SHELL_THEME.with(|kept| kept.borrow().as_ref().map(|t| t.get(cx)));
+                        (read, painted)
+                    })
+                    .unwrap()
+            });
+            let builds = THEMED_BUILDS.with(Cell::get);
+            assert_eq!(
+                (read, painted, builds),
+                (Some(theme), true, 1),
+                "step {index}"
+            );
+        }
     }
 
     thread_local! {

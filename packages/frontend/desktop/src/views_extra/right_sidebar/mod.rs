@@ -159,6 +159,7 @@ pub(crate) fn render_doc_inspector(
         .then(|| super::journals::journal_month_picker(palette, cx).into_any_element());
     let workspace_id = shell.state.store.active_workspace().id.clone();
     let scope = doc_id.map(|doc| shell.doc_scope(doc));
+    shell.contributions.set_theme(shell.state.theme, cx);
     let contributed = shell.contributions.sidebar_view(tab, scope, cx);
     ui::ViewElement::new(RightSidebar {
         tab,

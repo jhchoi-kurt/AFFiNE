@@ -41,7 +41,7 @@ use ui_tokens::{DARK_THEME, LIGHT_THEME, Rgba, ThemeMode, ThemeTokens};
 use ui_tokens::{bundled_font_bytes, bundled_script_font_bytes};
 
 pub use contributions::{
-    CONTRIBUTED_ID_PREFIX, DocScope, ShellConfigure, SidebarTab, SidebarTabPlacement,
+    CONTRIBUTED_ID_PREFIX, DocScope, ShellConfigure, ShellTheme, SidebarTab, SidebarTabPlacement,
     WindowContributions,
 };
 pub use doc_store::{
