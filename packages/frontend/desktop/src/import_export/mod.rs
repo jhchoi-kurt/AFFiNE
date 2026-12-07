@@ -19,7 +19,7 @@ mod web;
 mod zip_install;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{choose_files, deliver};
+pub(crate) use native::{choose_files, deliver, deliver_visual};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web::{choose_files, deliver};
 
@@ -386,9 +386,8 @@ pub(crate) fn export(
                 (".zip", "application/zip", zip)
             }
         }
-        // Native PNG and PDF render the editor, so they need only the file name.
         #[cfg(not(target_arch = "wasm32"))]
-        ExportFormat::Pdf | ExportFormat::Png => (".html", "text/html;charset=utf-8", Vec::new()),
+        ExportFormat::Png | ExportFormat::Pdf => bail!("Open the document in a pane to export it."),
         #[cfg(target_arch = "wasm32")]
         ExportFormat::Pdf | ExportFormat::Png => (".html", "text/html;charset=utf-8", html()?),
         ExportFormat::Html | ExportFormat::Print => (".html", "text/html;charset=utf-8", html()?),
@@ -402,7 +401,7 @@ pub(crate) fn export(
 }
 
 /// A file name stem for a document title.
-fn file_stem(title: &str) -> String {
+pub(crate) fn file_stem(title: &str) -> String {
     let stem: String = title
         .chars()
         .take(96)

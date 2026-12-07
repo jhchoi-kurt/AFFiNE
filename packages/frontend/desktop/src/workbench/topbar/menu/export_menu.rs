@@ -58,10 +58,6 @@ fn available(
         .iter()
         .copied()
         .filter(move |(format, ..)| match format {
-            // Native PNG and PDF capture one rendered frame, so they would cut a document that
-            // is taller than the window. They stay hidden until a full-height capture exists.
-            #[cfg(not(target_arch = "wasm32"))]
-            ExportFormat::Png | ExportFormat::Pdf => false,
             #[cfg(target_arch = "wasm32")]
             ExportFormat::Png | ExportFormat::Pdf => is_page,
             ExportFormat::Print => is_page,
@@ -429,7 +425,7 @@ impl RenderOnce for ExportRows {
                 });
                 let row = button(
                     ControlId::new(id, ui::snap_id!("desktop.header.export.{id}")),
-                    format == ExportFormat::Png && !cfg!(target_arch = "wasm32"),
+                    false,
                     palette,
                     move |_, window, app| {
                         let _ = row_shell
@@ -463,19 +459,61 @@ fn run(
     window: &mut Window,
     cx: &mut Context<DesktopShellView>,
 ) {
-    if matches!(
-        shell.cloud.active_access(&target.workspace),
-        Some(
-            affine_client::auth::AccountAccess::Sealed
-                | affine_client::auth::AccountAccess::SignedOut
-        )
-    ) || !target.activate(shell)
+    if !workspace_export_allowed(shell, target)
         || !shell.state.is_openable_doc(&target.doc)
+        || !target.activate(shell)
     {
         shell.close_header_overlay(window, cx);
         return;
     }
     let failed_title = export_menu(&shell.state.display_language).export_failed;
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(format, ExportFormat::Png | ExportFormat::Pdf) {
+        shell.close_header_overlay(window, cx);
+        let editor = shell.editor_host.pane_entity(target.pane);
+        let entry = shell.state.store.get_doc(&target.doc);
+        let (Some(editor), Some(entry)) = (editor, entry) else {
+            return show_error(
+                failed_title,
+                anyhow::anyhow!("Open the document in a pane to export it."),
+                window,
+                cx,
+            );
+        };
+        if !entry.is_hydrated() || editor.read(cx).active_doc_id() != Some(target.doc.as_str()) {
+            return show_error(
+                failed_title,
+                anyhow::anyhow!("The document is still loading."),
+                window,
+                cx,
+            );
+        }
+        let weak_shell = cx.entity().downgrade();
+        let current_target = target.clone();
+        let can_export = move |app: &App| {
+            weak_shell.upgrade().is_some_and(|entity| {
+                let shell = entity.read(app);
+                workspace_export_allowed(shell, &current_target)
+                    && current_target.pane_index(shell).is_some()
+                    && shell.state.is_openable_doc(&current_target.doc)
+                    && shell
+                        .editor_host
+                        .pane_entity(current_target.pane)
+                        .is_some_and(|editor| {
+                            editor.read(app).active_doc_id() == Some(current_target.doc.as_str())
+                        })
+            })
+        };
+        return crate::import_export::deliver_visual(
+            format,
+            &entry.meta.title,
+            editor,
+            can_export,
+            failed_title,
+            window,
+            cx,
+        );
+    }
     shell.sync_editors(cx);
     if shell.state.store.ensure_doc_hydrated(&target.doc) != Ok(true) {
         show_error(
@@ -516,9 +554,6 @@ fn run(
         .cloned()
         .unwrap_or_else(playground::default_block_link_origin);
     let editor = shell.editor_host.pane_entity(target.pane);
-    let region = editor
-        .as_ref()
-        .map(|entity| entity.read(cx).canvas_rect(window));
     let blobs = editor
         .as_ref()
         .map(|entity| &entity.read(cx).document().blobs);
@@ -536,8 +571,21 @@ fn run(
             Ok(text) => cx.write_to_clipboard(ui::ClipboardItem::new_string(text)),
             Err(error) => show_error(failed_title, error.into(), window, cx),
         },
-        Ok(file) => deliver(format, file, region, window, cx),
+        #[cfg(not(target_arch = "wasm32"))]
+        Ok(file) => deliver(format, file, failed_title, window, cx),
+        #[cfg(target_arch = "wasm32")]
+        Ok(file) => deliver(format, file, None, window, cx),
         Err(error) => show_error(failed_title, error, window, cx),
+    }
+}
+
+fn workspace_export_allowed(shell: &DesktopShellView, target: &DocTarget) -> bool {
+    use affine_client::auth::AccountAccess;
+    match shell.cloud.active_access(&target.workspace) {
+        Some(AccountAccess::Sealed | AccountAccess::SignedOut) => false,
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(AccountAccess::VaultLocked) => false,
+        _ => true,
     }
 }
 
@@ -548,46 +596,144 @@ mod tests {
     #[test]
     fn export_menu_matches_web_items_and_icons() {
         let en = crate::i18n::export_menu_for(crate::i18n::Locale::En);
-        let page: Vec<_> = available(true, en)
-            .map(|(_, id, label, icon)| (id, label, icon.name))
-            .collect();
-        let web = cfg!(target_arch = "wasm32");
-        let expected: Vec<_> = [
-            ("html", "Export to HTML", "ExportToHtmlIcon", true),
-            ("png", "Export to PNG", "ExportToPngIcon", web),
-            (
-                "markdown",
-                "Export to Markdown",
-                "ExportToMarkdownIcon",
-                true,
-            ),
-            (
-                "copy_markdown",
-                "Copy as Markdown",
-                "ExportToMarkdownIcon",
-                true,
-            ),
-            ("pdf", "Export to PDF", "PrinterIcon", web),
-            ("snapshot", "Export to Snapshot", "PageIcon", true),
-            ("print", "Print", "PrinterIcon", true),
-        ]
-        .into_iter()
-        .filter(|item| item.3)
-        .map(|(id, label, icon, _)| (id, label, icon))
-        .collect();
-        assert_eq!(page, expected);
-
-        let edgeless: Vec<_> = available(false, en)
-            .map(|(_, id, label, icon)| (id, label, icon.name))
-            .collect();
-        assert_eq!(
-            edgeless,
-            [
-                ("html", "Export to HTML", "ExportToHtmlIcon"),
-                ("markdown", "Export to Markdown", "ExportToMarkdownIcon"),
-                ("copy_markdown", "Copy as Markdown", "ExportToMarkdownIcon"),
-                ("snapshot", "Export to Snapshot", "PageIcon"),
+        for is_page in [true, false] {
+            let items: Vec<_> = available(is_page, en)
+                .map(|(_, id, label, icon)| (id, label, icon.name))
+                .collect();
+            let visual = is_page || !cfg!(target_arch = "wasm32");
+            let expected: Vec<_> = [
+                ("html", "Export to HTML", "ExportToHtmlIcon", true),
+                ("png", "Export to PNG", "ExportToPngIcon", visual),
+                (
+                    "markdown",
+                    "Export to Markdown",
+                    "ExportToMarkdownIcon",
+                    true,
+                ),
+                (
+                    "copy_markdown",
+                    "Copy as Markdown",
+                    "ExportToMarkdownIcon",
+                    true,
+                ),
+                ("pdf", "Export to PDF", "PrinterIcon", visual),
+                ("snapshot", "Export to Snapshot", "PageIcon", true),
+                ("print", "Print", "PrinterIcon", is_page),
             ]
-        );
+            .into_iter()
+            .filter(|item| item.3)
+            .map(|(id, label, icon, _)| (id, label, icon))
+            .collect();
+            assert_eq!(items, expected);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_export_menu_can_cancel_without_changing_the_document() -> anyhow::Result<()> {
+        use anyhow::Context as _;
+        use ui::point;
+
+        let evidence = std::env::var_os("AFFINE_EXPORT_MENU_EVIDENCE");
+        for (theme, name) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            let state = crate::DesktopAppState::seed_showcase(theme, "2026-12-07");
+            let (platform, app, handle, window) =
+                crate::editor_host::tests::open_test_shell(state, 1280, 800);
+            let frame = || {
+                window.request_frame();
+                platform.run_until_parked();
+            };
+            let click = |id: &str| -> anyhow::Result<()> {
+                let bounds = app
+                    .update(|app| {
+                        handle.update(app, |_, window, _| {
+                            window
+                                .frame_snapshot()
+                                .elements
+                                .get(id)
+                                .map(|row| row.bounds)
+                        })
+                    })?
+                    .with_context(|| format!("Find {id}."))?;
+                window.simulate_click(point(
+                    px(bounds.x + bounds.width / 2.0),
+                    px(bounds.y + bounds.height / 2.0),
+                ));
+                frame();
+                Ok(())
+            };
+            frame();
+            click("desktop.topbar.more")?;
+            click("desktop.header.menu.export")?;
+            if let Some(dir) = &evidence {
+                let image =
+                    app.update(|app| handle.update(app, |_, window, _| window.render_to_image()))??;
+                assert_eq!(image.dimensions(), (1280, 800));
+                image.save(std::path::Path::new(dir).join(format!("export-menu-{name}.png")))?;
+            }
+            let state = || {
+                app.update(|app| {
+                    handle.update(app, |shell, _, cx| {
+                        let pane = shell.state().split.active();
+                        let editor = shell.editor_host().pane_entity(pane.id).context("Pane")?;
+                        Ok::<_, anyhow::Error>((
+                            editor.read(cx).doc_rev(),
+                            editor.read(cx).scroll_offset(),
+                        ))
+                    })
+                })
+            };
+            let before = state()??;
+            click("desktop.header.export.png")?;
+            assert_eq!(state()??, before);
+            assert!(
+                app.update(|app| handle.update(app, |shell, _, _| shell.header_overlay.is_none()))?
+            );
+        }
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_png_and_pdf_actions_reject_a_trashed_document_before_activating_its_pane()
+    -> anyhow::Result<()> {
+        use crate::workbench::topbar::menu::HeaderOverlay;
+        use crate::{DesktopAppState, DocViewMode, editor_host::tests::open_test_shell};
+        use anyhow::Context as _;
+
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-07");
+        state.open_doc_in_split_with_mode("doc-board".into(), DocViewMode::Edgeless);
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        window.request_frame();
+        platform.run_until_parked();
+        app.update(|app| {
+            handle.update(app, |shell, window, cx| {
+                let doc = "doc-board";
+                let pane = shell.state.split.panes.get(1).context("Second pane")?;
+                let target = DocTarget {
+                    doc: doc.into(),
+                    workspace: shell.state.store.active_workspace().id.clone(),
+                    pane: pane.id,
+                    tab: pane.active_tab().id,
+                };
+                assert_eq!(target.pane_index(shell), Some(1));
+                shell.state.split.focus_pane(0);
+                shell
+                    .state
+                    .store
+                    .docs
+                    .get_mut(doc)
+                    .context("Board")?
+                    .meta
+                    .trashed = true;
+
+                for format in [ExportFormat::Png, ExportFormat::Pdf] {
+                    shell.show_header_overlay(HeaderOverlay::share(target.clone()), window, cx);
+                    assert!(shell.header_overlay.is_some());
+                    run(format, &target, shell, window, cx);
+                    assert_eq!(shell.state.split.active_pane, 0);
+                    assert!(shell.header_overlay.is_none());
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+        })?
     }
 }
