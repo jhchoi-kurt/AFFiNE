@@ -5,6 +5,7 @@ mod account_sheet;
 mod app_tabs;
 mod cloud_sheets;
 mod collab_widgets;
+mod comments_sheet;
 mod doc_card;
 mod doc_info_sheet;
 mod experimental_sheet;
@@ -22,6 +23,7 @@ mod members_sheet;
 mod native_export;
 #[cfg(not(target_family = "wasm"))]
 mod native_media;
+mod notifications_sheet;
 mod page;
 mod page_directory;
 mod page_editor;
@@ -440,6 +442,9 @@ impl MobileShellView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.keystroke.key == "escape" && self.state.cancel_discussion_confirm() {
+            return cx.notify();
+        }
         let rtl = self.state.locale().direction().is_rtl();
         let Some(mut field) = self.state.active_text_field() else {
             return;
@@ -504,6 +509,7 @@ impl Render for MobileShellView {
         self.sheet_gesture.update(&mut self.state, window, now_ms);
         self.state.settle_animations(now_ms);
         self.page_editor.drain_events(&mut self.state, now_ms);
+        self.sync_discussion(cx);
 
         let locale = self.state.locale();
         let dir = locale.direction();
@@ -654,11 +660,7 @@ impl Render for MobileShellView {
         );
         // An overlay sheet over the page takes the focus from the editor, so its keyboard goes
         // down.
-        if (editor_mounted
-            || matches!(
-                self.state.active_sheet,
-                MobileSheet::SignIn | MobileSheet::AddServer | MobileSheet::Members
-            ))
+        if (editor_mounted || self.state.active_sheet.takes_text())
             && self.state.active_sheet != MobileSheet::None
             && !self.search_focus.is_focused(window)
         {

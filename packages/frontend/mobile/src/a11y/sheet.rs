@@ -469,6 +469,14 @@ pub(super) fn insert_sheet_a11y_nodes(
                 &mut cols,
             );
         }
+        MobileSheet::Comments | MobileSheet::Notifications => {
+            disabled_rows = super::discussion_sheet::append_discussion_sheet_a11y_nodes(
+                state,
+                strings,
+                &mut intro_nodes,
+                &mut cols,
+            );
+        }
         MobileSheet::None => {}
     }
 

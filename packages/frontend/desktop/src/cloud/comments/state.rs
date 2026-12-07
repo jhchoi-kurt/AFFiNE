@@ -8,7 +8,7 @@ use affine_store::AccountScope;
 use playground::CommentSelection;
 use serde_json::Value;
 
-use super::{CommentRows, PAGE_SIZE, plain_text};
+use super::{CommentRows, PAGE_SIZE, comment_plain_text};
 
 /// Body of a BlockSuite comment or reply passed through the semantic comment port.
 pub type CommentContent = Value;
@@ -100,7 +100,9 @@ impl Comments {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
-            Some(Composer::Edit { original, .. }) => plain_text(original).unwrap_or_default(),
+            Some(Composer::Edit { original, .. }) => {
+                comment_plain_text(original).unwrap_or_default()
+            }
             None => String::new(),
         }
     }

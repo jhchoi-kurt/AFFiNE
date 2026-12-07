@@ -1,14 +1,18 @@
-use affine_client::remote::CommentDocMode;
+//! The BlockSuite snapshot body of a comment or a reply: build one from plain text, read its
+//! text and quote, and replace the text of a plain body without loss.
+
 use serde_json::{Value, json};
 
-pub(crate) fn preview_text(content: &Value) -> Option<&str> {
+use super::CommentDocMode;
+
+pub fn comment_quote(content: &Value) -> Option<&str> {
     content
         .get("preview")
         .and_then(Value::as_str)
         .filter(|quote| !quote.is_empty())
 }
 
-pub(crate) fn comment_text(content: &Value) -> String {
+pub fn comment_text(content: &Value) -> String {
     fn read(block: &Value, lines: &mut Vec<String>) {
         if let Some(delta) = block.pointer("/props/text/delta").and_then(Value::as_array) {
             lines.push(
@@ -76,7 +80,7 @@ fn plain_delta_pointer(content: &Value) -> Option<String> {
 }
 
 /// The text of a body that a plain text edit can replace without loss.
-pub(crate) fn plain_text(content: &Value) -> Option<String> {
+pub fn comment_plain_text(content: &Value) -> Option<String> {
     let delta = content
         .pointer(&plain_delta_pointer(content)?)?
         .as_array()?;
@@ -89,14 +93,14 @@ pub(crate) fn plain_text(content: &Value) -> Option<String> {
 }
 
 /// Replace the text of a plain body. Keeps the block IDs and every other field.
-pub(super) fn with_plain_text(content: &Value, text: &str) -> Option<Value> {
+pub fn with_comment_plain_text(content: &Value, text: &str) -> Option<Value> {
     let pointer = plain_delta_pointer(content)?;
     let mut edited = content.clone();
     *edited.pointer_mut(&pointer)? = json!([{ "insert": text }]);
     Some(edited)
 }
 
-pub(super) fn body_content(text: &str, preview: Option<&str>, mode: CommentDocMode) -> Value {
+pub fn comment_body(text: &str, preview: Option<&str>, mode: CommentDocMode) -> Value {
     let delta = |text| {
         json!({ "$blocksuite:internal:text$": true, "delta": [
         { "insert": text }
@@ -134,7 +138,7 @@ mod tests {
 
     #[test]
     fn only_plain_single_paragraph_bodies_take_a_lossless_text_edit() {
-        let plain = body_content("Ship it", Some("quote"), CommentDocMode::Page);
+        let plain = comment_body("Ship it", Some("quote"), CommentDocMode::Page);
         let paragraph = "/snapshot/blocks/children/0/children/0";
         let with = |pointer: &str, value: Value| {
             let mut content = plain.clone();
@@ -184,13 +188,16 @@ mod tests {
             ("no snapshot", json!({ "preview": "quote" })),
         ];
         for (label, content) in cases {
-            assert_eq!(plain_text(&content), None, "{label}");
-            assert_eq!(with_plain_text(&content, "edited"), None, "{label}");
+            assert_eq!(comment_plain_text(&content), None, "{label}");
+            assert_eq!(with_comment_plain_text(&content, "edited"), None, "{label}");
         }
 
-        assert_eq!(plain_text(&plain).as_deref(), Some("Ship it"));
-        let edited = with_plain_text(&plain, "Ship it today").expect("plain body");
-        assert_eq!(plain_text(&edited).as_deref(), Some("Ship it today"));
+        assert_eq!(comment_plain_text(&plain).as_deref(), Some("Ship it"));
+        let edited = with_comment_plain_text(&plain, "Ship it today").expect("plain body");
+        assert_eq!(
+            comment_plain_text(&edited).as_deref(),
+            Some("Ship it today")
+        );
         assert_eq!(edited, with(&delta, json!([{ "insert": "Ship it today" }])));
     }
 }

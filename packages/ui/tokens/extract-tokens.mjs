@@ -116,6 +116,7 @@ const CORE_ICONS = [
   ['VIEW_LAYERS', 'ViewLayersIcon'],
   ['TAG', 'TagIcon'],
   ['SETTINGS', 'SettingsIcon'],
+  ['NOTIFICATION', 'NotificationIcon'],
   ['SPLIT_VIEW', 'SplitViewIcon'],
   ['EXPAND_FULL', 'ExpandFullIcon'],
   ['HOME', 'HomeIcon'],

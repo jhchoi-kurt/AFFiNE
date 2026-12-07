@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
-use affine_client::remote::{Comment, CommentDraftTarget, CommentEntry};
+use affine_client::remote::{
+    Comment, CommentDraftTarget, CommentEntry, comment_plain_text, comment_quote, comment_text,
+};
 use ui::{
     AnyElement, App, AppContext as _, ElementId, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, RenderOnce, SharedString,
@@ -11,7 +13,7 @@ use super::{button, display_time, vertical_scroll};
 use crate::{
     DesktopFlexExt as _, DesktopPalette, DesktopShellView,
     cloud::{
-        comments::{CommentAction, Composer, Filter, comment_text, plain_text, preview_text},
+        comments::{CommentAction, Composer, Filter},
         input::CloudTextInput,
     },
 };
@@ -368,7 +370,7 @@ fn thread(
         } else {
             palette.bg_canvas
         });
-    if let Some(quote) = preview_text(&comment.entry.content) {
+    if let Some(quote) = comment_quote(&comment.entry.content) {
         let id = thread_id.clone();
         let action_shell = shell.clone();
         card = card.child(
@@ -582,7 +584,7 @@ fn entry(
                     ),
             );
         } else {
-            let edit = plain_text(&entry.content)
+            let edit = comment_plain_text(&entry.content)
                 .is_some()
                 .then(|| Composer::Edit {
                     id: entry.id.clone(),

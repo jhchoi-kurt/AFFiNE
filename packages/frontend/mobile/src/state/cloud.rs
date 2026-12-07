@@ -15,8 +15,9 @@ use affine_client::{
     ServerRegistry, SignInFlow, SignInStep, SignOutGuard,
     enable_cloud::{EnableCloudSnapshot, TargetView},
     remote::{
-        BlobPort, CatalogPort, DocHistoryPort, DocPublicationPort, DocumentPeer, RemoteError,
-        ServerProbePort, SessionInfo, SessionPort, WorkspaceMembersPort,
+        BlobPort, CatalogPort, CommentsPort, DocHistoryPort, DocPublicationPort, DocumentPeer,
+        NotificationsPort, RemoteError, ServerProbePort, SessionInfo, SessionPort,
+        WorkspaceMembersPort,
     },
     space_sync::AwarenessBridge,
 };
@@ -77,6 +78,14 @@ pub trait MobileCloudHost: Send {
     }
     /// History of cloud documents.
     fn history_port(&mut self) -> Option<&mut dyn DocHistoryPort> {
+        None
+    }
+    /// Comments of cloud documents.
+    fn comments_port(&mut self) -> Option<&mut dyn CommentsPort> {
+        None
+    }
+    /// The notification inbox of a cloud account.
+    fn notifications_port(&mut self) -> Option<&mut dyn NotificationsPort> {
         None
     }
     /// Durably persist `EnableCloudSnapshot` before `create_remote` sends any create request.

@@ -1,6 +1,7 @@
 //! Offscreen evidence of the collaboration sheets (`mobile-harness collab-gallery --out <dir>`):
 //! `Members`, the invitation, `Share`, the public document reader, and `History` with its
-//! preview and changes, in light and dark at `390×844 @ 2x`. The fixtures answer like host
+//! preview and changes, the comments, and the notifications (`discussion_gallery.rs`), in
+//! light and dark at `390×844 @ 2x`. The fixtures answer like host
 //! ports: member pages, a published document with its root, and two history versions.
 
 use std::future::ready;
@@ -32,13 +33,13 @@ use ui_tokens::ThemeMode;
 
 use super::{cloud_fixtures::seed_signed_in_alice, shell_gallery::GalleryArgs, start_session};
 
-const WS: &str = "ws-cloud-team";
-const DOC: &str = "cloud-doc-roadmap";
+pub(super) const WS: &str = "ws-cloud-team";
+pub(super) const DOC: &str = "cloud-doc-roadmap";
 
-type ViewSetup = fn(&mut MobileShellView, &mut Context<MobileShellView>) -> Result<()>;
+pub(super) type ViewSetup = fn(&mut MobileShellView, &mut Context<MobileShellView>) -> Result<()>;
 
 /// The signed-in showcase with the cloud workspace open.
-fn cloud_view(view: &mut MobileShellView) -> AccountScope {
+pub(super) fn cloud_view(view: &mut MobileShellView) -> AccountScope {
     let state = &mut view.state;
     let scope = seed_signed_in_alice(state);
     state.close_sheet(0.0);
@@ -384,7 +385,7 @@ const SHOTS: [(&str, ViewSetup); 8] = [
 /// Render every collaboration shot in both themes with one phone session.
 pub(super) fn run_collab_gallery(args: GalleryArgs) -> Result<()> {
     std::fs::create_dir_all(&args.out_dir)?;
-    for (name, setup) in SHOTS {
+    for &(name, setup) in SHOTS.iter().chain(&super::discussion_gallery::SHOTS) {
         if args
             .only
             .as_deref()

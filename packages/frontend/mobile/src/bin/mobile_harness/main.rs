@@ -9,6 +9,7 @@
 mod audit_matrix;
 mod cloud_fixtures;
 mod collab_gallery;
+mod discussion_gallery;
 mod export_gallery;
 mod scale;
 mod shell_gallery;

@@ -1,9 +1,12 @@
 //! Async drivers of the collaboration sheets. Each request checks out the `MobileCloudHost`,
 //! calls one host port with real `async fn` futures, and applies the answer only while its
-//! generation is current (`state::CollabState`).
+//! generation is current (`state::CollabState`). The `Comments` sheet and the notification
+//! inbox keep sessions of their own (`state::DiscussionState`).
 
+mod comments;
 mod history;
 mod members;
+mod notifications;
 
 use affine_client::{
     ArchivedHistoryRevert,
@@ -222,6 +225,13 @@ impl MobileShellView {
         }
     }
 
+    /// Keep the notification inbox and the comment handlers of the editor in step with the
+    /// signed-in account and the shown document. Runs each frame.
+    pub(crate) fn sync_discussion(&mut self, cx: &mut Context<Self>) {
+        self.sync_notification_inbox(cx);
+        self.sync_comment_editor(cx);
+    }
+
     pub(crate) fn collab_error_message(&self, error: &CollabError) -> CollabMessage {
         let strings = self.state.locale().strings();
         CollabMessage::error(match error {
@@ -424,6 +434,16 @@ impl MobileShellView {
                 true
             }
             (MobileSheet::History, id) => self.perform_history_a11y_action(id, cx),
+            (MobileSheet::DocActions, "mobile.sheet.doc_action.comments") => {
+                let Some(doc_id) = self.state.page_doc_id().map(str::to_string) else {
+                    return false;
+                };
+                self.open_comments_action(&doc_id, Some("mobile.page.more_btn"), cx)
+            }
+            (MobileSheet::Comments, id) => self.perform_comments_a11y_action(id, cx),
+            (MobileSheet::None | MobileSheet::Notifications, id) => {
+                self.perform_notifications_a11y_action(id, cx)
+            }
             _ => false,
         }
     }

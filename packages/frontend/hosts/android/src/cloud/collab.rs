@@ -1,7 +1,7 @@
 //! Collaboration ports (`MobileCloudHost`) for the Android host.
 //!
 //! Scoped collaboration requests (`WorkspaceMembersPort`, `DocPublicationPort`,
-//! `DocHistoryPort`, and `CatalogPort`) look up the live bearer token and generation from
+//! `DocHistoryPort`, `CommentsPort`, `NotificationsPort`, and `CatalogPort`) look up the live bearer token and generation from
 //! `CloudRuntime`'s `AuthCoordinator`, drop the channel sender before awaiting, and run HTTP
 //! requests directly on the caller's executor over `AndroidHttpTransport`. Unscoped
 //! `ServerProbePort` requests bypass the worker thread completely with zero credentials.
@@ -14,16 +14,18 @@
 use std::sync::Arc;
 
 use affine_client::remote::{
-    AcceptInviteOutcome, AccountProfile, CatalogPort, DocHistoryEntry, DocHistoryPage,
+    AcceptInviteOutcome, AccountProfile, CatalogPort, Comment, CommentChangePage, CommentTarget,
+    CommentsPort, CreateCommentInput, CreateReplyInput, DocHistoryEntry, DocHistoryPage,
     DocHistoryPort, DocHistorySnapshot, DocPublicationPort, DocShareState, InviteLinkInfo,
     InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, MemberInviteStatus, MemberPage,
-    MemberQuery, MemberUserId, PublicDocSummary, PublicDocViewMode, Quota, RemoteError,
-    RemoteFuture, RemoteWorkspace, ServerProbe, ServerProbePort, WorkspaceCapabilities,
-    WorkspaceMembersPort, WorkspaceRole,
+    MemberQuery, MemberUserId, Notification, NotificationsPort, Page, PageQuery, PublicDocSummary,
+    PublicDocViewMode, Quota, RemoteError, RemoteFuture, RemoteWorkspace, Reply, ServerProbe,
+    ServerProbePort, WorkspaceCapabilities, WorkspaceMembersPort, WorkspaceRole,
 };
 use affine_compat_v027::CompatV027Adapter;
 use affine_mobile::state::MobileCloudHost;
 use affine_store::{AccountScope, CanonicalOrigin};
+use serde_json::Value;
 
 use super::{
     collab_dispatch::{CloudDispatch, current_dispatch, handle_unauthorized, lookup_token},
@@ -563,6 +565,123 @@ impl DocHistoryPort for AndroidCloudMobileHost {
     }
 }
 
+/// Forward one scoped port call to the adapter with owned copies of its arguments.
+macro_rules! scoped {
+    ($host:ident.$run:ident($scope:ident) $call:ident($($arg:ident),*)) => {{
+        let scope = $scope.clone();
+        $(let $arg = $arg.to_owned();)*
+        $host.$run(scope.clone(), move |adapter| {
+            let scope = scope.clone();
+            $(let $arg = $arg.clone();)*
+            Box::pin(async move { adapter.$call(&scope, $(&$arg),*).await })
+        })
+    }};
+}
+
+impl CommentsPort for AndroidCloudMobileHost {
+    fn list_comments<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        target: &'a CommentTarget,
+        query: &'a PageQuery,
+    ) -> RemoteFuture<'a, Page<Comment>> {
+        scoped!(self.run_read(scope) list_comments(target, query))
+    }
+
+    fn list_comment_changes<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        target: &'a CommentTarget,
+        query: &'a PageQuery,
+    ) -> RemoteFuture<'a, CommentChangePage> {
+        scoped!(self.run_read(scope) list_comment_changes(target, query))
+    }
+
+    fn create_comment<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        input: &'a CreateCommentInput,
+    ) -> RemoteFuture<'a, Comment> {
+        scoped!(self.run_write(scope) create_comment(input))
+    }
+
+    fn update_comment<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        id: &'a str,
+        content: &'a Value,
+    ) -> RemoteFuture<'a, bool> {
+        scoped!(self.run_write(scope) update_comment(id, content))
+    }
+
+    fn delete_comment<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        id: &'a str,
+    ) -> RemoteFuture<'a, bool> {
+        scoped!(self.run_write(scope) delete_comment(id))
+    }
+
+    fn resolve_comment<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        id: &'a str,
+        resolved: bool,
+    ) -> RemoteFuture<'a, bool> {
+        let (scope, id) = (scope.clone(), id.to_owned());
+        self.run_write(scope.clone(), move |adapter| {
+            Box::pin(async move { adapter.resolve_comment(&scope, &id, resolved).await })
+        })
+    }
+
+    fn create_reply<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        input: &'a CreateReplyInput,
+    ) -> RemoteFuture<'a, Reply> {
+        scoped!(self.run_write(scope) create_reply(input))
+    }
+
+    fn update_reply<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        id: &'a str,
+        content: &'a Value,
+    ) -> RemoteFuture<'a, bool> {
+        scoped!(self.run_write(scope) update_reply(id, content))
+    }
+
+    fn delete_reply<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        id: &'a str,
+    ) -> RemoteFuture<'a, bool> {
+        scoped!(self.run_write(scope) delete_reply(id))
+    }
+}
+
+impl NotificationsPort for AndroidCloudMobileHost {
+    fn list_notifications<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        query: &'a PageQuery,
+    ) -> RemoteFuture<'a, Page<Notification>> {
+        scoped!(self.run_read(scope) list_notifications(query))
+    }
+
+    fn read_notification<'a>(
+        &'a mut self,
+        scope: &'a AccountScope,
+        id: &'a str,
+    ) -> RemoteFuture<'a, bool> {
+        scoped!(self.run_write(scope) read_notification(id))
+    }
+
+    fn read_all_notifications<'a>(&'a mut self, scope: &'a AccountScope) -> RemoteFuture<'a, bool> {
+        scoped!(self.run_write(scope) read_all_notifications())
+    }
+}
+
 impl MobileCloudHost for AndroidCloudMobileHost {
     fn account_sessions<'a>(
         &'a mut self,
@@ -597,6 +716,14 @@ impl MobileCloudHost for AndroidCloudMobileHost {
     }
 
     fn history_port(&mut self) -> Option<&mut dyn DocHistoryPort> {
+        Some(self)
+    }
+
+    fn comments_port(&mut self) -> Option<&mut dyn CommentsPort> {
+        Some(self)
+    }
+
+    fn notifications_port(&mut self) -> Option<&mut dyn NotificationsPort> {
         Some(self)
     }
 }

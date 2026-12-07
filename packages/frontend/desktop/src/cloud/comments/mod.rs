@@ -14,10 +14,8 @@ use playground::CommentSelection;
 use serde_json::json;
 use ui::Context;
 
-pub(crate) use super::comment_content::{comment_text, plain_text, preview_text};
-use super::{
-    comment_content::{body_content, with_plain_text},
-    comment_rows::CommentRows,
+use affine_client::remote::{
+    CommentRows, comment_body, comment_plain_text, with_comment_plain_text,
 };
 pub use state::CommentContent;
 pub(crate) use state::{CommentAction, Comments, Composer, Filter};
@@ -224,7 +222,7 @@ impl DesktopShellView {
             return;
         };
         let lossless = match &composer {
-            Composer::Edit { original, .. } => plain_text(original).is_some(),
+            Composer::Edit { original, .. } => comment_plain_text(original).is_some(),
             Composer::New(_) => true,
         };
         if lossless && self.comments_writable(&target.doc_id) {
@@ -311,7 +309,7 @@ impl DesktopShellView {
                 }),
             ) => {
                 let current = state.rows.entry(id, parent.as_deref());
-                match with_plain_text(original, &body) {
+                match with_comment_plain_text(original, &body) {
                     Some(edited) if current.is_some_and(|entry| entry.content == *original) => {
                         Some(edited)
                     }
@@ -387,7 +385,7 @@ impl DesktopShellView {
                             let Some(composer) = &composer else {
                                 return Err(rejected());
                             };
-                            let content = body_content(&body, quote.as_deref(), doc_mode);
+                            let content = comment_body(&body, quote.as_deref(), doc_mode);
                             match composer {
                                 Composer::New(CommentDraftTarget::Root) => port
                                     .create_comment(
@@ -410,7 +408,7 @@ impl DesktopShellView {
                                             comment_id: id.clone(),
                                             doc_title,
                                             doc_mode,
-                                            content: body_content(&body, None, doc_mode),
+                                            content: comment_body(&body, None, doc_mode),
                                             mentions: None,
                                         },
                                     )

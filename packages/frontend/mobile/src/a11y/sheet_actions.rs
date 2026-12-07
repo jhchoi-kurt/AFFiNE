@@ -185,6 +185,9 @@ pub(super) fn perform_sheet_a11y_action(
                 DocAction::History => {
                     state.open_history_sheet(&doc_id, Some("mobile.page.more_btn"), now_ms)
                 }
+                DocAction::Comments => {
+                    state.open_comments_sheet(&doc_id, Some("mobile.page.more_btn"), now_ms)
+                }
                 DocAction::ViewInfo
                 | DocAction::Toc
                 | DocAction::JournalConflicts
@@ -487,6 +490,8 @@ pub(super) fn perform_sheet_a11y_action(
         | MobileSheet::InviteAccept
         | MobileSheet::Share
         | MobileSheet::History
+        | MobileSheet::Comments
+        | MobileSheet::Notifications
         | MobileSheet::None => false,
     }
 }

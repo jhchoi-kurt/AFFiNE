@@ -414,6 +414,8 @@ pub(super) fn insert_home_a11y_nodes(
     };
     let dense = geometry.scroll_y >= DENSE_AT;
     let content_y = HEADER_H - geometry.scroll_y;
+    let inbox = &state.discussion.inbox;
+    let bell_w = if inbox.available() { 48.0 } else { 0.0 };
     add(
         "mobile.home.workspace_btn",
         &state.active_workspace().summary.name,
@@ -427,7 +429,7 @@ pub(super) fn insert_home_a11y_nodes(
             (content_y + 4.0).max(HEADER_H)
         },
         if dense {
-            (width - 74.0).max(0.0)
+            (width - 74.0 - bell_w).max(0.0)
         } else {
             width - 32.0
         },
@@ -448,6 +450,28 @@ pub(super) fn insert_home_a11y_nodes(
         44.0,
         44.0,
     );
+    if inbox.available() {
+        let d = strings.discussion;
+        let name = match inbox.badge() {
+            Some(count) => format!(
+                "{}, {}",
+                d.notifications_title,
+                d.unread.replace("{count}", &count)
+            ),
+            None => d.notifications_title.to_owned(),
+        };
+        add(
+            "mobile.home.notifications_btn",
+            &name,
+            AccessibilityRole::Button,
+            None,
+            false,
+            width - 102.0,
+            6.0,
+            44.0,
+            44.0,
+        );
+    }
     let search_y = content_y + 67.0;
     let visible_search_top = search_y.max(HEADER_H);
     let visible_search_bottom = (search_y + 44.0).min(height);

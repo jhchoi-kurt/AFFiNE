@@ -2,26 +2,26 @@
 
 use std::collections::{HashMap, HashSet};
 
-use affine_client::remote::{Comment, CommentChange, CommentEntry, Reply};
+use super::{Comment, CommentChange, CommentEntry, Reply};
 
 /// The threads that the comment panel shows, and the IDs of the comments and replies that the
 /// change feed deleted. A list page that was read before a deletion cannot bring them back.
 #[derive(Default)]
-pub(crate) struct CommentRows {
-    pub(crate) threads: Vec<Comment>,
+pub struct CommentRows {
+    pub threads: Vec<Comment>,
     deleted: HashSet<String>,
     /// Replies that the change feed sent before their thread reached the panel, by thread ID.
     early_replies: HashMap<String, Vec<Reply>>,
 }
 
 impl CommentRows {
-    pub(super) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.threads.clear();
         self.deleted.clear();
         self.early_replies.clear();
     }
 
-    pub(super) fn replace(&mut self, snapshot: Vec<Comment>) {
+    pub fn replace(&mut self, snapshot: Vec<Comment>) {
         self.threads = snapshot;
         self.deleted.clear();
         self.early_replies.clear();
@@ -29,7 +29,7 @@ impl CommentRows {
 
     /// Merge a list page. A thread that the change feed already put in the panel keeps the more
     /// recent root entry and gains the replies of the page that it does not have yet.
-    pub(super) fn merge_page(&mut self, page: Vec<Comment>) {
+    pub fn merge_page(&mut self, page: Vec<Comment>) {
         for thread in page {
             if self.deleted.contains(&thread.entry.id) {
                 continue;
@@ -67,7 +67,7 @@ impl CommentRows {
         }
     }
 
-    pub(super) fn project(&mut self, change: CommentChange) {
+    pub fn project(&mut self, change: CommentChange) {
         match change {
             CommentChange::UpdateComment { entry, resolved } => {
                 if let Some(row) = self.threads.iter_mut().find(|row| row.entry.id == entry.id) {
@@ -129,7 +129,7 @@ impl CommentRows {
         }
     }
 
-    pub(super) fn entry(&self, id: &str, parent: Option<&str>) -> Option<&CommentEntry> {
+    pub fn entry(&self, id: &str, parent: Option<&str>) -> Option<&CommentEntry> {
         match parent {
             Some(parent) => self
                 .threads
@@ -147,11 +147,7 @@ impl CommentRows {
         }
     }
 
-    pub(super) fn entry_mut(
-        &mut self,
-        id: &str,
-        parent: Option<&str>,
-    ) -> Option<&mut CommentEntry> {
+    pub fn entry_mut(&mut self, id: &str, parent: Option<&str>) -> Option<&mut CommentEntry> {
         match parent {
             Some(parent) => self
                 .threads

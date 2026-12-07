@@ -2,8 +2,6 @@
 
 pub(crate) mod chrome;
 pub mod collab;
-mod comment_content;
-mod comment_rows;
 pub(crate) mod comments;
 pub use comments::CommentContent;
 mod controller;

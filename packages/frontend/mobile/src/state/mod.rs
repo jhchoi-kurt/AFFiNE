@@ -7,6 +7,7 @@ mod cloud_migration;
 mod cloud_ops;
 mod collab;
 mod derived;
+mod discussion;
 mod home;
 mod page_session;
 mod settings;
@@ -52,6 +53,10 @@ pub use collab::{
 };
 pub use derived::WorkStats;
 pub(crate) use derived::cached;
+pub use discussion::{
+    COMMENT_PAGE_SIZE, CommentComposer, CommentFilter, CommentRef, CommentsPanel, DiscussionState,
+    NOTIFICATION_PAGE_SIZE, NotificationInbox, NotificationJump,
+};
 use home::HomeState;
 pub(crate) use home::{NEW_PAGE_ID, TAB_BAR_HEIGHT, home_copy};
 pub use page_session::{DocAction, PageSession, TocEntry, VIEW_MODE_SWITCH};
@@ -148,6 +153,8 @@ pub enum MobileSheet {
     Share,
     History,
     Export,
+    Comments,
+    Notifications,
 }
 
 impl MobileSheet {
@@ -173,8 +180,18 @@ impl MobileSheet {
             Self::Share => strings.collab.share_title,
             Self::History => strings.collab.history_title,
             Self::Export => strings.export_title,
+            Self::Comments => strings.discussion.comments_title,
+            Self::Notifications => strings.discussion.notifications_title,
             Self::None => "",
         }
+    }
+
+    /// Whether the sheet has a text field that takes the focus of the shell.
+    pub const fn takes_text(self) -> bool {
+        matches!(
+            self,
+            Self::SignIn | Self::AddServer | Self::Members | Self::Comments
+        )
     }
 }
 
@@ -196,12 +213,14 @@ impl SheetScrollExtent {
 pub enum BackOutcome {
     ClosedSheet(MobileSheet),
     ClearedPageOverlay,
+    /// A sheet dropped the confirmation that it showed and stays open.
+    CancelledConfirmation,
     NavigatedBack,
     YieldToHostExit,
 }
 
 /// Priority back-gesture coordinator:
-/// 1. Dismiss open bottom sheet (`DocInfo` or `WorkspaceSelector`).
+/// 1. Cancel the confirmation of an open sheet, else dismiss the sheet.
 /// 2. Dismiss in-page overlay or text selection.
 /// 3. Step backward through `NavHistory::back()`.
 /// 4. Yield to host platform to exit/background the app.
@@ -209,6 +228,9 @@ pub struct MobileBackCoordinator;
 
 impl MobileBackCoordinator {
     pub fn handle_back(state: &mut MobileAppState, now_ms: f64) -> BackOutcome {
+        if state.cancel_discussion_confirm() {
+            return BackOutcome::CancelledConfirmation;
+        }
         if state.active_sheet != MobileSheet::None {
             let closed = state.active_sheet;
             state.close_sheet(now_ms);
@@ -270,6 +292,7 @@ pub struct MobileAppState {
     pub page_session: PageSession,
     pub cloud: CloudShellState,
     pub collab: CollabState,
+    pub discussion: DiscussionState,
     pub(crate) export: crate::export::ExportState,
     /// Contributed rows of the `DocActions` sheet, after the built-in rows before `Export`.
     pub(crate) context_actions: Vec<DocAction>,
@@ -472,6 +495,7 @@ impl MobileAppState {
             self.closing_sheet = Some(closed);
             self.active_sheet = MobileSheet::None;
             self.release_collab_sheet(closed);
+            self.release_discussion_sheet(closed);
             if closed == MobileSheet::Export {
                 self.export.reset();
             }

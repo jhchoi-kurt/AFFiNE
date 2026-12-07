@@ -1,7 +1,8 @@
-use super::{MobileStrings, collab};
+use super::{MobileStrings, collab, discussion};
 
 pub(super) const EN_STRINGS: MobileStrings = MobileStrings {
     collab: &collab::EN,
+    discussion: &discussion::EN,
     tab_home: "Home",
     tab_explorer: "All Docs",
     tab_journals: "Journals",
@@ -180,6 +181,7 @@ pub(super) const EN_STRINGS: MobileStrings = MobileStrings {
 
 pub(super) const ZH_STRINGS: MobileStrings = MobileStrings {
     collab: &collab::ZH,
+    discussion: &discussion::ZH,
     tab_home: "首页",
     tab_explorer: "全部文档",
     tab_journals: "日记",
@@ -358,6 +360,7 @@ pub(super) const ZH_STRINGS: MobileStrings = MobileStrings {
 
 pub(super) const AR_STRINGS: MobileStrings = MobileStrings {
     collab: &collab::AR,
+    discussion: &discussion::AR,
     tab_home: "الرئيسية",
     tab_explorer: "المستندات",
     tab_journals: "اليوميات",

@@ -614,6 +614,30 @@ pub(super) fn render_active_sheet(
                 cx,
             ));
         }
+        MobileSheet::Comments => {
+            content = content.child(super::comments_sheet::render_comments_content(
+                state,
+                accepts_input,
+                text_focus,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                window,
+                cx,
+            ));
+        }
+        MobileSheet::Notifications => {
+            content = content.child(super::notifications_sheet::render_notifications_content(
+                state,
+                accepts_input,
+                palette,
+                dir,
+                strings,
+                a11y_bounds,
+                cx,
+            ));
+        }
         MobileSheet::None => {}
     }
 

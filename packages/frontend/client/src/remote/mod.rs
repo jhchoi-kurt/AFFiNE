@@ -2,6 +2,8 @@
 
 mod blob;
 mod catalog;
+mod comment_body;
+mod comment_rows;
 mod comments;
 mod document;
 mod error;
@@ -23,6 +25,10 @@ use affine_store::AccountScope;
 
 pub use blob::{AuthorizedBlobSource, BlobPort, BlobReceipt, BlobReceiptKind};
 pub use catalog::{AccountProfile, CatalogPort, Quota, RemoteWorkspace};
+pub use comment_body::{
+    comment_body, comment_plain_text, comment_quote, comment_text, with_comment_plain_text,
+};
+pub use comment_rows::CommentRows;
 pub use comments::{
     Comment, CommentAuthor, CommentChange, CommentChangePage, CommentDocMode, CommentDraftTarget,
     CommentEntry, CommentPanelSession, CommentSync, CommentSyncReceipt, CommentTarget,
