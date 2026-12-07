@@ -17,11 +17,13 @@ use std::{
     sync::{Arc, Weak as WeakBytes},
 };
 
+use affine_client::{ClientResult, search::BlockSearchHit};
 use affine_desktop::{
     DesktopShellView, DesktopWorkspace, LOCAL_REGISTRY_WORKSPACE_ID, LocalDocStore,
     LocalWorkspaces, StoredDocs, WorkspaceKind, cloud::DesktopInstanceLock,
 };
 use anyhow::{Context as _, Result};
+use futures::channel::oneshot;
 use serde_json::Value;
 use ui::{App, WeakEntity};
 
@@ -31,6 +33,7 @@ use crate::{
     deep_link::WorkspaceTarget,
     launch::open_target,
     local_host::{Change, HostClock, SqliteLocalStore},
+    search::{BlockSearchService, local_db},
 };
 
 const LOCK_FILE: &str = "affine-desktop.lock";
@@ -53,6 +56,8 @@ pub struct WorkspaceSessionPool {
     next_window: Cell<u64>,
     wake: RefCell<Option<Box<dyn Fn()>>>,
     cloud: RefCell<Option<Rc<NativeCloud>>>,
+    /// Block search of the local workspaces. The cloud has its own for the account replicas.
+    pub(crate) search: BlockSearchService,
 }
 
 #[derive(Clone)]
@@ -85,6 +90,7 @@ impl WorkspaceSessionPool {
         let lock = DesktopInstanceLock::try_acquire(&data_dir.join(LOCK_FILE))
             .with_context(|| format!("another AFFiNE process uses {}", data_dir.display()))?;
         let store = SqliteLocalStore::open(data_dir, clock.clone())?;
+        let search = BlockSearchService::new(store.runtime_handle());
         Ok(Rc::new_cyclic(|pool: &Weak<Self>| {
             let pool = pool.clone();
             let mut store = store;
@@ -107,6 +113,7 @@ impl WorkspaceSessionPool {
                 next_window: Cell::new(1),
                 wake: RefCell::default(),
                 cloud: RefCell::default(),
+                search,
             }
         }))
     }
@@ -249,6 +256,30 @@ impl WorkspaceSessionPool {
     /// Forget window `id` after its last save.
     pub fn remove_window(&self, id: u64) {
         self.windows.borrow_mut().retain(|window| window.id != id);
+        self.release_block_search(id);
+    }
+
+    /// Search the blocks of the workspace that a shell shows as `workspace`: a local workspace
+    /// by its ID, a cloud workspace by its shell ID. `None` for a workspace without a database.
+    pub(crate) fn search_blocks(
+        &self,
+        workspace: &str,
+        window: u64,
+        query: String,
+    ) -> Option<oneshot::Receiver<ClientResult<Vec<BlockSearchHit>>>> {
+        if self.store.allows(workspace) {
+            let db = local_db(self.store.data_dir(), workspace)?;
+            return Some(self.search.search(&db, workspace, window, query));
+        }
+        self.cloud()?.search_blocks(workspace, window, query)
+    }
+
+    /// Window `window` left the workspace that it searched.
+    pub(crate) fn release_block_search(&self, window: u64) {
+        self.search.release_window(window);
+        if let Some(cloud) = self.cloud() {
+            cloud.release_block_search(window);
+        }
     }
 
     /// Give every window that mounts from now on the cloud accounts of `cloud`.
@@ -265,6 +296,7 @@ impl WorkspaceSessionPool {
         for workspaces in self.all_workspaces() {
             workspaces.save();
         }
+        self.search.shut_down();
         let cloud = self.cloud().map(|cloud| cloud.close());
         self.store.close()?;
         if let Some(closed) = cloud {

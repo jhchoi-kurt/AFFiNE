@@ -165,6 +165,17 @@ pub(crate) enum CloudDialog {
     EnableCloud,
 }
 
+/// The workspace ID that a shell gives the workspace `id` of account `scope`. Two accounts
+/// never get the same one. A host uses it to find the replica that a shell shows.
+pub fn cloud_shell_workspace_id(scope: &AccountScope, id: &str) -> String {
+    let mut hash = Sha256::new();
+    for value in [scope.origin.as_str(), &scope.user_id, id] {
+        hash.update(value.len().to_le_bytes());
+        hash.update(value);
+    }
+    format!("cloud-{:x}", hash.finalize())
+}
+
 impl DesktopCloudState {
     fn register_workspace(
         &mut self,
@@ -174,12 +185,7 @@ impl DesktopCloudState {
         name: String,
     ) -> (usize, String) {
         // A shell key also scopes parked tabs and editor caches.
-        let mut hash = Sha256::new();
-        for value in [scope.origin.as_str(), &scope.user_id, id] {
-            hash.update(value.len().to_le_bytes());
-            hash.update(value);
-        }
-        let shell_id = format!("cloud-{:x}", hash.finalize());
+        let shell_id = cloud_shell_workspace_id(scope, id);
         let index = store
             .workspaces
             .iter()

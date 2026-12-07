@@ -264,63 +264,7 @@ impl PartialEq for Candidate<'_> {
 
 impl Eq for Candidate<'_> {}
 
-pub const BLOCK_SEARCH_LIMIT: u32 = 50;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlockSearchHit {
-    pub doc_id: String,
-    pub block_id: String,
-    pub snippet: Vec<SnippetPart>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SnippetPart {
-    pub text: String,
-    pub matched: bool,
-}
-
-pub fn searchable_blocks(
-    page: &blocksuite_playground_doc::session::PageDocSession,
-) -> crate::ClientResult<Vec<(String, String)>> {
-    use blocksuite_playground_doc::read::{BlockContent, BlockNode};
-
-    let snapshot = page
-        .read_page_snapshot()
-        .map_err(|error| crate::ClientError::Store(error.to_string()))?;
-    let blocks = snapshot
-        .root
-        .iter()
-        .flat_map(BlockNode::walk)
-        .filter_map(|block| {
-            let text = match &block.content {
-                BlockContent::Paragraph { text, .. }
-                | BlockContent::List { text, .. }
-                | BlockContent::Callout { text, .. } => text.plain.clone(),
-                BlockContent::Code { text, .. } => text.clone(),
-                BlockContent::Table(table) => {
-                    use std::collections::HashSet;
-
-                    let rows: HashSet<_> = table.rows.iter().map(|row| &row.row_id).collect();
-                    let columns: HashSet<_> = table
-                        .columns
-                        .iter()
-                        .map(|column| &column.column_id)
-                        .collect();
-                    table
-                        .cells
-                        .iter()
-                        .filter(|((row, column), _)| rows.contains(row) && columns.contains(column))
-                        .map(|(_, cell)| cell.text.plain.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                }
-                _ => return None,
-            };
-            (!text.trim().is_empty()).then(|| (block.id.clone(), text))
-        })
-        .collect();
-    Ok(blocks)
-}
+pub use affine_block_search::{BLOCK_SEARCH_LIMIT, BlockSearchHit, SnippetPart, searchable_blocks};
 
 #[cfg(test)]
 mod tests {

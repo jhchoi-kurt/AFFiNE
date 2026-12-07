@@ -215,6 +215,7 @@ impl Boot {
         {
             eprintln!("AFFiNE could not start its cloud accounts: {error:#}");
         }
+        crate::search::attach(&self.pool, window, &mut shell, cx);
         self.pool.start_electron_import(cx);
         if !self.pool.store.quarantined_workspaces().is_empty() {
             shell.show_local_workspace_read_error(cx);

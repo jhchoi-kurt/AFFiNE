@@ -212,8 +212,10 @@ ALLOWED_DEPS = {
     "blocksuite/crates/oracle": UI_ALL | BS_LOWER,
     "packages/common/store": {"blocksuite/crates/doc"},
     "packages/frontend/legacy-import": {"blocksuite/crates/doc", "packages/common/store"},
+    "packages/frontend/block-search": {"blocksuite/crates/doc"},
     "packages/frontend/client": UI_ALL | BS_LOWER | {
         "packages/common/store",
+        "packages/frontend/block-search",
         "packages/frontend/legacy-import",
     },
     "packages/frontend/compat-v027": {
@@ -809,6 +811,35 @@ SKRIFA_VERSIONS=$(cargo tree --locked --target wasm32-unknown-unknown -p playgro
   | awk '$1 == "skrifa" { print $2 }' | sort -u)
 [[ -n "$SKRIFA_VERSIONS" && "$SKRIFA_VERSIONS" != *$'\n'* ]] \
   || fail "Expected one skrifa version in the playground Wasm dependencies, found: $SKRIFA_VERSIONS"
+
+echo "==> Checking block search dependency isolation"
+# Print the packages of a normal dependency tree that match the pattern.
+tree_matches() {
+  local pattern=$1
+  shift
+  CARGO_ENCODED_RUSTFLAGS="" cargo tree --locked -e normal --prefix none "$@" \
+    | awk '{ print $1 }' | sort -u | grep -Ex "$pattern" || true
+}
+# Fail when the dependency tree has a package that matches the pattern.
+reject_in_tree() {
+  local found
+  found=$(tree_matches "$@")
+  [[ -z "$found" ]] || fail "cargo tree ${*:2} must not have: $(tr '\n' ' ' <<<"$found")"
+}
+WASM_TREE=(--target wasm32-unknown-unknown)
+INDEX_PACKAGES='memory-indexer|pinyin|zstd-rs|jieba-rs'
+reject_in_tree "$INDEX_PACKAGES" "${WASM_TREE[@]}" -p blocksuite-preview --all-features
+reject_in_tree "$INDEX_PACKAGES" "${WASM_TREE[@]}" -p playground
+reject_in_tree 'memory-indexer' "${WASM_TREE[@]}" -p affine-desktop
+reject_in_tree 'memory-indexer' "${WASM_TREE[@]}" -p affine-web-desktop-host
+reject_in_tree 'memory-indexer' -p affine-client
+reject_in_tree 'memory-indexer' --target all -p affine-ios-host
+reject_in_tree 'memory-indexer' --target all -p affine-android-host
+C_TOOLCHAIN_PACKAGES='jieba-rs|zstd-sys|include-flate'
+reject_in_tree "$C_TOOLCHAIN_PACKAGES" -p affine-block-search --features index
+reject_in_tree "$C_TOOLCHAIN_PACKAGES" -p affine-desktop-host
+[[ -n "$(tree_matches 'memory-indexer' -p affine-desktop-host)" ]] \
+  || fail "affine-desktop-host must have memory-indexer for block search"
 
 echo "==> Checking workflow YAML validity"
 if [ -f "$REPO_ROOT/.github/workflows/native-playground.yml" ] && [ -f "$REPO_ROOT/.github/workflows/build-test.yml" ]; then

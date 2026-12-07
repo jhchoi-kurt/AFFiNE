@@ -5,31 +5,27 @@
 //! each account workspace, and one access token for each account. Windows that open the same
 //! account workspace at once wait for one open.
 
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc};
 
 use affine_client::{
     ClientError, ClientResult, auth::AuthEffect, enable_cloud::SourceFuture, remote::RemoteError,
+    search::BlockSearchHit,
 };
 use affine_desktop::cloud::{
     AccountScope, DesktopCloudHost, DesktopCloudWorkspace, DesktopMigration,
-    web_replica::web_cloud_bucket,
+    cloud_shell_workspace_id, web_replica::web_cloud_bucket,
 };
 use futures::channel::oneshot;
 use tokio::runtime::Handle;
 
 use super::{
+    NativeCloud,
     ports::{AccountTokens, SessionNotices, token_of},
     replica::{Replica, account_path},
     sockets::SocketHost,
     transport::ByteSocket,
 };
-use crate::platform::unix_ms;
+use crate::{platform::unix_ms, search::BlockSearchService};
 
 type Key = (AccountScope, String);
 
@@ -49,6 +45,8 @@ pub struct CloudShared {
     /// How many times each account dropped its replicas. An open that started before a drop
     /// drops its replica too.
     discards: RefCell<BTreeMap<AccountScope, u64>>,
+    /// Block search of the replicas. Each index file is beside its replica database.
+    search: BlockSearchService,
 }
 
 impl CloudShared {
@@ -60,6 +58,7 @@ impl CloudShared {
         open_url: Rc<dyn Fn(&str)>,
     ) -> Self {
         Self {
+            search: BlockSearchService::new(runtime.clone()),
             data_dir,
             runtime,
             sockets,
@@ -106,6 +105,9 @@ impl CloudShared {
                 replica.discard();
             }
         }
+        // The index holds the text of the pages. Its workers stop before the directory goes.
+        self.search
+            .discard_dir(&account_path(&self.data_dir, scope));
         match std::fs::remove_dir_all(account_path(&self.data_dir, scope)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(ClientError::Store(
                 format!("Cannot delete the workspaces of the account: {error}"),
@@ -124,6 +126,7 @@ impl CloudShared {
 
     /// Write the edits of every replica and close their sockets and databases.
     pub fn close_all(&self) -> ClientResult<()> {
+        self.search.shut_down();
         let replicas = std::mem::take(&mut *self.replicas.borrow_mut());
         let now_ms = unix_ms();
         // Close every replica, and report the first failure.
@@ -150,11 +153,41 @@ impl CloudShared {
         }
         Ok(())
     }
+
+    /// The replica database that a shell shows as workspace `shell_id`, and its workspace ID.
+    fn replica_of_shell(&self, shell_id: &str) -> Option<(PathBuf, String)> {
+        self.replicas.borrow().keys().find_map(|(scope, id)| {
+            (cloud_shell_workspace_id(scope, id) == shell_id).then(|| {
+                let db = account_path(&self.data_dir, scope).join(format!("{id}.db"));
+                (db, id.clone())
+            })
+        })
+    }
 }
 
-/// Delete the database files of one replica, and its account directory once it is empty.
-fn remove_replica_files(data_dir: &Path, scope: &AccountScope, id: &str) -> ClientResult<()> {
-    let account = account_path(data_dir, scope);
+impl NativeCloud {
+    /// Search the blocks of the open replica that a shell shows as workspace `shell_id`.
+    pub(crate) fn search_blocks(
+        &self,
+        shell_id: &str,
+        window: u64,
+        query: String,
+    ) -> Option<oneshot::Receiver<ClientResult<Vec<BlockSearchHit>>>> {
+        let (db, id) = self.shared.replica_of_shell(shell_id)?;
+        Some(self.shared.search.search(&db, &id, window, query))
+    }
+
+    /// Window `window` left the workspace that it searched.
+    pub(crate) fn release_block_search(&self, window: u64) {
+        self.shared.search.release_window(window);
+    }
+}
+
+/// Delete the database and index files of one replica, and its account directory once it is
+/// empty.
+fn remove_replica_files(shared: &CloudShared, scope: &AccountScope, id: &str) -> ClientResult<()> {
+    let account = account_path(&shared.data_dir, scope);
+    shared.search.discard(&account.join(format!("{id}.db")));
     for suffix in ["db", "db-wal", "db-shm"] {
         match std::fs::remove_file(account.join(format!("{id}.{suffix}"))) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -318,7 +351,7 @@ impl DesktopCloudHost for NativeCloudHost {
                     // the database that the open created.
                     if shared.discards_of(scope) != discards {
                         let _ = replica.abandon().await;
-                        remove_replica_files(&shared.data_dir, scope, id)?;
+                        remove_replica_files(&shared, scope, id)?;
                         return Err(ClientError::Store(
                             "The account dropped its workspaces while this one opened.".into(),
                         ));
@@ -378,5 +411,82 @@ impl DesktopCloudHost for NativeCloudHost {
             (self.0.open_url)(url);
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::executor::block_on;
+
+    use super::*;
+    use crate::{
+        cloud::tests::{NOW, Server, fresh_dir, runtime, scope, shared},
+        search::tests::add_page,
+    };
+
+    #[test]
+    fn block_search_keeps_accounts_apart_and_a_discard_deletes_the_index_files() {
+        let dir = fresh_dir("block-search");
+        let runtime = runtime();
+        let server = Arc::new(Server::default());
+        let shared = shared(&dir, &runtime, &server);
+        let mut host = NativeCloudHost(shared.clone());
+        // Both accounts open the workspace `ws-1`. Each replica gets a page of its own.
+        let db = |user: &str| account_path(&dir, &scope(user)).join("ws-1.db");
+        let index = |user: &str| db(user).with_extension("memidx");
+        for user in ["alice", "bob"] {
+            block_on(host.open_workspace(&scope(user), "ws-1")).expect("open");
+            let page = format!("{user}-page");
+            add_page(
+                &runtime,
+                &db(user),
+                "ws-1",
+                &page,
+                &format!("{user} saw a quasar"),
+            );
+        }
+        let found = |user: &str| -> Option<Vec<String>> {
+            let (db, id) =
+                shared.replica_of_shell(&cloud_shell_workspace_id(&scope(user), "ws-1"))?;
+            let hits = shared.search.search(&db, &id, 1, "quasar".into());
+            let hits = block_on(hits).expect("answer").expect("search");
+            Some(hits.into_iter().map(|hit| hit.doc_id).collect())
+        };
+        assert_ne!(
+            cloud_shell_workspace_id(&scope("alice"), "ws-1"),
+            cloud_shell_workspace_id(&scope("bob"), "ws-1")
+        );
+        assert!(!index("alice").exists(), "an index exists before a search");
+        assert_eq!(found("alice").expect("alice"), ["alice-page"]);
+        assert_eq!(found("bob").expect("bob"), ["bob-page"]);
+        shared.search.release_window(1);
+        shared.search.join_stopped();
+        assert!(index("alice").is_file() && index("bob").is_file());
+        assert_eq!(found("alice").expect("alice"), ["alice-page"]);
+
+        block_on(host.apply_account_effect(
+            AuthEffect::DiscardUnsynced {
+                scope: scope("alice"),
+            },
+            NOW,
+        ))
+        .expect("discard alice");
+        assert!(!account_path(&dir, &scope("alice")).exists());
+        assert!(
+            found("alice").is_none(),
+            "the discarded replica is searched"
+        );
+        assert!(index("bob").is_file());
+        assert_eq!(found("bob").expect("bob"), ["bob-page"]);
+
+        // An open that a discard overtakes deletes the index with the database.
+        std::fs::write(db("bob").with_extension("memidx.tmp"), b"partial").expect("write");
+        remove_replica_files(&shared, &scope("bob"), "ws-1").expect("remove");
+        assert!(!index("bob").exists());
+        assert!(!db("bob").with_extension("memidx.tmp").exists());
+        assert!(!db("bob").exists());
+
+        let _ = host.0.close_all();
+        std::fs::remove_dir_all(dir).expect("clean up");
     }
 }

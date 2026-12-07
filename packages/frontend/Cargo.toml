@@ -6,6 +6,7 @@ members = [
     "../ui/kit",
     "../common/store",
     "legacy-import",
+    "block-search",
     "client",
     "compat-v027",
     "mobile",
@@ -26,6 +27,7 @@ default-members = [
     "../ui/kit",
     "../common/store",
     "legacy-import",
+    "block-search",
     "client",
     "compat-v027",
     "mobile",
@@ -240,6 +242,8 @@ opt-level = 0
 
 # Keep internal crates at opt-level 0 for fast incremental builds while external target crates use "s".
 [profile.dev.package.affine-android-host]
+opt-level = 0
+[profile.dev.package.affine-block-search]
 opt-level = 0
 [profile.dev.package.affine-client]
 opt-level = 0

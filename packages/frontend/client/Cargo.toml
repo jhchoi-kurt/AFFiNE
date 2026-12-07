@@ -12,8 +12,11 @@ workspace = true
 [features]
 default = ["cloud-sync"]
 cloud-sync = []
+# The block index of a workspace and its file beside the workspace database.
+block-search = ["affine-block-search/index"]
 
 [dependencies]
+affine-block-search = { path = "../block-search", features = ["extract"] }
 affine-legacy-import = { path = "../legacy-import" }
 affine-store = { path = "../../common/store" }
 blocksuite-editor = { path = "../../../blocksuite/crates/editor", default-features = false }

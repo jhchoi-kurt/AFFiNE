@@ -804,6 +804,7 @@ const DOMAIN_CLASSIFICATION = {
       'track',
     ]),
     newRust: new Set([
+      'block-search',
       'client',
       'compat-v027',
       'desktop',

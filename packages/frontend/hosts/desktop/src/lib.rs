@@ -15,4 +15,5 @@ pub mod local_host;
 pub mod platform;
 #[cfg(any(target_os = "macos", test))]
 mod quit;
+mod search;
 pub mod session_pool;
