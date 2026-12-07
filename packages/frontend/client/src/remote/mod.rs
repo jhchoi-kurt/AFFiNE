@@ -1,5 +1,6 @@
 //! Device-neutral ports for remote AFFiNE services.
 
+mod account;
 mod blob;
 mod catalog;
 mod comment_body;
@@ -15,6 +16,7 @@ mod public_reader;
 mod publication;
 mod session;
 mod stream;
+mod workspace_settings;
 
 use std::{
     future::Future,
@@ -24,7 +26,12 @@ use std::{
 
 use affine_store::AccountScope;
 
-pub use blob::{AuthorizedBlobSource, BlobPort, BlobReceipt, BlobReceiptKind};
+pub use account::{
+    AccountMail, AccountPort, AccountSecurity, UserSettings, UserSettingsPatch, UserSettingsPort,
+};
+pub use blob::{
+    AuthorizedBlobSource, BlobManagementPort, BlobPort, BlobReceipt, BlobReceiptKind, ManagedBlob,
+};
 pub use catalog::{AccountProfile, CatalogPort, Quota, RemoteWorkspace};
 pub use comment_body::{
     comment_body, comment_plain_text, comment_quote, comment_text, with_comment_plain_text,
@@ -62,6 +69,9 @@ pub use session::{
     RefreshCredential, SessionCredentials, SessionGrant, SessionInfo, SessionPort,
 };
 pub use stream::{ByteStream, ByteStreamPort, ChunkSource, StreamMethod, StreamRequest};
+pub use workspace_settings::{
+    WorkspaceQuota, WorkspaceSettingsPort, WorkspaceSharing, WorkspaceSharingPatch,
+};
 
 pub type RemoteResult<T> = Result<T, RemoteError>;
 pub type RemoteFuture<'a, T> = Pin<Box<dyn Future<Output = RemoteResult<T>> + 'a>>;

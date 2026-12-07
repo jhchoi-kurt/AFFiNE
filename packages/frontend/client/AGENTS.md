@@ -6,7 +6,7 @@ This crate belongs to the client Cargo workspace rooted at `packages/frontend/Ca
 ## Domain boundaries and invariants
 
 - Keep `#![forbid(unsafe_code)]` at the crate root.
-- Define remote session, catalog, document, blob, member, publication, and history ports in `remote/`.
+- Define remote session, catalog, document, blob, member, publication, history, account settings, and workspace settings ports in `remote/`.
   The public document reader takes a public address and reads without account credentials.
   A host supplies the document peer. Keep legacy wire formats and HTTP code out of this crate.
   `ByteStreamPort` opens a streamed response at a path on the server of one account, with the credentials of that account only. A status outside 2xx is an error, and the port follows no redirect. The `ByteStream` holds no borrow of the port, and dropping it stops the transfer.

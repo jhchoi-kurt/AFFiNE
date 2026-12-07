@@ -230,6 +230,9 @@ pub(crate) fn normalize_error(
                 return RemoteError::SeatLimitExceeded;
             }
             Some("OWNER_CAN_NOT_LEAVE_WORKSPACE") => return RemoteError::OwnerCannotLeave,
+            Some("CANNOT_DELETE_ACCOUNT_WITH_OWNED_TEAM_WORKSPACE") => {
+                return RemoteError::OwnsTeamWorkspace;
+            }
             Some("INVALID_INVITATION") => return RemoteError::InvalidOrExpiredInvite,
             Some("INVITATION_ACCOUNT_MISMATCH") => return RemoteError::InviteAccountMismatch,
             Some("ALREADY_IN_SPACE") => return RemoteError::AlreadyMember,

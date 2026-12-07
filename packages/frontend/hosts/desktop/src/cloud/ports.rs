@@ -124,6 +124,10 @@ macro_rules! forward {
     (@collab DocHistoryPort) => { true };
     (@collab CommentsPort) => { true };
     (@collab NotificationsPort) => { true };
+    (@collab UserSettingsPort) => { true };
+    (@collab AccountPort) => { true };
+    (@collab WorkspaceSettingsPort) => { true };
+    (@collab BlobManagementPort) => { true };
     (@collab $trait:ident) => { false };
 }
 
@@ -205,4 +209,33 @@ forward! {
     list_notifications(scope: &'a AccountScope, query: &'a PageQuery) -> Page<Notification>;
     read_notification(scope: &'a AccountScope, id: &'a str) -> bool;
     read_all_notifications(scope: &'a AccountScope) -> bool;
+}
+
+forward! {
+    UserSettingsPort;
+    user_settings(scope: &'a AccountScope) -> UserSettings;
+    update_user_settings(scope: &'a AccountScope, patch: UserSettingsPatch) -> ();
+}
+
+forward! {
+    AccountPort;
+    account_security(scope: &'a AccountScope) -> AccountSecurity;
+    rename_account(scope: &'a AccountScope, name: &'a str) -> AccountProfile;
+    upload_avatar(scope: &'a AccountScope, mime: &'a str, bytes: Vec<u8>) -> AccountProfile;
+    remove_avatar(scope: &'a AccountScope) -> ();
+    send_account_mail(scope: &'a AccountScope, mail: AccountMail) -> ();
+    delete_account(scope: &'a AccountScope) -> ();
+}
+
+forward! {
+    WorkspaceSettingsPort;
+    workspace_quota(scope: &'a AccountScope, workspace_id: &'a str) -> WorkspaceQuota;
+    workspace_sharing(scope: &'a AccountScope, workspace_id: &'a str) -> WorkspaceSharing;
+    update_workspace_sharing(scope: &'a AccountScope, workspace_id: &'a str, patch: WorkspaceSharingPatch) -> WorkspaceSharing;
+}
+
+forward! {
+    BlobManagementPort;
+    list_workspace_blobs(scope: &'a AccountScope, workspace_id: &'a str) -> Vec<ManagedBlob>;
+    purge_blob(scope: &'a AccountScope, workspace_id: &'a str, key: &'a str) -> BlobReceipt;
 }

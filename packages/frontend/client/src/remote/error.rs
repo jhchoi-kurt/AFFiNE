@@ -20,6 +20,8 @@ pub enum RemoteError {
     SeatLimitExceeded,
     #[error("the workspace owner must transfer ownership before leaving")]
     OwnerCannotLeave,
+    #[error("the account owns a team workspace; transfer or delete it first")]
+    OwnsTeamWorkspace,
     #[error("the invitation is invalid or has expired")]
     InvalidOrExpiredInvite,
     #[error("the invitation belongs to a different account")]

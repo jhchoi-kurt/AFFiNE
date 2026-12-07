@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod account_settings;
 pub mod api_client;
 pub mod auth;
 pub mod blob_api;
@@ -18,6 +19,7 @@ mod publication;
 mod session_api;
 pub mod stream;
 pub mod sync;
+pub mod workspace_settings;
 
 use affine_store::{error, id_converter};
 

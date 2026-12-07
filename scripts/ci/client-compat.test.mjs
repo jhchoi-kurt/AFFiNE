@@ -335,3 +335,32 @@ void test('the graph gate follows transitive normal edges for each platform', ()
     assert.equal(actual.length, errors, [name, kind, wasm].join(','));
   }
 });
+
+void test('the source gate confines account and workspace settings wire syntax to the adapter', () => {
+  for (const [source, expectedErrors] of [
+    ['"query getUserSettings { currentUser { id } }"', 1],
+    ['"mutation updateUserSettings($input: X) { id }"', 1],
+    ['"mutation sendChangePasswordEmail($callbackUrl: String!) { id }"', 1],
+    ['"mutation sendVerifyEmail($callbackUrl: String!) { id }"', 1],
+    ['"mutation deleteAccount { deleteAccount { success } }"', 1],
+    ['"query listBlobs($workspaceId: String!) { id }"', 1],
+    ['updateSettings(input: $input)', 1],
+    ['uploadAvatar(avatar: $avatar) { id }', 1],
+    ['updateWorkspace(input: $input) { id }', 1],
+    ['deleteBlob(workspaceId: $workspaceId, key: $key)', 1],
+    ['workspace(id: $id) { enableSharing enableUrlPreview }', 1],
+    ['settings { receiveMentionEmail }', 1],
+    ['quota { usedStorageQuota }', 1],
+    ['fn update_user_settings(patch: UserSettingsPatch) {}', 0],
+    ['fn upload_avatar(mime: &str, bytes: Vec<u8>) {}', 0],
+    ['fn delete_account(scope: &AccountScope) {}', 0],
+    [
+      'struct WorkspaceSharing { sharing_enabled: bool, url_preview_enabled: bool }',
+      0,
+    ],
+    ['fn list_workspace_blobs() -> Vec<ManagedBlob> {}', 0],
+  ]) {
+    const { errors } = checkWireSources([['core.rs', source]], '');
+    assert.equal(errors.length, expectedErrors, source);
+  }
+});

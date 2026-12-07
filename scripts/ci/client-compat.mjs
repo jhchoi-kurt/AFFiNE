@@ -17,6 +17,9 @@ const forbiddenWire = [
   /\b(?:comments|commentChanges|notifications)\s*\(\s*(?:docId|pagination)\s*:/,
   /\b(?:edges\s*\{\s*(?:cursor|node)|node\s*\{\s+(?:id|action|content))\b/,
   /include_str!\(\s*"[^"]*\/(?:comment-[^/"]+|(?:list|read(?:-all)?)-notifications?)\.gql"/,
+  /\b(?:mutation|query)\s+(?:getUserSettings|updateUserSettings|getAccountSecurity|updateUserProfile|uploadAvatar|removeAvatar|send(?:ChangePassword|SetPassword|Change|Verify)Email|deleteAccount|getWorkspaceQuota|getWorkspaceSharing|updateWorkspaceSharing|listBlobs|deleteBlob)\b/,
+  /\b(?:updateSettings|updateProfile|uploadAvatar|updateWorkspace|deleteBlob)\s*\(\s*(?:input|avatar|workspaceId)\s*:/,
+  /\b(?:receive(?:Comment|Invitation|Mention)Email|enable(?:Sharing|UrlPreview)|usedStorageQuota|overcapacityMemberCount)\b/,
   /"\/api\/copilot\/|\bcopilot\.delegated\./,
   /\b(?:mutation|query|subscription)\s+(?:copilot\w*|\w*Copilot\w*|\w*TranscriptTask|\w*WorkspaceArtifacts?|\w*WorkspaceEmbedding\w*)\b/,
 ];
