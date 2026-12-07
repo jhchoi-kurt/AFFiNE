@@ -25,6 +25,8 @@ mod peer;
 #[cfg(target_arch = "wasm32")]
 mod ports;
 #[cfg(target_arch = "wasm32")]
+mod search;
+#[cfg(target_arch = "wasm32")]
 mod socket;
 #[cfg(target_arch = "wasm32")]
 mod vault;
@@ -173,6 +175,10 @@ mod mount {
         let address = public_url.and_then(|url| public_address(&url, origin));
         let public_only = address.is_some();
         let origin = CanonicalOrigin::parse(origin);
+        let block_search = host
+            .as_ref()
+            .filter(|_| !public_only)
+            .and_then(crate::search::block_search);
         mount_web_desktop_with_configure(
             dark,
             split_view,
@@ -183,6 +189,12 @@ mod mount {
             host,
             public_only,
             move |shell, cx| {
+                if let Some(search) = block_search {
+                    shell
+                        .state_mut()
+                        .quick_search
+                        .set_block_search_source(Some(search));
+                }
                 let mut ports = DesktopCollabPorts::default();
                 if let Some(transport) = transport {
                     let reader =

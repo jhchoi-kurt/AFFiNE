@@ -1,5 +1,8 @@
 import { createWebHttpTransport } from '../src/cloud-transport.js';
-import { createIdbWorkspaceStorage } from '../src/idb-storage.js';
+import {
+  createIdbWorkspaceStorage,
+  formatIdbName,
+} from '../src/idb-storage.js';
 import { createDesktopCloud } from './cloud.js';
 import { installDesktopExternalDrop } from './external-drop.js';
 
@@ -83,8 +86,10 @@ async function fetchFont(url) {
  *   lazyTier1?: boolean,
  *   initialDocIdsByWorkspace?: Record<string, string[]>,
  * }} [env]
+ * @param {{ forgetStore: (dbName: string) => Promise<void> }} [search] The
+ * block search, which drops the index of a deleted workspace.
  */
-export async function openDesktopStore(workspaceIds, env = globalThis) {
+export async function openDesktopStore(workspaceIds, env = globalThis, search) {
   const indexedDB = env.indexedDB;
   if (!indexedDB || typeof indexedDB.open !== 'function') return null;
   /** @type {() => void} */
@@ -262,7 +267,10 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
    * @param {WorkspaceSlot} slot
    * @param {Array<DocOp | BlobOp>} ops
    */
+  /** The write transactions that committed, for the block search. */
+  let committedWrites = 0;
   const commitPending = (slot, ops) => {
+    committedWrites += 1;
     const sent = new Set(ops);
     const blobs = new Set();
     const deletedDocs = new Set();
@@ -476,12 +484,19 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
       } catch {
         // Ignore unavailable localStorage when clearing deleted workspace state.
       }
+      const dbName = localStoreName(workspaceId);
       try {
         // IndexedDB queues the next open for this name after this request.
-        indexedDB.deleteDatabase?.(`local:workspace:${workspaceId}`);
+        indexedDB.deleteDatabase?.(dbName);
       } catch {
         // Ignore IDB implementations without deleteDatabase.
       }
+      void search?.forgetStore(dbName).catch(error => {
+        console.warn(
+          'AFFiNE Desktop kept the search index of a workspace',
+          error
+        );
+      });
     },
     putBlob(workspaceId, blobId, bytes) {
       const slot = getSlot(workspaceId);
@@ -604,6 +619,8 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
      * the first failed write.
      */
     seeded,
+    /** The number of write transactions that committed. */
+    committedWrites: () => committedWrites,
     /** Starts queued writes now and waits for writes queued during the flush. */
     flush,
   };
@@ -612,7 +629,124 @@ export async function openDesktopStore(workspaceIds, env = globalThis) {
 const DOC_MODE_KEY = 'affine:desktop:default-doc-mode';
 const THEME_KEY = 'affine:desktop:theme-preference';
 
-function desktopHost(env, params, media) {
+/** @param {string} workspaceId */
+function localStoreName(workspaceId) {
+  return formatIdbName({
+    flavour: 'local',
+    type: 'workspace',
+    id: workspaceId,
+  });
+}
+
+/**
+ * The prefix of the workspace ID that the shell gives a cloud workspace
+ * (`cloud_shell_workspace_id` in `affine-desktop`).
+ */
+const CLOUD_SHELL_ID_PREFIX = 'cloud-';
+
+/**
+ * The block search of the desktop. It imports `search-client.js` at the
+ * first search or store deletion, so a page that never searches requests
+ * nothing for it. A local workspace searches its local store, and a cloud
+ * workspace the replica store that `cloud.js` opened for its shell
+ * workspace ID.
+ *
+ * @param {{ Worker?: typeof Worker, indexedDB?: IDBFactory, location?: { href: string } }} env
+ * @param {{ script?: string, wasm?: string }} [assets] `workers.search` of the
+ * desktop manifest.
+ * @param {() => { flush: () => Promise<void>, committedWrites: () => number } | null} [localStore]
+ * The local document store, which a search flushes first.
+ */
+export function createDesktopSearch(env, assets, localStore = () => null) {
+  /** @type {Promise<ReturnType<import('./search-client.js').createSearchClient>> | undefined} */
+  let client;
+  const load = () =>
+    (client ??= import('./search-client.js').then(
+      ({ createSearchClient }) => createSearchClient(env, assets),
+      error => {
+        client = undefined;
+        throw error;
+      }
+    ));
+  /**
+   * The cloud replica store of each shell workspace ID, with the workspace ID
+   * that the store holds.
+   *
+   * @type {Map<string, { dbName: string, workspaceId: string }>}
+   */
+  const replicas = new Map();
+  /** The committed local writes at the last search of each local store. */
+  /** @type {Map<string, number>} */
+  const searchedWrites = new Map();
+  /**
+   * @param {string} dbName
+   * @param {string} workspaceId
+   * @param {string} query
+   */
+  const searchLocal = async (dbName, workspaceId, query) => {
+    const store = localStore();
+    await store?.flush().catch(() => {});
+    const writes = store?.committedWrites() ?? 0;
+    const changed = searchedWrites.get(dbName) !== writes;
+    searchedWrites.set(dbName, writes);
+    const search = await load();
+    return search.searchBlocks(dbName, workspaceId, query, changed);
+  };
+  return {
+    /**
+     * Resolves the block hits, or `null` when the search failed or the
+     * workspace has no store here, so Quick Search keeps its title results.
+     * It never rejects.
+     *
+     * @param {string} shellId The workspace ID that the shell shows.
+     * @param {string} query
+     */
+    searchBlocks: async (shellId, query) => {
+      const replica = replicas.get(shellId);
+      try {
+        if (replica) {
+          const search = await load();
+          return await search.searchBlocks(
+            replica.dbName,
+            replica.workspaceId,
+            query
+          );
+        }
+        // A cloud workspace without an open replica has no local store.
+        if (shellId.startsWith(CLOUD_SHELL_ID_PREFIX)) return null;
+        return await searchLocal(localStoreName(shellId), shellId, query);
+      } catch {
+        return null;
+      }
+    },
+    /**
+     * Searches of shell workspace `shellId` read the cloud replica store
+     * `dbName` of workspace `workspaceId` from now on.
+     *
+     * @param {string} shellId
+     * @param {string} workspaceId
+     * @param {string} dbName
+     */
+    openReplica(shellId, workspaceId, dbName) {
+      replicas.set(shellId, { dbName, workspaceId });
+    },
+    /**
+     * @param {string} shellId
+     * @param {string} dbName
+     */
+    closeReplica(shellId, dbName) {
+      if (replicas.get(shellId)?.dbName === dbName) replicas.delete(shellId);
+    },
+    /**
+     * Drops the search index of store `dbName` before the store is deleted.
+     *
+     * @param {string} dbName
+     */
+    forgetStore: dbName => load().then(search => search.forgetStore(dbName)),
+  };
+}
+
+function desktopHost(env, params, media, search) {
   const read = key => {
     try {
       return env.localStorage?.getItem(key);
@@ -654,6 +788,7 @@ function desktopHost(env, params, media) {
       }
     },
     onSplitClosed: () => clearDesktopSplit(env),
+    searchBlocks: search?.searchBlocks,
     watchSystemTheme(callback) {
       media?.addEventListener('change', event => callback(event.matches));
     },
@@ -680,6 +815,14 @@ export async function startDesktop(
   }
   const params = new URLSearchParams(search);
   const split = params.get('split');
+  const assets = env.__AFFINE_WORKER_ASSETS__;
+  /** @type {Awaited<ReturnType<typeof openDesktopStore>>} */
+  let localStore = null;
+  const blockSearch = createDesktopSearch(
+    env,
+    { script: assets?.searchScript, wasm: assets?.searchWasm },
+    () => localStore
+  );
   const { href, origin } = env.location ?? {};
   const media = env.matchMedia?.('(prefers-color-scheme: dark)');
   const transport = credentialsMode =>
@@ -700,7 +843,7 @@ export async function startDesktop(
       route.get('doc') || undefined,
       store ?? undefined,
       Date.now(),
-      desktopHost(env, route, media),
+      desktopHost(env, route, media, publicUrl ? undefined : blockSearch),
     ];
     if (wasm.mount_web_desktop_host) {
       wasm.mount_web_desktop_host(
@@ -713,10 +856,16 @@ export async function startDesktop(
         publicUrl ? undefined : transport('same-origin'),
         publicUrl || !origin || typeof env.fetch !== 'function'
           ? undefined
-          : createDesktopCloud(env, origin, locks, async () => {
-              wasm.flush_web_desktop();
-              await store?.flush();
-            })
+          : createDesktopCloud(
+              env,
+              origin,
+              locks,
+              async () => {
+                wasm.flush_web_desktop();
+                await store?.flush();
+              },
+              blockSearch
+            )
       );
     } else {
       wasm.wasm_desktop_main(...args);
@@ -732,7 +881,12 @@ export async function startDesktop(
   // Later tabs can read any seed that committed. Without
   // `navigator.locks`, two seeds merge to the content of one seed.
   const mount = async () => {
-    const store = await openStoreWithEnv(wasm.web_desktop_workspace_ids(), env);
+    const store = await openStoreWithEnv(
+      wasm.web_desktop_workspace_ids(),
+      env,
+      blockSearch
+    );
+    localStore = store;
     try {
       mountShell(store);
     } finally {

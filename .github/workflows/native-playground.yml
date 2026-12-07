@@ -432,6 +432,26 @@ jobs:
           echo "Desktop Wasm Brotli-11 bytes $(node -e 'const fs = require("node:fs"); const zlib = require("node:zlib"); console.log(zlib.brotliCompressSync(fs.readFileSync(process.argv[1]), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length)' "$desktop_opt")"
           echo "Desktop JS bytes $(wc -c < "$desktop_pkg/affine_desktop.js")"
 
+          # The block search worker of Web Desktop: its own module, loaded at the first search.
+          CARGO_ENCODED_RUSTFLAGS="$WASM_RUSTFLAGS" cargo rustc --locked --profile wasm-worker-size -p affine-web-search-worker --lib --crate-type cdylib --target wasm32-unknown-unknown
+          search_wasm="$desktop_pkg/search-worker.wasm"
+          wasm-opt -Oz --strip-debug --strip-producers \
+            --enable-bulk-memory \
+            --enable-nontrapping-float-to-int \
+            --enable-sign-ext \
+            --enable-mutable-globals \
+            --enable-simd \
+            target/wasm32-unknown-unknown/wasm-worker-size/affine_web_search_worker.wasm -o "$search_wasm"
+          search_gzip=$(gzip -9 -c "$search_wasm" | wc -c | tr -d ' ')
+          echo "Search worker Wasm raw bytes $(wc -c < target/wasm32-unknown-unknown/wasm-worker-size/affine_web_search_worker.wasm)"
+          echo "Search worker Wasm optimized bytes $(wc -c < "$search_wasm")"
+          echo "Search worker Wasm gzip-9 bytes $search_gzip"
+          echo "Search worker Wasm Brotli-11 bytes $(node -e 'const fs = require("node:fs"); const zlib = require("node:zlib"); console.log(zlib.brotliCompressSync(fs.readFileSync(process.argv[1]), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } }).length)' "$search_wasm")"
+          if [ "$search_gzip" -gt 737280 ]; then
+            echo "::error::search-worker.wasm is $search_gzip gzip-9 bytes, above the 737280-byte (720 KiB) budget"
+            exit 1
+          fi
+
           if [ "${DESKTOP_LEAF_ONLY:-false}" = "true" ]; then
             node scripts/check-snapshot-prefixes.mjs "$desktop_pkg/affine_desktop_bg.opt.wasm"
             mv "$desktop_pkg/affine_desktop_bg.opt.wasm" "$desktop_pkg/affine_desktop_bg.wasm"

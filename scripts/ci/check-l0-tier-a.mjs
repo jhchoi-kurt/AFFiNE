@@ -825,6 +825,7 @@ const DOMAIN_CLASSIFICATION = {
       'mobile-cloud',
       'web',
       'web-desktop',
+      'web-search-worker',
     ]),
     ignored: new Set(['target', 'artifacts', 'node_modules']),
   },

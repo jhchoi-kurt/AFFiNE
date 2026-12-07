@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 
 use affine_client::Scope;
-#[cfg(not(target_family = "wasm"))]
 use affine_client::search::BlockSearchHit;
 use affine_store::directory::DocMode;
 use ui::{Bounds, Context, Pixels, Point, Window};
@@ -98,7 +97,6 @@ pub enum QuickSearchItem {
         is_journal: bool,
         recent: bool,
     },
-    #[cfg(not(target_family = "wasm"))]
     Block {
         hit: BlockSearchHit,
         title: String,
@@ -121,7 +119,6 @@ impl QuickSearchItem {
         match self {
             Self::Doc { recent: true, .. } => "Recent",
             Self::Doc { .. } => "Docs",
-            #[cfg(not(target_family = "wasm"))]
             Self::Block { .. } => "Docs",
             Self::Collection { .. } => "Collections",
             Self::Tag { .. } => "Tags",
@@ -129,7 +126,6 @@ impl QuickSearchItem {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn same_target(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Doc { doc_id: a, .. }, Self::Doc { doc_id: b, .. }) => a == b,
@@ -154,7 +150,6 @@ impl QuickSearchItem {
         match self {
             Self::Doc { recent: true, .. } => t.qs_group_recent,
             Self::Doc { .. } => t.qs_group_docs,
-            #[cfg(not(target_family = "wasm"))]
             Self::Block { .. } => t.qs_group_docs,
             Self::Collection { .. } => t.qs_group_collections,
             Self::Tag { .. } => t.qs_group_tags,
@@ -177,15 +172,12 @@ pub struct QuickSearchState {
     pub(crate) color_mode: ThemePreference,
     /// Resolved workbench locale for command matching and display.
     pub(crate) locale: Locale,
-    #[cfg(not(target_family = "wasm"))]
     block_query: BlockQuery,
-    #[cfg(not(target_family = "wasm"))]
     block_source: Option<BlockSearchSource>,
 }
 
 impl QuickSearchState {
     pub fn open(&mut self) {
-        #[cfg(not(target_family = "wasm"))]
         self.block_query.reset();
         self.open = true;
         self.query.clear();
@@ -197,7 +189,6 @@ impl QuickSearchState {
     }
 
     pub fn close(&mut self) {
-        #[cfg(not(target_family = "wasm"))]
         self.block_query.reset();
         self.open = false;
         self.query.clear();
@@ -209,7 +200,6 @@ impl QuickSearchState {
     }
 
     pub fn enter_tag_filter_mode(&mut self) {
-        #[cfg(not(target_family = "wasm"))]
         self.block_query.reset();
         self.tag_filter_mode = true;
         self.query.clear();
@@ -219,7 +209,6 @@ impl QuickSearchState {
     }
 
     pub fn exit_tag_filter_mode(&mut self) {
-        #[cfg(not(target_family = "wasm"))]
         self.block_query.reset();
         self.tag_filter_mode = false;
         self.query.clear();
@@ -229,7 +218,6 @@ impl QuickSearchState {
     }
 
     pub fn set_query(&mut self, query: impl Into<String>) {
-        #[cfg(not(target_family = "wasm"))]
         self.block_query.reset();
         self.query = query.into();
         self.selected_index = 0;
@@ -241,7 +229,6 @@ impl QuickSearchState {
         self.block_query.reset();
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub fn set_block_search_source(&mut self, source: Option<BlockSearch>) {
         self.block_query.reset();
         self.block_source = source.map(BlockSearchSource);
@@ -381,7 +368,6 @@ impl QuickSearchState {
             return out;
         }
         out.extend(docs);
-        #[cfg(not(target_family = "wasm"))]
         if self.block_query.workspace == store.active_workspace().id {
             for hit in &self.block_query.hits {
                 let Some(entry) = store
@@ -441,42 +427,33 @@ impl QuickSearchState {
             self.selected_index = 0;
             return;
         }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            self.block_query.selection_moved = true;
-        }
+        self.block_query.selection_moved = true;
         let cur = self.selected_index.min(total - 1) as isize;
         self.selected_index = (cur + delta).rem_euclid(total as isize) as usize;
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 pub type BlockSearchFuture = std::pin::Pin<
     Box<dyn std::future::Future<Output = affine_client::ClientResult<Vec<BlockSearchHit>>>>,
 >;
 
-#[cfg(not(target_family = "wasm"))]
 pub type BlockSearch = std::rc::Rc<dyn Fn(&str, String) -> BlockSearchFuture>;
 
-#[cfg(not(target_family = "wasm"))]
 #[derive(Clone)]
 struct BlockSearchSource(BlockSearch);
 
-#[cfg(not(target_family = "wasm"))]
 impl PartialEq for BlockSearchSource {
     fn eq(&self, other: &Self) -> bool {
         std::rc::Rc::ptr_eq(&self.0, &other.0)
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl std::fmt::Debug for BlockSearchSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("BlockSearchSource(..)")
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct BlockQuery {
     generation: u64,
@@ -485,7 +462,6 @@ struct BlockQuery {
     selection_moved: bool,
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl BlockQuery {
     fn reset(&mut self) {
         self.generation = self.generation.wrapping_add(1);
@@ -495,7 +471,6 @@ impl BlockQuery {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl QuickSearchState {
     fn apply_block_hits(
         &mut self,
@@ -523,7 +498,6 @@ impl QuickSearchState {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl DesktopShellView {
     pub(crate) fn block_search_source(&self) -> Option<BlockSearch> {
         self.state
@@ -1094,7 +1068,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     #[test]
     fn block_hits_use_the_existing_docs_label_in_all_locales() {
         let hit = QuickSearchItem::Block {

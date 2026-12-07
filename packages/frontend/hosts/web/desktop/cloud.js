@@ -11,7 +11,18 @@ import {
   persistLocalWorkspaceCopy,
 } from '../src/idb-storage.js';
 
-export function createDesktopCloud(env, origin, locks, flush) {
+/**
+ * @param {any} env
+ * @param {string} origin
+ * @param {LockManager | undefined} locks
+ * @param {() => Promise<void>} flush
+ * @param {{
+ *   openReplica: (shellId: string, workspaceId: string, dbName: string) => void,
+ *   closeReplica: (shellId: string, dbName: string) => void,
+ *   forgetStore: (dbName: string) => Promise<void>,
+ * }} [search] The block search, which reads the replica store of a workspace.
+ */
+export function createDesktopCloud(env, origin, locks, flush, search) {
   const vault = createWebCredentialVault({
     indexedDB: env.indexedDB,
     locks,
@@ -63,7 +74,16 @@ export function createDesktopCloud(env, origin, locks, flush) {
         }
       );
     },
-    async openWorkspace(server, userId, id) {
+    /**
+     * Opens the replica store of workspace `id`. The shell shows the
+     * workspace as `shellId`, which differs between accounts.
+     *
+     * @param {string} server
+     * @param {string} userId
+     * @param {string} id
+     * @param {string} [shellId]
+     */
+    async openWorkspace(server, userId, id, shellId = id) {
       if (server !== origin) throw new Error('Workspace origin changed');
       const options = {
         flavour: 'affine-cloud',
@@ -95,10 +115,9 @@ export function createDesktopCloud(env, origin, locks, flush) {
         storage.close();
         throw error;
       }
-      const lease = createReplicatorLease({
-        dbName: formatIdbName(options),
-        locks,
-      });
+      const dbName = formatIdbName(options);
+      const lease = createReplicatorLease({ dbName, locks });
+      search?.openReplica(shellId, id, dbName);
       let socket;
       let generation = 0;
       let events = [];
@@ -146,6 +165,7 @@ export function createDesktopCloud(env, origin, locks, flush) {
         disconnect();
         lease.release();
         storage.close();
+        search?.closeReplica(shellId, dbName);
       };
       const acknowledge = (batch, ids, initial, versions, deleteReceipt) => {
         for (const docId of ids) {
@@ -182,10 +202,12 @@ export function createDesktopCloud(env, origin, locks, flush) {
         close,
         async discard() {
           close();
+          // The search worker lets the store go before the deletion.
+          await search?.forgetStore(dbName).catch(error => {
+            console.warn('The workspace search index stayed', error);
+          });
           await new Promise((resolve, reject) => {
-            const request = env.indexedDB.deleteDatabase(
-              formatIdbName(options)
-            );
+            const request = env.indexedDB.deleteDatabase(dbName);
             request.onsuccess = () => resolve();
             request.onerror = () => reject(request.error);
             request.onblocked = () =>

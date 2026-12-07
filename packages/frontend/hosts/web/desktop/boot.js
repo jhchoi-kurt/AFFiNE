@@ -7,7 +7,7 @@ async function bootDesktop() {
     document.getElementById('affine-desktop-manifest')?.textContent || '{}'
   );
   const workerAssets = {};
-  for (const kind of ['math', 'pdf', 'mermaid', 'typst']) {
+  for (const kind of ['math', 'pdf', 'mermaid', 'typst', 'search']) {
     const worker = manifest?.workers?.[kind];
     if (worker?.script) workerAssets[kind + 'Script'] = worker.script;
     if (worker?.wasm) workerAssets[kind + 'Wasm'] = worker.wasm;

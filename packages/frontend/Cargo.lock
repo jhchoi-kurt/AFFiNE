@@ -244,6 +244,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "affine-web-search-worker"
+version = "0.1.0"
+dependencies = [
+ "affine-block-search",
+ "blocksuite-playground-doc",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "ahash"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

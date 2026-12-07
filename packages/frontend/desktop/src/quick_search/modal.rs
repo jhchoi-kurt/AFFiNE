@@ -161,7 +161,6 @@ impl RenderOnce for QuickSearchModal {
                             .unwrap_or_default(),
                     )
                 }
-                #[cfg(not(target_family = "wasm"))]
                 QuickSearchItem::Block { hit, title } => {
                     let id = format!("{}.{}", hit.doc_id, hit.block_id);
                     (
@@ -221,7 +220,6 @@ impl RenderOnce for QuickSearchModal {
             };
             let title = highlighted(title, needle, palette);
             let subtitle = (!subtitle.is_empty()).then(|| highlighted(subtitle, needle, palette));
-            #[cfg(not(target_family = "wasm"))]
             let subtitle = match &item {
                 QuickSearchItem::Block { hit, .. } => {
                     Some(highlighted_snippet(&hit.snippet, palette))
@@ -281,10 +279,7 @@ impl RenderOnce for QuickSearchModal {
                             if qs.last_pointer_pos != Some(event.position) {
                                 qs.last_pointer_pos = Some(event.position);
                                 if qs.selected_index != index {
-                                    #[cfg(not(target_family = "wasm"))]
-                                    {
-                                        qs.block_query.selection_moved = true;
-                                    }
+                                    qs.block_query.selection_moved = true;
                                     qs.selected_index = index;
                                     cx.notify();
                                 }
@@ -622,7 +617,6 @@ fn highlighted(text: String, query: &str, palette: DesktopPalette) -> StyledText
     StyledText::new(text).with_highlights(highlights)
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn highlighted_snippet(
     parts: &[affine_client::search::SnippetPart],
     palette: DesktopPalette,
@@ -816,7 +810,6 @@ mod tests {
         (app, handle, window)
     }
 
-    #[cfg(not(target_family = "wasm"))]
     #[test]
     fn quick_search_block_results_open_and_reveal_on_click_or_enter() {
         use affine_client::search::{BlockSearchHit, SnippetPart};
@@ -941,7 +934,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     #[test]
     fn quick_search_keeps_keyboard_target_when_block_results_arrive() {
         use affine_client::search::BlockSearchHit;

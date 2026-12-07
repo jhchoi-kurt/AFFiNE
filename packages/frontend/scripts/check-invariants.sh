@@ -241,7 +241,10 @@ MOBILE_CLOUD = "packages/frontend/hosts/mobile-cloud"
 WEB_DESKTOP = "packages/frontend/hosts/web-desktop"
 NATIVE_DESKTOP = "packages/frontend/hosts/desktop"
 COMPAT = "packages/frontend/compat-v027"
+SEARCH_WORKER = "packages/frontend/hosts/web-search-worker"
 ALLOWED_DEPS[MOBILE_CLOUD] = {"packages/common/store"}
+# The Web Desktop search worker has no UI: it holds only the block index and the document reader.
+ALLOWED_DEPS[SEARCH_WORKER] = {"packages/frontend/block-search", "blocksuite/crates/doc"}
 
 HOST_ALLOWED = UI_ALL | BS_LOWER | {
     "blocksuite/crates/playground",
@@ -256,8 +259,8 @@ HOST_ALLOWED = UI_ALL | BS_LOWER | {
 def is_allowed_edge(src_rel: str, dep_rel: str) -> bool:
     if src_rel == dep_rel:
         return True
-    if src_rel == MOBILE_CLOUD:
-        return dep_rel in ALLOWED_DEPS[MOBILE_CLOUD]
+    if src_rel in (MOBILE_CLOUD, SEARCH_WORKER):
+        return dep_rel in ALLOWED_DEPS[src_rel]
     if src_rel == WEB_DESKTOP:
         return dep_rel in HOST_ALLOWED - {"packages/frontend/mobile"} or dep_rel == COMPAT
     if src_rel == NATIVE_DESKTOP:
@@ -285,6 +288,8 @@ POSITIVE_FIXTURES = [
     ("packages/frontend/hosts/android", MOBILE_CLOUD),
     ("packages/frontend/hosts/ios", MOBILE_CLOUD),
     (MOBILE_CLOUD, "packages/common/store"),
+    (SEARCH_WORKER, "packages/frontend/block-search"),
+    (SEARCH_WORKER, "blocksuite/crates/doc"),
     ("packages/ui/kit", "packages/ui/ui"),
     ("blocksuite/crates/editor", "blocksuite/crates/preview"),
     ("blocksuite/crates/playground", "blocksuite/crates/doc"),
@@ -295,6 +300,13 @@ POSITIVE_FIXTURES = [
     ("packages/frontend/compat-v027", "packages/frontend/client"),
 ]
 NEGATIVE_FIXTURES = [
+    (SEARCH_WORKER, "packages/ui/ui"),
+    (SEARCH_WORKER, "blocksuite/crates/playground"),
+    (SEARCH_WORKER, "packages/frontend/desktop"),
+    (SEARCH_WORKER, "packages/frontend/client"),
+    (SEARCH_WORKER, "packages/common/store"),
+    ("packages/frontend/desktop", SEARCH_WORKER),
+    (WEB_DESKTOP, SEARCH_WORKER),
     (WEB_DESKTOP, "packages/frontend/mobile"),
     (WEB_DESKTOP, MOBILE_CLOUD),
     (WEB_DESKTOP, "packages/frontend/hosts/ios"),
@@ -841,6 +853,12 @@ reject_in_tree "$C_TOOLCHAIN_PACKAGES" -p affine-block-search --features index
 reject_in_tree "$C_TOOLCHAIN_PACKAGES" -p affine-desktop-host
 [[ -n "$(tree_matches 'memory-indexer' -p affine-desktop-host)" ]] \
   || fail "affine-desktop-host must have memory-indexer for block search"
+# The Web Desktop search worker is the only Wasm build with the index. It has no UI, no shell,
+# and no C toolchain package. CI keeps its optimized gzip-9 size at or below 720 KiB.
+reject_in_tree "ui|ui-kit|playground|affine-desktop|affine-client|affine-store|wgpu|$C_TOOLCHAIN_PACKAGES" \
+  "${WASM_TREE[@]}" -p affine-web-search-worker
+[[ -n "$(tree_matches 'memory-indexer' "${WASM_TREE[@]}" -p affine-web-search-worker)" ]] \
+  || fail "affine-web-search-worker must have memory-indexer for block search"
 
 echo "==> Checking workflow YAML validity"
 if [ -f "$REPO_ROOT/.github/workflows/native-playground.yml" ] && [ -f "$REPO_ROOT/.github/workflows/build-test.yml" ]; then

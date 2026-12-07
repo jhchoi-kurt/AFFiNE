@@ -200,7 +200,11 @@ impl DesktopShellView {
         let text = self.search_input.display_text();
         if text != self.state.quick_search.query {
             self.state.quick_search.set_query(text);
-            #[cfg(not(target_family = "wasm"))]
+            // The block search reads the local store, so it gets the edits that wait for the
+            // next timed save first.
+            if self.local.is_some() {
+                self.save_mounted_local_media(cx, true);
+            }
             self.query_search_blocks(cx);
             window.notify_text_input_changed(&self.quick_search_focus);
         }
@@ -368,7 +372,6 @@ impl DesktopShellView {
                     self.dismiss_modal(window, cx);
                 }
             }
-            #[cfg(not(target_family = "wasm"))]
             QuickSearchItem::Block { hit, .. } => {
                 if self.open_search_block(&hit.doc_id, &hit.block_id, cx) {
                     self.finish_search(true, window, cx);

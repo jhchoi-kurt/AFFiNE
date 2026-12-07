@@ -6,6 +6,16 @@ It uses plain HTML and standard ES modules with JSDoc types.
 
 With `lazyTier1`, `openDesktopStore` reads no media at startup. It reads only the workspace root, the `db$*` and `userdata$*` tables, and the documents of `initialDocIdsByWorkspace`. `loadDocFrames`, `loadBlob`, and `listStoredDocIds` read the rest on demand. They apply the uncommitted changes of the store on top.
 
+## Block search
+
+Quick Search of the Workbench asks `searchBlocks(workspaceId, query)` of the desktop host for block hits. `desktop/start.js` imports `desktop/search-client.js` at the first search, and the client starts the module worker `desktop/search-worker.js`, which loads `search-worker.wasm` (`hosts/web-search-worker`). A page that never searches requests none of them. The manifest entry `workers.search` (`{ "script", "wasm" }`) sets their URLs. Without it, they are `search-worker.js` and `search-worker.wasm` beside `search-client.js`.
+
+- The worker opens a workspace store only while it reads it, only in read-only transactions, at schema version 3 without creating or upgrading it, and closes it at once on `versionchange`.
+- A message on `idb:${dbName}` marks the store changed. A local search first flushes the desktop store and tells the worker when the page wrote since the last search. The next search reads the clocks, then only the pages whose clock changed, 16 pages in each transaction, with a turn of the event loop between transactions. A search reconciles at most once. A search with a larger request ID stops an older search at its next step.
+- The worker keeps an index snapshot of each store in the database `affine-search-cache` (object store `indexes`, key: the store database name). It never writes to a workspace store. `forgetStore` drops the index and deletes the snapshot of a deleted local workspace, and of a discarded cloud replica before its store is deleted.
+- A cloud workspace has the shell workspace ID `cloud-<hash>` (`cloud_shell_workspace_id`) and searches the replica store that `desktop/cloud.js` opened for that ID, with the remote workspace ID as its root document. Without an open replica it has no store to search.
+- `searchBlocks` never rejects: without Web Workers, when the worker cannot load its module, or when a search fails, it resolves `null` and Quick Search shows title results only.
+
 ## Storage invariants
 
 - Keep the database name of a local space `local:${type}:${id}` (the `0.27.5` name). A cloud space with an `account` uses `${flavour}@${formatAccountScope(account)}:${type}:${id}`, so two servers or two users never share a database. The scope holds the canonical origin (lower-case scheme and host, no default port) and the user ID.
@@ -63,7 +73,7 @@ node hosts/web/scripts/verify-canary-dual-shell-browser.mjs /tmp/preview-wasm
 node hosts/web/scripts/verify-canary-dual-shell-e2e.mjs --out-dir /tmp/canary-e2e
 ```
 
-After building `affine-desktop` for `wasm32-unknown-unknown` and running `wasm-bindgen --target web --out-name affine_desktop` into `<pkg>`, verify that the Workbench keeps created and edited documents across a reload:
+After building `affine-web-desktop-host` for `wasm32-unknown-unknown`, running `wasm-bindgen --target web --out-name affine_desktop` into `<pkg>`, and putting the optimized search worker module at `<pkg>/search-worker.wasm` (see `hosts/web-search-worker/AGENTS.md`), verify that the Workbench keeps created and edited documents across a reload and that Quick Search finds a typed paragraph through the search worker:
 
 ```sh
 node hosts/web/scripts/verify-desktop-persistence.mjs --pkg <pkg> --out /tmp/desktop-persistence

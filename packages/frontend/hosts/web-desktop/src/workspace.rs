@@ -14,7 +14,7 @@ use affine_desktop::{
     StoredDocs,
     cloud::{
         AccountScope, CanonicalOrigin, DesktopCloudHost, DesktopCloudWorkspace,
-        DesktopLocalCopyHost, DesktopMigration, IdConverter, SpaceKind,
+        DesktopLocalCopyHost, DesktopMigration, IdConverter, SpaceKind, cloud_shell_workspace_id,
         web::{
             WebSignOutCopy, web_acknowledged_deletes, web_acknowledged_docs, web_cloud_workspace,
             web_sign_out_copy,
@@ -308,7 +308,12 @@ impl DesktopCloudHost for WebHost {
             }
             let io: WorkspaceIo = JsFuture::from(
                 self.browser
-                    .open_workspace(scope.origin.as_str(), &scope.user_id, id)
+                    .open_workspace(
+                        scope.origin.as_str(),
+                        &scope.user_id,
+                        id,
+                        &cloud_shell_workspace_id(scope, id),
+                    )
                     .map_err(browser_error)?,
             )
             .await

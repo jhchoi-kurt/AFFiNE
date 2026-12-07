@@ -5,8 +5,9 @@
  * Real-browser gate for the Web Desktop workspace store.
  *
  * Serves `desktop/`, `src/`, the playground preview bridge, the tracked fonts, and a built
- * `affine_desktop` wasm-bindgen package (`--pkg <dir>` with `affine_desktop.js` and
- * `affine_desktop_bg.wasm`). Then, in headless Chromium:
+ * `affine_desktop` wasm-bindgen package (`--pkg <dir>` with `affine_desktop.js`,
+ * `affine_desktop_bg.wasm`, and the block search worker `search-worker.wasm`). Then, in
+ * headless Chromium:
  *   1. The first load seeds the showcase workspace into IndexedDB.
  *   2. `Edgeless` and `New Page` create two documents. The page gets a new title and body.
  *   3. After `Page.reload`, the URL keeps the open document, IndexedDB holds the typed text,
@@ -24,11 +25,14 @@
  *      private storage or sending credentials. A private document returns an unavailable view.
  *   8. A click activates a sandboxed HTML preview. A wheel event over the preview
  *      reaches the canvas and returns pointer hits to it under the desktop CSP.
+ *   9. Quick Search finds the paragraph of step 4 through the search worker and opens its
+ *      page. No page before the first search requests a search file.
  *
  * Use `--cpu-rate` to slow the browser tab that creates and reloads the documents.
  *
  * Writes `first-load.png`, `before-reload.png`, `after-reload.png`,
- * `scratch-first-reload.png`, `scratch-second-reload.png`, `no-indexeddb.png`,
+ * `scratch-first-reload.png`, `scratch-second-reload.png`, `block-search.png`,
+ * `block-search-open.png`, `no-indexeddb.png`,
  * `two-tabs-<locks|no-locks>-first.png`, and `two-tabs-<locks|no-locks>-third.png` to
  * `--out <dir>`.
  */
@@ -136,6 +140,8 @@ function staticFile(pkgDir, urlPath) {
   )
     return join(WEB_ROOT, 'desktop/index.html');
   if (urlPath === '/preview-workers.js') return PREVIEW_BRIDGE;
+  if (urlPath === '/desktop/search-worker.wasm')
+    return join(pkgDir, 'search-worker.wasm');
   if (urlPath === '/workers/pdf-worker.wasm')
     return join(pkgDir, 'pdf-worker.wasm');
   if (
@@ -1005,9 +1011,10 @@ async function main() {
     if (args.cpuRate !== 1) {
       await page.send('Emulation.setCPUThrottlingRate', { rate: args.cpuRate });
     }
-    await checkPersistence(page, url, save);
+    const scratchId = await checkPersistence(page, url, save);
     await checkHtmlPreviewWheel(page);
     await checkExternalDrop(page, url, save);
+    await checkBlockSearch(page, url, scratchId, save);
     page.ws.close();
 
     page = await connect(debugPort);
@@ -1836,6 +1843,9 @@ async function checkPublicReconnect(page, desktopUrl, fixture, save) {
   );
 }
 
+/** Every path that the test server answered. */
+const requested = new Set();
+
 /**
  * Request handler that serves the desktop page, its modules, the fonts, and the package
  * `pkgDir`. With `reads`, `desktop/start.js` reports to `/read-store?empty=` whether the
@@ -1861,6 +1871,7 @@ function serveDesktop(pkgDir, reads) {
       return;
     }
     const urlPath = reqUrl.pathname;
+    requested.add(urlPath);
     const file = staticFile(pkgDir, urlPath);
     if (!file || !existsSync(file)) {
       res.writeHead(404);
@@ -1873,13 +1884,13 @@ function serveDesktop(pkgDir, reads) {
     });
     if (reads && urlPath === '/desktop/start.js') {
       const source = readFileSync(file, 'utf8');
-      const read =
-        'const store = await openStoreWithEnv(wasm.web_desktop_workspace_ids(), env);';
-      assert.ok(source.includes(read), 'start.js opens the store');
+      const read = /const store = await openStoreWithEnv\([^;]*\);/;
+      assert.match(source, read, 'start.js opens the store');
       res.end(
         source.replace(
           read,
-          read +
+          opened =>
+            opened +
             " await fetch('/read-store?empty=' + Boolean(store && !store.docIds('ws-affine-desktop').length));"
         )
       );
@@ -1890,7 +1901,8 @@ function serveDesktop(pkgDir, reads) {
 }
 
 /**
- * Steps 1 to 4: create, edit, and reload documents of both workspaces at `url`.
+ * Steps 1 to 4: create, edit, and reload documents of both workspaces at `url`. Returns the
+ * new page of the second workspace.
  *
  * @param {Awaited<ReturnType<typeof connect>>} page
  * @param {string} url
@@ -2030,7 +2042,95 @@ async function checkPersistence(page, url, save) {
       'the second workspace reloads to the same frame'
     );
     assert.deepEqual(page.errors, []);
+    return scratchId;
   }
+}
+
+/**
+ * Step 9: Quick Search finds the paragraph that step 4 typed in document `scratchId` and
+ * opens its page. The pages before it requested no search file. The first search starts the
+ * search worker, and the worker keeps its index in `affine-search-cache`.
+ *
+ * @param {Awaited<ReturnType<typeof connect>>} page
+ * @param {string} url
+ * @param {string} scratchId
+ * @param {(name: string, png: Buffer) => void} save
+ */
+async function checkBlockSearch(page, url, scratchId, save) {
+  const searchFiles = () =>
+    [...requested].filter(path => /\/search-(client|worker)\./.test(path));
+  assert.deepEqual(
+    searchFiles(),
+    [],
+    'no page requested a search file before a search'
+  );
+  await page.load('Page.navigate', {
+    url: `${url}&workspace=${SCRATCH_WORKSPACE}&doc=${scratchId}`,
+  });
+  await settledFrame(page);
+  await page.click(CLICKS['desktop.sidebar.new_page']);
+  await routeDoc(page, SCRATCH_WORKSPACE, scratchId);
+  await settledFrame(page);
+  assert.deepEqual(searchFiles(), [], 'a new page requests no search file');
+
+  for (const type of ['rawKeyDown', 'keyUp']) {
+    await page.send('Input.dispatchKeyEvent', {
+      type,
+      key: 'k',
+      code: 'KeyK',
+      modifiers: 2,
+      windowsVirtualKeyCode: 75,
+      nativeVirtualKeyCode: 75,
+    });
+  }
+  await waitFor(
+    'the Quick Search field',
+    async () => (await page.evaluate(IME_STATE))?.value === ''
+  );
+  await page.send('Input.insertText', { text: 'typed' });
+  await waitFor('the search worker and its Wasm module', async () =>
+    [
+      '/desktop/search-client.js',
+      '/desktop/search-worker.js',
+      '/desktop/search-worker.wasm',
+    ].every(path => requested.has(path))
+  );
+  const found = await settledFrame(page);
+  save('block-search.png', found.png);
+  await page.key('Enter', 'Enter', 13);
+  await waitFor(
+    'the page of the paragraph hit',
+    async () =>
+      new URLSearchParams(await page.evaluate('location.search')).get('doc') ===
+      scratchId
+  );
+  const opened = await settledFrame(page);
+  save('block-search-open.png', opened.png);
+  await waitFor('the index snapshot in affine-search-cache', () =>
+    page.evaluate(`(async () => {
+      const names = await indexedDB.databases();
+      if (!names.some(({ name }) => name === 'affine-search-cache')) return false;
+      const db = await new Promise((ok, fail) => {
+        const open = indexedDB.open('affine-search-cache');
+        open.onsuccess = () => ok(open.result);
+        open.onerror = () => fail(open.error);
+      });
+      try {
+        const keys = await new Promise((ok, fail) => {
+          const req = db.transaction('indexes').objectStore('indexes').getAllKeys();
+          req.onsuccess = () => ok(req.result);
+          req.onerror = () => fail(req.error);
+        });
+        return keys.includes('local:workspace:${SCRATCH_WORKSPACE}');
+      } finally {
+        db.close();
+      }
+    })()`)
+  );
+  assert.deepEqual(page.errors, []);
+  console.log(
+    'Block search passed: no search request before the first search, a paragraph hit opened its page, and the index snapshot is in affine-search-cache'
+  );
 }
 
 /**

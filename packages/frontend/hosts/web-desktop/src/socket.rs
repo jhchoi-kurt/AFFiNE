@@ -10,12 +10,14 @@ extern "C" {
     #[wasm_bindgen(method, js_name = cookieAccount)]
     pub(crate) fn cookie_account(this: &BrowserCloud) -> Option<String>;
 
+    /// Open the replica store of workspace `id`. The shell shows it as `shell_id`.
     #[wasm_bindgen(method, catch, js_name = openWorkspace)]
     pub(crate) fn open_workspace(
         this: &BrowserCloud,
         origin: &str,
         account: &str,
         id: &str,
+        shell_id: &str,
     ) -> Result<js_sys::Promise, JsValue>;
 
     #[wasm_bindgen(method, getter, js_name = localCopy)]
