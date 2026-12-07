@@ -25,6 +25,19 @@ use super::{
 const TEMPLATE_FALLBACK_SUMMARY: &str = "Document created from template.";
 const DOC_PROPERTIES: WorkspaceDbTableName = WorkspaceDbTableName::DocProperties;
 
+fn collect_used_ids(snapshot: &PageSnapshot, used_ids: &mut HashSet<String>) {
+    for root in snapshot.root.iter().chain(&snapshot.detached) {
+        for node in root.walk() {
+            used_ids.insert(node.id.clone());
+            if let BlockContent::Surface { elements, .. } = &node.content {
+                for element in elements {
+                    used_ids.insert(element.id.clone());
+                }
+            }
+        }
+    }
+}
+
 /// Clone visible body blocks from `tpl_doc` into `session`, distinguishing a valid empty template
 /// (`Ok(None)`) from a clone failure (`Err`).
 pub(super) fn clone_template_body_checked(
@@ -38,31 +51,23 @@ pub(super) fn clone_template_body_checked(
     }
     let source_snap = tpl_doc
         .session
-        .read_page_snapshot()
+        .read_verified_page_snapshot()
         .map_err(|err| format!("failed to read source template snapshot: {err}"))?;
-    let Some(source_root) = source_snap.root.as_ref() else {
+    let Some(source_root) = source_snap.snapshot().root.as_ref() else {
         return Err("template document has no affine:page root block".to_owned());
     };
     if source_root.children.is_empty() {
         return Ok(None);
     }
 
-    let before = session
-        .encode_state_vector_v1()
-        .map_err(|err| format!("failed to encode target state vector: {err}"))?;
-    let mut used_ids: HashSet<String> = HashSet::new();
-    if let Some(root) = &source_snap.root {
-        for node in root.walk() {
-            used_ids.insert(node.id.clone());
-        }
-    }
-    if let Ok(target_snap) = session.read_page_snapshot()
-        && let Some(root) = &target_snap.root
-    {
-        for node in root.walk() {
-            used_ids.insert(node.id.clone());
-        }
-    }
+    let target_snap = session
+        .read_verified_page_snapshot()
+        .map_err(|err| format!("failed to read target snapshot: {err}"))?;
+    let mut used_ids: HashSet<String> = HashSet::with_capacity(
+        source_snap.snapshot().block_count() + target_snap.snapshot().block_count(),
+    );
+    collect_used_ids(source_snap.snapshot(), &mut used_ids);
+    collect_used_ids(target_snap.snapshot(), &mut used_ids);
     let nonce = try_random_client_id().unwrap_or(*next_seq);
     let mut seq = *next_seq;
     let mut fresh_id = || loop {
@@ -73,16 +78,22 @@ pub(super) fn clone_template_body_checked(
         }
     };
     let cloned = session
-        .clone_body_blocks_from(&tpl_doc.session, &mut fresh_id, now_ms)
+        .clone_body_blocks_from_snapshots(
+            &tpl_doc.session,
+            Some(&source_snap),
+            Some(&target_snap),
+            &mut fresh_id,
+            now_ms,
+        )
         .map_err(|err| format!("failed to clone template body blocks: {err}"))?;
     *next_seq = seq;
     if cloned.is_none() {
         return Err("non-empty template body clone produced no commit".to_owned());
     }
     let diff = session
-        .encode_diff_v1(&before)
+        .encode_diff_v1(target_snap.state_vector())
         .map_err(|err| format!("failed to encode cloned body diff: {err}"))?;
-    let summary = first_nonempty_block_text(&source_snap);
+    let summary = first_nonempty_block_text(source_snap.snapshot());
     Ok(Some((diff, summary)))
 }
 
@@ -479,4 +490,73 @@ pub(super) fn write_root_workspace_name(root: &WorkspaceRootDoc, name: &str) -> 
     commit_res.ok()?;
     let diff = doc.encode_diff_v1(&before_sv).ok()?;
     (!diff.is_empty() && diff != [0, 0]).then_some(diff)
+}
+
+#[cfg(test)]
+mod tests {
+    use affine_store::directory::DocMode;
+    use blocksuite_playground_doc::{
+        read::BlockContent,
+        schema::{BlockSpec, ParagraphType},
+    };
+
+    use super::*;
+
+    #[test]
+    fn clone_template_body_checked_ignores_stale_entry_projection_and_uses_session_state() {
+        let mut store = DesktopDocStore::seed_showcase("2026-12-06");
+        let tpl_id = store.create_doc("Projection Template", DocMode::Page, None, 100);
+        store
+            .append_paragraph(&tpl_id, "Stale projection text", 101)
+            .expect("initial paragraph");
+
+        // Mutate the underlying session directly without refreshing `LiveDocEntry.snapshot`,
+        // keeping `entry.revision == entry.session.revision()` to prove the preflight does not
+        // trust an unverified `LiveDocEntry` projection.
+        let tpl_entry = store.docs.get_mut(&tpl_id).expect("tpl entry");
+        let note_id = tpl_entry.note_id.clone();
+        tpl_entry
+            .session
+            .add_block(
+                "fresh-remote-p",
+                BlockSpec::Paragraph {
+                    paragraph_type: ParagraphType::Text,
+                    text: "Authoritative session text".into(),
+                },
+                Some(&note_id),
+                Some(0),
+                102,
+            )
+            .expect("add authoritative paragraph");
+        tpl_entry.revision = tpl_entry.session.revision();
+
+        let (mut target, _, _) =
+            build_basic_doc_session("target-checked", "Target", 200, 99).expect("target");
+        let mut seq = 10u64;
+        let (_, summary) = clone_template_body_checked(
+            store.docs.get(&tpl_id).expect("tpl"),
+            &mut target,
+            &mut seq,
+            201,
+        )
+        .expect("checked clone")
+        .expect("non-empty");
+        assert_eq!(summary.as_deref(), Some("Authoritative session text"));
+
+        let snap = target.read_page_snapshot().expect("target snap");
+        let texts: Vec<&str> = snap
+            .root
+            .as_ref()
+            .expect("root")
+            .walk()
+            .filter_map(|n| match &n.content {
+                BlockContent::Paragraph { text, .. } => Some(text.plain.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec!["Authoritative session text", "", "Stale projection text"]
+        );
+    }
 }

@@ -18,6 +18,7 @@ pub use replacement::{TextReplacementSpans, is_inline_object_attrs, is_inline_ob
 pub use surface::PastedBlockNode;
 pub use table_cell::LiveTableCell;
 
+pub use clone::VerifiedPageSnapshot;
 pub use database::DatabaseRowGroupUpdate;
 pub(crate) use database::parse_legacy_delta_any;
 pub use export::any_to_normalized_json;
@@ -26,7 +27,10 @@ pub use workspace::WorkspaceSession;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashSet},
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 use serde::{Deserialize, Serialize};
 use y_octo::{
@@ -213,6 +217,7 @@ pub(super) fn descendants(
 /// Per-page CRDT session wrapping `DocSession<SelectionSnapshot>` with an
 /// `UndoStackId` scoped strictly to the `blocks` root `Y.Map`.
 pub struct PageDocSession {
+    instance_id: u64,
     session: DocSession<SelectionSnapshot>,
     undo_stack_id: UndoStackId,
     blocks_target: TypeTarget,
@@ -251,6 +256,7 @@ impl PageDocSession {
             UndoStackId(u32::MAX)
         };
         Ok(Self {
+            instance_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             session,
             undo_stack_id,
             blocks_target,

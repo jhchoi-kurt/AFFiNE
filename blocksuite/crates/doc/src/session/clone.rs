@@ -6,7 +6,7 @@ use y_octo::{Any, SessionCommit, SessionReadValue, SessionValue, TypePath, TypeT
 
 use crate::{
     DocError, DocResult,
-    read::{BlockContent, BlockNode},
+    read::{BlockContent, BlockNode, PageSnapshot},
 };
 
 use super::{PageDocSession, SelectionSnapshot, block_target, descendants};
@@ -271,7 +271,88 @@ fn write_cloned_subtree(
     Ok(node.id)
 }
 
+/// Authoritative [`PageSnapshot`] bound to the source [`PageDocSession`] instance, document
+/// identity, monotonic revision, and Yjs V1 state vector captured when it was read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VerifiedPageSnapshot {
+    snapshot: PageSnapshot,
+    session_id: u64,
+    doc_id: String,
+    revision: u64,
+    state_vector: Vec<u8>,
+}
+
+impl VerifiedPageSnapshot {
+    /// Borrow the underlying [`PageSnapshot`].
+    pub fn snapshot(&self) -> &PageSnapshot {
+        &self.snapshot
+    }
+
+    /// Borrow the Yjs V1 state vector captured when this snapshot was read.
+    pub fn state_vector(&self) -> &[u8] {
+        &self.state_vector
+    }
+
+    /// Consume this wrapper and return the underlying [`PageSnapshot`].
+    pub fn into_snapshot(self) -> PageSnapshot {
+        self.snapshot
+    }
+
+    /// Return whether this snapshot still matches `session` at its instance identity, document
+    /// identity, monotonic revision, and Yjs V1 state vector.
+    pub fn matches_session(&self, session: &PageDocSession) -> bool {
+        self.session_id == session.instance_id
+            && self.revision == session.revision()
+            && self.doc_id == session.guid()
+            && session
+                .encode_state_vector_v1()
+                .is_ok_and(|sv| sv == self.state_vector)
+    }
+}
+
+enum ResolvedSnapshot<'a> {
+    Borrowed(&'a PageSnapshot),
+    Owned(PageSnapshot),
+}
+
+impl AsRef<PageSnapshot> for ResolvedSnapshot<'_> {
+    fn as_ref(&self) -> &PageSnapshot {
+        match self {
+            Self::Borrowed(snapshot) => snapshot,
+            Self::Owned(snapshot) => snapshot,
+        }
+    }
+}
+
+fn resolve_snapshot<'a>(
+    page: &PageDocSession,
+    verified: Option<&'a VerifiedPageSnapshot>,
+) -> DocResult<ResolvedSnapshot<'a>> {
+    if let Some(verified) = verified
+        && verified.matches_session(page)
+    {
+        return Ok(ResolvedSnapshot::Borrowed(verified.snapshot()));
+    }
+    Ok(ResolvedSnapshot::Owned(page.read_page_snapshot()?))
+}
+
 impl PageDocSession {
+    /// Read a [`PageSnapshot`] stamped with this session's instance ID, document ID, monotonic
+    /// revision, and Yjs V1 state vector so [`Self::clone_body_blocks_from_snapshots`] can reuse it
+    /// safely.
+    pub fn read_verified_page_snapshot(&self) -> DocResult<VerifiedPageSnapshot> {
+        let state_vector = self.encode_state_vector_v1()?;
+        let revision = self.revision();
+        let snapshot = self.read_page_snapshot()?;
+        Ok(VerifiedPageSnapshot {
+            snapshot,
+            session_id: self.instance_id,
+            doc_id: self.guid().to_owned(),
+            revision,
+            state_vector,
+        })
+    }
+
     /// Replace all child block subtrees under this page's `affine:page` root with deep copies of
     /// `source`'s body subtrees, allocating fresh block/surface IDs while preserving this page's root title.
     pub fn clone_body_blocks_from(
@@ -280,15 +361,29 @@ impl PageDocSession {
         fresh_id: &mut impl FnMut() -> String,
         now_ms: u64,
     ) -> DocResult<Option<SessionCommit<SelectionSnapshot>>> {
-        let source_snap = source.read_page_snapshot()?;
-        let Some(source_root) = source_snap.root.as_ref() else {
+        self.clone_body_blocks_from_snapshots(source, None, None, fresh_id, now_ms)
+    }
+
+    /// Clone `source`'s body subtrees while reusing preflight `source_snapshot` and
+    /// `target_snapshot` when they still match each session's identity, monotonic revision, and
+    /// Yjs V1 state vector. Unverified or stale snapshots are re-read from the authoritative session.
+    pub fn clone_body_blocks_from_snapshots(
+        &mut self,
+        source: &PageDocSession,
+        source_snapshot: Option<&VerifiedPageSnapshot>,
+        target_snapshot: Option<&VerifiedPageSnapshot>,
+        fresh_id: &mut impl FnMut() -> String,
+        now_ms: u64,
+    ) -> DocResult<Option<SessionCommit<SelectionSnapshot>>> {
+        let source_snap = resolve_snapshot(source, source_snapshot)?;
+        let Some(source_root) = source_snap.as_ref().root.as_ref() else {
             return Ok(None);
         };
         if source_root.children.is_empty() {
             return Ok(None);
         }
-        let target_snap = self.read_page_snapshot()?;
-        let Some(target_root) = target_snap.root.as_ref() else {
+        let target_snap = resolve_snapshot(self, target_snapshot)?;
+        let Some(target_root) = target_snap.as_ref().root.as_ref() else {
             return Err(DocError::InvalidState(
                 "target page has no root block".into(),
             ));
@@ -506,5 +601,293 @@ mod tests {
         let undo_root = after_undo.root.as_ref().expect("undo root");
         let undo_child_ids: Vec<&str> = undo_root.children.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(undo_child_ids, vec!["initial-note"]);
+    }
+
+    #[test]
+    fn stale_or_mismatched_verified_snapshots_are_rejected_and_re_read_authoritative_state() {
+        use crate::schema::ParagraphType;
+
+        let mut tpl = PageDocSession::new("tpl", 1).expect("tpl");
+        tpl.add_block(
+            "root".to_string(),
+            BlockSpec::Page {
+                title: "Tpl".to_string(),
+            },
+            None,
+            None,
+            10,
+        )
+        .expect("page");
+        tpl.add_block(
+            "note".to_string(),
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            11,
+        )
+        .expect("note");
+        tpl.add_block(
+            "p1".to_string(),
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Before remote".to_string(),
+            },
+            Some("note"),
+            None,
+            12,
+        )
+        .expect("p1");
+
+        let stale_source = tpl.read_verified_page_snapshot().expect("verified");
+        assert!(stale_source.matches_session(&tpl));
+
+        // Remote peer updates the template after preflight read.
+        let mut peer = PageDocSession::new("tpl", 99).expect("peer");
+        peer.apply_remote_update_v1(&tpl.encode_update_v1().expect("seed"))
+            .expect("apply seed");
+        let before_sv = peer.encode_state_vector_v1().expect("sv");
+        peer.remove_text("p1", "prop:text", 0, "Before remote".len() as u64, 20)
+            .expect("clear");
+        peer.insert_text("p1", "prop:text", 0, "After remote", 21)
+            .expect("insert");
+        let delta = peer.encode_diff_v1(&before_sv).expect("diff");
+        tpl.apply_remote_update_v1(&delta).expect("merge remote");
+        assert!(!stale_source.matches_session(&tpl));
+
+        let mut target = PageDocSession::new("target", 2).expect("target");
+        target
+            .add_block(
+                "target-root".to_string(),
+                BlockSpec::Page {
+                    title: "Daily".to_string(),
+                },
+                None,
+                None,
+                30,
+            )
+            .expect("target page");
+        target
+            .add_block(
+                "initial-note".to_string(),
+                BlockSpec::Note { xywh: None },
+                Some("target-root"),
+                None,
+                31,
+            )
+            .expect("initial note");
+        let stale_target = target.read_verified_page_snapshot().expect("target snap");
+        target
+            .add_block(
+                "extra-note".to_string(),
+                BlockSpec::Note { xywh: None },
+                Some("target-root"),
+                None,
+                32,
+            )
+            .expect("extra note");
+        assert!(!stale_target.matches_session(&target));
+
+        let mut seq = 0usize;
+        let commit = target
+            .clone_body_blocks_from_snapshots(
+                &tpl,
+                Some(&stale_source),
+                Some(&stale_target),
+                &mut || {
+                    seq += 1;
+                    format!("cloned-{seq}")
+                },
+                40,
+            )
+            .expect("clone")
+            .expect("commit");
+        assert!(!commit.update.is_empty());
+
+        let snap = target.read_page_snapshot().expect("snap");
+        let root = snap.root.as_ref().expect("root");
+        assert_eq!(root.children.len(), 1);
+        let texts: Vec<&str> = root
+            .walk()
+            .filter_map(|n| match &n.content {
+                BlockContent::Paragraph { text, .. } => Some(text.plain.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["After remote"]);
+
+        // Snapshot from another doc_id is also rejected even if revision matches.
+        let mut other = PageDocSession::new("other", 1).expect("other");
+        other
+            .add_block(
+                "o-root".to_string(),
+                BlockSpec::Page {
+                    title: "Other".to_string(),
+                },
+                None,
+                None,
+                50,
+            )
+            .expect("other page");
+        other
+            .add_block(
+                "o-note".to_string(),
+                BlockSpec::Note { xywh: None },
+                Some("o-root"),
+                None,
+                51,
+            )
+            .expect("other note");
+        let wrong_doc_snap = other.read_verified_page_snapshot().expect("other snap");
+        assert!(!wrong_doc_snap.matches_session(&tpl));
+
+        let mut target2 = PageDocSession::new("target2", 3).expect("target2");
+        target2
+            .add_block(
+                "t2-root".to_string(),
+                BlockSpec::Page {
+                    title: "T2".to_string(),
+                },
+                None,
+                None,
+                60,
+            )
+            .expect("t2 page");
+        target2
+            .clone_body_blocks_from_snapshots(
+                &tpl,
+                Some(&wrong_doc_snap),
+                None,
+                &mut || {
+                    seq += 1;
+                    format!("cloned-{seq}")
+                },
+                61,
+            )
+            .expect("clone with wrong doc snapshot")
+            .expect("commit2");
+        let snap2 = target2.read_page_snapshot().expect("snap2");
+        let texts2: Vec<&str> = snap2
+            .root
+            .as_ref()
+            .expect("root2")
+            .walk()
+            .filter_map(|n| match &n.content {
+                BlockContent::Paragraph { text, .. } => Some(text.plain.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts2, vec!["After remote"]);
+    }
+
+    #[test]
+    fn cross_session_delete_set_mismatch_is_rejected_and_rereads_authoritative_state() {
+        use crate::schema::ParagraphType;
+
+        let mut peer = PageDocSession::new("tpl", 99).expect("peer");
+        peer.add_block(
+            "root".to_string(),
+            BlockSpec::Page {
+                title: "Tpl".to_string(),
+            },
+            None,
+            None,
+            10,
+        )
+        .expect("page");
+        peer.add_block(
+            "note".to_string(),
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            11,
+        )
+        .expect("note");
+        peer.add_block(
+            "p1".to_string(),
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Keep".to_string(),
+            },
+            Some("note"),
+            None,
+            12,
+        )
+        .expect("p1");
+        peer.add_block(
+            "p2".to_string(),
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: "Delete me".to_string(),
+            },
+            Some("note"),
+            None,
+            13,
+        )
+        .expect("p2");
+
+        let before_delete_update = peer.encode_update_v1().expect("before delete");
+        peer.remove_text("p2", "prop:text", 0, "Delete me".len() as u64, 14)
+            .expect("delete text");
+        let after_delete_update = peer.encode_update_v1().expect("after delete");
+
+        let mut session_a = PageDocSession::new("tpl", 10).expect("session_a");
+        session_a
+            .apply_remote_update_v1(&before_delete_update)
+            .expect("apply before delete");
+        let mut session_b = PageDocSession::new("tpl", 11).expect("session_b");
+        session_b
+            .apply_remote_update_v1(&after_delete_update)
+            .expect("apply after delete");
+
+        assert_eq!(session_a.guid(), session_b.guid());
+        assert_eq!(session_a.revision(), session_b.revision());
+        assert_eq!(
+            session_a.encode_state_vector_v1().expect("sv a"),
+            session_b.encode_state_vector_v1().expect("sv b")
+        );
+
+        let snap_a = session_a.read_verified_page_snapshot().expect("snap_a");
+        assert!(snap_a.matches_session(&session_a));
+        assert!(!snap_a.matches_session(&session_b));
+
+        let mut target = PageDocSession::new("target", 2).expect("target");
+        target
+            .add_block(
+                "target-root".to_string(),
+                BlockSpec::Page {
+                    title: "Daily".to_string(),
+                },
+                None,
+                None,
+                20,
+            )
+            .expect("target page");
+        let mut seq = 0usize;
+        target
+            .clone_body_blocks_from_snapshots(
+                &session_b,
+                Some(&snap_a),
+                None,
+                &mut || {
+                    seq += 1;
+                    format!("cloned-{seq}")
+                },
+                21,
+            )
+            .expect("clone")
+            .expect("commit");
+
+        let cloned_snap = target.read_page_snapshot().expect("cloned snap");
+        let texts: Vec<&str> = cloned_snap
+            .root
+            .as_ref()
+            .expect("cloned root")
+            .walk()
+            .filter_map(|n| match &n.content {
+                BlockContent::Paragraph { text, .. } => Some(text.plain.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["Keep", ""]);
     }
 }
