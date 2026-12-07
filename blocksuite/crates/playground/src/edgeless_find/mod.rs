@@ -82,6 +82,11 @@ impl PlaygroundView {
             return;
         };
         let rect = hit_rect(&self.edgeless, item, hit);
+        let rect = if rect.is_empty() {
+            rotated_bounds(item.rect, item.rotate_deg)
+        } else {
+            rect
+        };
         if rect.is_empty() {
             return;
         }

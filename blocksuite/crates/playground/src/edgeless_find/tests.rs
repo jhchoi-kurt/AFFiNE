@@ -389,3 +389,272 @@ fn edgeless_find_centers_distinct_ranges_on_a_rotated_surface_label() {
         );
     });
 }
+
+#[test]
+fn edgeless_find_aligns_embed_and_mention_highlights_in_note_and_edgeless_text() {
+    use blocksuite_playground_doc::read::BlockContent;
+    use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
+
+    let session = open(
+        1280,
+        800,
+        PlaygroundOptions {
+            mode: PlaygroundMode::Edgeless,
+            ..Default::default()
+        },
+    );
+    let prefix = "Alpha ";
+    let suffix = "embedtarget";
+    let mention_attrs = TextAttributes::from([(
+        "reference".to_owned(),
+        Any::Object(Box::new(
+            [
+                ("type".to_owned(), Any::String("LinkedPage".to_owned())),
+                ("pageId".to_owned(), Any::String("showcase-page".to_owned())),
+            ]
+            .into_iter()
+            .collect(),
+        )),
+    )]);
+    let at = prefix.encode_utf16().count() as u64;
+    let delta = vec![
+        TextDeltaOp::Retain {
+            retain: at,
+            format: None,
+        },
+        TextDeltaOp::Insert {
+            insert: TextInsert::Embed(vec![Any::True]),
+            format: None,
+        },
+        TextDeltaOp::Insert {
+            insert: TextInsert::Text(" ".into()),
+            format: Some(mention_attrs),
+        },
+    ];
+    session.view(|view, cx| {
+        let page = view.page_mut().unwrap();
+        page.add_block(
+            "find-embed-table",
+            BlockSpec::Table {
+                rows: vec![vec![format!("{prefix}{suffix}")]],
+            },
+            Some("showcase-edgeless-note"),
+            None,
+            900,
+        )
+        .unwrap();
+        page.insert_text(
+            "showcase-edgeless-note-h",
+            "prop:text",
+            0,
+            &format!("{prefix}{suffix} "),
+            901,
+        )
+        .unwrap();
+        page.insert_text(
+            "showcase-edgeless-text-p",
+            "prop:text",
+            0,
+            &format!("{prefix}{suffix} "),
+            902,
+        )
+        .unwrap();
+
+        let (row_id, col_id) = match &page
+            .read_page_snapshot()
+            .unwrap()
+            .block("find-embed-table")
+            .unwrap()
+            .content
+        {
+            BlockContent::Table(table) => (
+                table.rows[0].row_id.clone(),
+                table.columns[0].column_id.clone(),
+            ),
+            _ => unreachable!(),
+        };
+        page.apply_text_delta("showcase-edgeless-note-h", "prop:text", &delta, 903)
+            .unwrap();
+        page.apply_table_cell_text_delta("find-embed-table", &row_id, &col_id, &delta, 904)
+            .unwrap();
+        page.apply_text_delta("showcase-edgeless-text-p", "prop:text", &delta, 905)
+            .unwrap();
+        view.refresh_document();
+        cx.notify();
+    });
+
+    start_find(&session, suffix);
+    let expected_start = prefix.encode_utf16().count() + 2;
+    let expected_range = expected_start..expected_start + suffix.encode_utf16().count();
+    let expected_targets = [
+        ("showcase-edgeless-text", "showcase-edgeless-text-p", false),
+        ("showcase-edgeless-note", "showcase-edgeless-note-h", false),
+        ("showcase-edgeless-note", "find-embed-table", true),
+    ];
+
+    for (index, (element, block_id, is_cell)) in expected_targets.into_iter().enumerate() {
+        session.advance_clock(std::time::Duration::from_millis(180));
+        let (frame, image) = session.frame();
+        assert_eq!(
+            frame.elements["overlay.page_find.count"].text.as_deref(),
+            Some(format!("{} / 3", index + 1).as_str())
+        );
+        let (rect, unshifted_rect, camera) = session.view(|view, _| {
+            let matches = &view.page_find.as_ref().unwrap().canvas.matches;
+            let hit = matches.active().unwrap();
+            assert_eq!(hit.element, element);
+            assert_eq!(hit.block.as_deref(), Some(block_id));
+            assert_eq!(hit.cell.is_some(), is_cell);
+            assert_eq!(hit.range, expected_range);
+
+            let item = view
+                .edgeless
+                .authoring
+                .painted_items
+                .iter()
+                .find(|item| item.id == element)
+                .unwrap();
+            let rect = super::hit_rect(&view.edgeless, item, hit);
+            let mut plain_hit = hit.clone();
+            plain_hit.range =
+                (expected_start - 1)..(expected_start - 1 + suffix.encode_utf16().count());
+            let unshifted_rect = super::hit_rect(&view.edgeless, item, &plain_hit);
+            (rect, unshifted_rect, view.edgeless.camera)
+        });
+        assert!(!rect.is_empty());
+        assert!(
+            rect.x > unshifted_rect.x + 1.0 || rect.y > unshifted_rect.y + 1.0,
+            "aligned rect {rect:?} must advance past unshifted range {unshifted_rect:?}"
+        );
+        assert!(rect.w > 20.0);
+
+        let left = ((rect.x - camera.pan_x) * camera.zoom - 2.0)
+            .round()
+            .max(0.0) as u32;
+        let right = ((rect.right() - camera.pan_x) * camera.zoom + 2.0).round() as u32;
+        let top = ((rect.y - camera.pan_y) * camera.zoom + crate::TOPBAR_HEIGHT - 3.0)
+            .round()
+            .max(0.0) as u32;
+        let orange_border = (top..top + 6).any(|y| {
+            (left + 2..right.saturating_sub(2).max(left + 3)).any(|x| {
+                let [red, green, blue, _] = image.get_pixel(x, y).0;
+                red > 225 && (101..195).contains(&green) && blue < 95
+            })
+        });
+        assert!(
+            orange_border,
+            "active embed-aligned match border missing for {block_id} at {rect:?}"
+        );
+
+        if index + 1 < expected_targets.len() {
+            assert!(key(&session, "enter", Modifiers::default()));
+        }
+    }
+}
+
+#[test]
+fn edgeless_find_navigates_clipped_rotated_offscreen_shape_without_full_box_highlight() {
+    use blocksuite_playground_doc::schema::SurfaceElementSpec;
+    use y_octo::{Any, SessionValue};
+
+    let session = open(
+        1280,
+        800,
+        PlaygroundOptions {
+            mode: PlaygroundMode::Edgeless,
+            ..Default::default()
+        },
+    );
+    session.view(|view, cx| {
+        let page = view.page_mut().unwrap();
+        page.add_surface_element(
+            "showcase-surface",
+            "find-clipped-rotated",
+            "aZ",
+            SurfaceElementSpec::Shape {
+                shape_type: "rect".into(),
+                xywh: "[3200,1400,180,36]".into(),
+                seed: 17,
+                filled: true,
+                text: Some("Line 1\nLine 2\nLine 3\nclippedtarget".into()),
+            },
+            900,
+        )
+        .unwrap();
+        page.set_surface_element_field(
+            "showcase-surface",
+            "find-clipped-rotated",
+            "rotate",
+            SessionValue::Any(Any::Float64(30.0.into())),
+            901,
+        )
+        .unwrap();
+        view.refresh_document();
+        view.set_edgeless_camera(0.0, 0.0, 1.0, cx);
+    });
+
+    start_find(&session, "clippedtarget");
+    session.advance_clock(std::time::Duration::from_millis(180));
+    let (frame, image) = session.frame();
+    assert_eq!(
+        frame.elements["overlay.page_find.count"].text.as_deref(),
+        Some("1 / 1")
+    );
+
+    let (bounds, camera) = session.app.update(|cx| {
+        session
+            .window
+            .update(cx, |view, window, _| {
+                let matches = &view.page_find.as_ref().unwrap().canvas.matches;
+                assert_eq!(matches.count(), (1, 1));
+                let hit = matches.active().unwrap();
+                assert_eq!(hit.element, "find-clipped-rotated");
+
+                let item = view
+                    .edgeless
+                    .authoring
+                    .painted_items
+                    .iter()
+                    .find(|item| item.id == "find-clipped-rotated")
+                    .unwrap();
+                assert!(
+                    super::hit_rect(&view.edgeless, item, hit).is_empty(),
+                    "clipped label must keep strict empty highlight rect"
+                );
+                let palette = view.theme.palette();
+                let viewport = view.canvas_rect(window).1;
+                assert!(
+                    view.edgeless_find_highlights(&palette, viewport).is_empty(),
+                    "clipped shape without glyph bounds must emit zero highlight boxes"
+                );
+                (
+                    crate::edgeless::rotated_bounds(item.rect, item.rotate_deg),
+                    view.edgeless.camera,
+                )
+            })
+            .unwrap()
+    });
+
+    let (cx, cy) = bounds.center();
+    assert!(((cx - camera.pan_x) * camera.zoom - 640.0).abs() < 0.5);
+    let screen_y = (cy - camera.pan_y) * camera.zoom + crate::TOPBAR_HEIGHT;
+    assert!((screen_y - (800.0 + crate::TOPBAR_HEIGHT) * 0.5 - 4.0).abs() < 0.5);
+
+    let top = ((bounds.y - camera.pan_y) * camera.zoom + crate::TOPBAR_HEIGHT - 2.0)
+        .round()
+        .max(0.0) as u32;
+    let left = ((bounds.x - camera.pan_x) * camera.zoom - 2.0)
+        .round()
+        .max(0.0) as u32;
+    let right = ((bounds.right() - camera.pan_x) * camera.zoom + 2.0).round() as u32;
+    let fake_orange_border = (top..top + 4).any(|y| {
+        (left + 4..right.saturating_sub(4)).any(|x| {
+            let [red, green, blue, _] = image.get_pixel(x, y).0;
+            red > 225 && (101..195).contains(&green) && blue < 95
+        })
+    });
+    assert!(
+        !fake_orange_border,
+        "clipped shape must not paint a fallback orange highlight over its full bounds"
+    );
+}
