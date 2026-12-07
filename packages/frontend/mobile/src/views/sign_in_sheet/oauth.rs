@@ -45,6 +45,7 @@ pub(super) fn render_oauth_section(
     compact: bool,
     full_width_stack: bool,
     accepts_input: bool,
+    disabled: bool,
     locale: MobileLocale,
     palette: MobilePalette,
     dir: Direction,
@@ -67,6 +68,16 @@ pub(super) fn render_oauth_section(
         } else {
             provider.label().to_string()
         };
+        let fg = if disabled {
+            palette.text_muted
+        } else {
+            palette.text_primary
+        };
+        let bg = if disabled {
+            palette.bg_pill
+        } else {
+            palette.bg_canvas
+        };
         let mut btn = row_dir(dir)
             .id(id)
             .snapshot(id, Some("mobile.sheet.panel"))
@@ -77,7 +88,7 @@ pub(super) fn render_oauth_section(
             .px(px(if full_width_stack { 14.0 } else { 8.0 }))
             .gap(px(if full_width_stack { 10.0 } else { 6.0 }))
             .rounded(px(12.0))
-            .bg(palette.bg_canvas)
+            .bg(bg)
             .border_1()
             .border_color(palette.border)
             .justify_center()
@@ -89,7 +100,7 @@ pub(super) fn render_oauth_section(
                     .w(px(if full_width_stack { 18.0 } else { 15.0 }))
                     .h(px(if full_width_stack { 18.0 } else { 15.0 }))
                     .flex_shrink(0.0)
-                    .text_color(palette.text_primary),
+                    .text_color(fg),
             )
             .child(
                 div()
@@ -97,7 +108,7 @@ pub(super) fn render_oauth_section(
                     .truncate()
                     .text_size(px(if full_width_stack { 14.0 } else { 13.0 }))
                     .font_weight(ui::FontWeight::MEDIUM)
-                    .text_color(palette.text_primary)
+                    .text_color(fg)
                     .child(label),
             );
         if full_width_stack {
@@ -105,7 +116,7 @@ pub(super) fn render_oauth_section(
         } else {
             btn = btn.flex_1();
         }
-        if accepts_input {
+        if accepts_input && !disabled {
             btn = btn.on_click(cx.listener(move |this, _, _, cx| {
                 this.trigger_oauth_sign_in(provider, cx);
                 cx.notify();

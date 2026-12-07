@@ -600,6 +600,54 @@ class OrderedSocket(private val socket: MiniWebSocket) {
 }
 
 /**
+ * Tracks one active Custom Tab OAuth launch `(origin, attempt)` so dismissing the browser or
+ * failing `startActivity` cancels the waiting sign-in attempt without affecting callbacks or
+ * newer attempts.
+ */
+class CustomTabAuthTracker {
+  data class PendingAuth(val origin: String, val attempt: Long)
+
+  private var pending: PendingAuth? = null
+
+  @Synchronized
+  fun begin(origin: String, attempt: Long) {
+    pending = PendingAuth(origin, attempt)
+  }
+
+  @Synchronized
+  fun onCallbackForwarded() {
+    pending = null
+  }
+
+  @Synchronized
+  fun onEvent(type: String, step: String?, attempt: Long?) {
+    val active = pending ?: return
+    if (attempt != null && attempt != active.attempt) return
+    val terminal = type == "signedIn"
+      || type == "error"
+      || (type == "signInStep" && step != null && step != "waiting_oauth")
+    if (terminal) {
+      pending = null
+    }
+  }
+
+  @Synchronized
+  fun consumeCancelOrigin(currentAttempt: () -> Long, expectedAttempt: Long? = null): String? {
+    val active = pending ?: return null
+    if (expectedAttempt != null && active.attempt != expectedAttempt) return null
+    if (currentAttempt() != active.attempt) {
+      pending = null
+      return null
+    }
+    pending = null
+    return active.origin
+  }
+
+  @Synchronized
+  fun hasPending(): Boolean = pending != null
+}
+
+/**
  * Runs the host calls of the Rust cloud runtime (`src/cloud/`): Keystore seal and open for
  * `AndroidCredentialVault`, `HttpURLConnection` requests with binary bodies, and WebSocket
  * sockets. It also opens the sign-in page that the runtime asks for in a Custom Tab
@@ -614,6 +662,7 @@ class CloudHostBridge private constructor(
   private val cipher: AuthTokenCipher,
   private val openBrowser: (url: String, current: () -> Boolean) -> Unit,
   private val onEvent: (type: String, json: String) -> Unit,
+  private val openAuthorize: ((url: String, origin: String?, attempt: Long?, current: () -> Boolean) -> Unit)? = null,
 ) {
   private val sockets = ConcurrentHashMap<Long, OrderedSocket>()
   private val io: ExecutorService = Executors.newCachedThreadPool { runnable ->
@@ -777,8 +826,14 @@ class CloudHostBridge private constructor(
         val type = NativeBridge.nativeExtractJsonStringField(json, "type") ?: return
         if (type == "authorize") {
           val attempt = authAttempt(json)
+          val origin = NativeBridge.nativeExtractJsonStringField(json, "origin")
           NativeBridge.nativeExtractJsonStringField(json, "url")?.let { url ->
-            openBrowser(url) { attempt == null || attempt == currentAuthAttempt() }
+            val current = { attempt == null || attempt == currentAuthAttempt() }
+            if (openAuthorize != null) {
+              openAuthorize.invoke(url, origin, attempt, current)
+            } else {
+              openBrowser(url, current)
+            }
           }
         }
         if (type == "syncPeers") {
@@ -821,10 +876,11 @@ class CloudHostBridge private constructor(
       cipher: AuthTokenCipher,
       openBrowser: (url: String, current: () -> Boolean) -> Unit,
       onEvent: (type: String, json: String) -> Unit,
+      openAuthorize: ((url: String, origin: String?, attempt: Long?, current: () -> Boolean) -> Unit)? = null,
     ): CloudHostBridge? {
       val handle = NativeBridge.nativeCloudCreate(filesDir, installationId, deviceName)
       if (handle == 0L) return null
-      return CloudHostBridge(handle, cipher, openBrowser, onEvent).also { it.loop.start() }
+      return CloudHostBridge(handle, cipher, openBrowser, onEvent, openAuthorize).also { it.loop.start() }
     }
 
     fun nowMs(): Long = System.currentTimeMillis()

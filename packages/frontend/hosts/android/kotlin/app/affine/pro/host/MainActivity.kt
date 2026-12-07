@@ -3150,6 +3150,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
   private var nativeHandle: Long = 0L
   private var cloudBridge: CloudHostBridge? = null
   private val cloudNeedsRestore = java.util.concurrent.atomic.AtomicBoolean(false)
+  private val pendingBrowserAuth = CustomTabAuthTracker()
   private lateinit var rootContainer: FrameLayout
   private lateinit var surfaceView: AffineSurfaceView
   private lateinit var documentHandleView: DocumentSelectionHandleView
@@ -3479,10 +3480,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
       installationId = installationId,
       deviceName = Build.MODEL,
       cipher = AuthTokenCipher(),
-      openBrowser = { url, current -> mainHandler.post { if (current()) openCustomTab(url) } },
+      openBrowser = { url, current -> mainHandler.post { if (current()) openCustomTab(url, null, null) } },
       onEvent = { type, json ->
         if (type in setOf("signInStep", "account", "accessChanged", "error", "signedIn", "signOut")) {
+          val step = if (type == "signInStep") NativeBridge.nativeExtractJsonStringField(json, "step") else null
+          val attempt = CloudHostBridge.authAttempt(json)
           mainHandler.post {
+            pendingBrowserAuth.onEvent(type, step, attempt)
             if (nativeHandle != 0L && NativeBridge.nativeApplyCloudEvent(nativeHandle, json)) {
               requestFrameAndSchedule()
             }
@@ -3492,6 +3496,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
           cloudNeedsRestore.set(true)
         }
       },
+      openAuthorize = { url, origin, attempt, current ->
+        mainHandler.post { if (current()) openCustomTab(url, origin, attempt) }
+      },
     )
     cloudBridge?.restore()
   }
@@ -3500,13 +3507,24 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
    * Open the sign-in page in a Custom Tab. The extras ask a browser that supports Custom Tabs
    * for one without the support library; any other browser opens the page as usual.
    */
-  private fun openCustomTab(url: String) {
+  private fun openCustomTab(url: String, origin: String?, attempt: Long?) {
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
       addCategory(Intent.CATEGORY_BROWSABLE)
       putExtras(Bundle().apply { putBinder(CUSTOM_TABS_SESSION_EXTRA, null) })
       putExtra(CUSTOM_TABS_SHARE_STATE_EXTRA, 2)
     }
-    runCatching { startActivity(intent) }
+    if (origin != null && attempt != null) {
+      pendingBrowserAuth.begin(origin, attempt)
+    }
+    if (runCatching { startActivity(intent) }.isFailure && origin != null && attempt != null) {
+      val bridge = cloudBridge ?: return
+      pendingBrowserAuth.consumeCancelOrigin(
+        currentAttempt = { bridge.currentAuthAttempt() },
+        expectedAttempt = attempt,
+      )?.let { cancelOrigin ->
+        bridge.signIn(cancelOrigin, 6, null)
+      }
+    }
   }
 
   /**
@@ -3517,7 +3535,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     val data = intent?.dataString ?: return false
     if (!CloudHostBridge.isAuthCallback(data)) return false
     val handled = cloudBridge?.handleOpenUrl(data) == true
-    if (handled) intent.data = null
+    if (handled) {
+      pendingBrowserAuth.onCallbackForwarded()
+      intent.data = null
+    }
     return handled
   }
 
@@ -3558,6 +3579,24 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     super.onResume()
     syncSystemDark(resources.configuration)
     if (cloudNeedsRestore.getAndSet(false)) cloudBridge?.restore()
+    if (pendingBrowserAuth.hasPending()) {
+      val checkPendingCancel = Runnable {
+        val bridge = cloudBridge
+        if (bridge != null) {
+          pendingBrowserAuth.consumeCancelOrigin(
+            currentAttempt = { bridge.currentAuthAttempt() },
+          )?.let { cancelOrigin ->
+            bridge.signIn(cancelOrigin, 6, null)
+          }
+        }
+      }
+      val decor = window?.decorView
+      if (decor != null && decor.isAttachedToWindow) {
+        decor.post(checkPendingCancel)
+      } else {
+        mainHandler.post(checkPendingCancel)
+      }
+    }
     bootstrap.onLifecycleEntry(
       retry = { retryBootstrapIfNeeded(manual = false) },
       drainShares = ::drainPendingShareIntentIfReady,

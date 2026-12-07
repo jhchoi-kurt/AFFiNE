@@ -204,6 +204,7 @@ struct Worker {
     probe: AndroidHttpTransport,
     auth: AuthCoordinator,
     flow: Option<SignInFlow>,
+    flow_attempt: Option<(CanonicalOrigin, u64)>,
     sockets: WsBridge,
     peers: BTreeMap<PeerKey, SharedPeer>,
     /// The account whose access token the adapter sends.
@@ -226,6 +227,7 @@ impl Worker {
             probe: AndroidHttpTransport::new(host.clone()),
             auth: AuthCoordinator::new(),
             flow: None,
+            flow_attempt: None,
             sockets: WsBridge::new(host.clone()),
             peers: BTreeMap::new(),
             bearer: None,
@@ -249,6 +251,10 @@ impl Worker {
     }
 
     fn emit_step(&self) {
+        self.emit_step_for(self.flow.as_ref().map(|flow| flow.origin().as_str()));
+    }
+
+    fn emit_step_for(&self, origin: Option<&str>) {
         let step = self.flow.as_ref().map(SignInFlow::step);
         let resend_delay_ms = match step {
             Some(
@@ -257,19 +263,33 @@ impl Worker {
             ) => resend_at_ms.saturating_sub(self.now_ms).max(0),
             _ => 0,
         };
-        self.emit(json!({
+        let mut event = json!({
             "type": "signInStep",
             "step": step.map_or("idle", step_name),
             "attempt": self.attempt,
             "resendDelayMs": resend_delay_ms,
-        }));
+        });
+        if let Some(origin) = origin {
+            event["origin"] = json!(origin);
+        }
+        if let Some(SignInStep::SolvingCaptcha { gate, .. }) = step {
+            event["captchaGate"] = json!(match gate {
+                affine_client::auth::CaptchaGate::VerificationCode => "verification_code",
+                affine_client::auth::CaptchaGate::MagicLink { .. } => "magic_link",
+            });
+        }
+        self.emit(event);
     }
 
-    fn emit_error(&self, command: &str, err: &AuthError) {
-        self.emit(json!({
+    fn emit_error(&self, command: &str, err: &AuthError, origin: Option<&str>) {
+        let mut event = json!({
             "type": "error", "command": command, "message": err.to_string(),
             "attempt": self.attempt,
-        }));
+        });
+        if let Some(origin) = origin.or_else(|| self.flow.as_ref().map(|f| f.origin().as_str())) {
+            event["origin"] = json!(origin);
+        }
+        self.emit(event);
     }
 
     fn handle_msg(&mut self, msg: WorkerMsg) {
@@ -325,6 +345,12 @@ impl Worker {
             CloudCommand::SignOut { .. } => "signOut",
             CloudCommand::CompleteLocalCopySignOut(_) => "completeLocalCopySignOut",
             CloudCommand::Socket { .. } => "socket",
+        };
+        let error_origin = match &command {
+            CloudCommand::StartOAuth { origin, .. } | CloudCommand::SignIn { origin, .. } => {
+                Some(origin.as_str().to_owned())
+            }
+            _ => None,
         };
         let result = match command {
             CloudCommand::Restore => self.restore().await,
@@ -401,7 +427,7 @@ impl Worker {
             }
         };
         if let Err(err) = result {
-            self.emit_error(name, &err);
+            self.emit_error(name, &err, error_origin.as_deref());
         }
     }
 
@@ -539,12 +565,13 @@ impl Worker {
         let scope = grant.scope.clone();
         let effects = self.auth.complete_sign_in(&mut self.vault, grant).await?;
         self.flow = None;
+        self.flow_attempt = None;
         self.apply(effects);
         self.emit(json!({
             "type": "signedIn", "origin": scope.origin.as_str(), "userId": scope.user_id,
             "access": access_name(self.auth.access(&scope)), "attempt": self.attempt,
         }));
-        self.emit_step();
+        self.emit_step_for(Some(scope.origin.as_str()));
         Ok(())
     }
 
@@ -572,7 +599,8 @@ impl Worker {
         if self.host.auth_attempt() != attempt {
             return Ok(());
         }
-        self.ensure_flow(origin);
+        self.flow_attempt = Some((origin.clone(), attempt));
+        self.ensure_flow(origin.clone());
         let Some(flow) = self.flow.as_mut() else {
             return Err(AuthError::InvalidStep);
         };
@@ -586,7 +614,13 @@ impl Worker {
         let url = started?;
         // Every provider, Apple included, signs in through a Custom Tab and returns through
         // `affine://authentication`.
-        let event = json!({ "type": "authorize", "url": url, "callbackScheme": "affine", "attempt": attempt });
+        let event = json!({
+            "type": "authorize",
+            "url": url,
+            "callbackScheme": "affine",
+            "attempt": attempt,
+            "origin": origin.as_str(),
+        });
         self.host.post_auth(event.to_string(), attempt);
         self.emit_step();
         Ok(())
@@ -606,6 +640,9 @@ impl Worker {
         ) && self.host.auth_attempt() != attempt
         {
             return Ok(());
+        }
+        if !matches!(action, SignInAction::Cancel) {
+            self.flow_attempt = Some((origin.clone(), attempt));
         }
         if matches!(action, SignInAction::EmailWithCaptcha(_)) {
             self.flow = Some(SignInFlow::new(origin.clone(), true));
@@ -646,6 +683,11 @@ impl Worker {
             }
             SignInAction::Cancel => {
                 flow.cancel();
+                if let Some((cancelled_origin, cancelled_attempt)) = self.flow_attempt.take()
+                    && cancelled_origin == *flow.origin()
+                {
+                    self.attempt = cancelled_attempt;
+                }
                 None
             }
         };
@@ -1782,6 +1824,153 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&files);
         }
+    }
+
+    #[test]
+    fn android_authorize_emits_origin_and_cancel_preserves_attempt_and_captcha_gate() {
+        let files = temp_files_dir("android-authorize-origin");
+        let origin = CanonicalOrigin::parse("https://app.affine.pro").expect("origin");
+        let mut worker = Worker::new(
+            Arc::new(HostCalls::default()),
+            CloudConfig {
+                installation_id: INSTALLATION.into(),
+                device_name: None,
+                files_dir: files.clone(),
+            },
+        );
+        let host = worker.host.clone();
+        let mut events = Vec::new();
+        let start_attempt = host.raise_auth_attempt();
+        worker.attempt = start_attempt;
+        drive(
+            &host,
+            worker.run(
+                CloudCommand::StartOAuth {
+                    origin: origin.clone(),
+                    provider: "Google".into(),
+                },
+                NOW,
+            ),
+            |call| match call {
+                HostCallKind::Event(text) => {
+                    events.push(serde_json::from_str::<Value>(text).expect("event JSON"));
+                    None
+                }
+                HostCallKind::Http { .. } => Some(json_reply(json!({ "url": GOOGLE_URL }))),
+                _ => None,
+            },
+        );
+        events.extend(posted(&host).0);
+        worker.attempt = host.raise_auth_attempt();
+        drive(
+            &host,
+            worker.run(
+                CloudCommand::SignIn {
+                    origin: origin.clone(),
+                    action: SignInAction::Cancel,
+                },
+                NOW,
+            ),
+            |_| None,
+        );
+        events.extend(posted(&host).0);
+        let authorize = events
+            .iter()
+            .find(|e| kind(e) == "authorize")
+            .expect("authorize event");
+        assert_eq!(authorize["origin"], json!(origin.as_str()));
+        assert_eq!(authorize["attempt"], json!(start_attempt));
+        let steps: Vec<_> = events.iter().filter(|e| kind(e) == "signInStep").collect();
+        assert_eq!(steps.len(), 2, "{events:?}");
+        assert_eq!(steps[0]["step"], json!("waiting_oauth"));
+        assert_eq!(steps[0]["attempt"], json!(start_attempt));
+        assert_eq!(steps[0]["origin"], json!(origin.as_str()));
+        assert_eq!(steps[1]["step"], json!("idle"));
+        assert_eq!(steps[1]["attempt"], json!(start_attempt));
+        assert_eq!(steps[1]["origin"], json!(origin.as_str()));
+
+        events.clear();
+        worker.attempt = host.raise_auth_attempt();
+        drive(
+            &host,
+            worker.run(
+                CloudCommand::SignIn {
+                    origin: origin.clone(),
+                    action: SignInAction::EmailWithCaptcha("a@example.com".into()),
+                },
+                NOW,
+            ),
+            |call| match call {
+                HostCallKind::Http { .. } => Some(json_reply(code_methods())),
+                _ => None,
+            },
+        );
+        events.extend(posted(&host).0);
+        let captcha_step = events
+            .iter()
+            .find(|e| kind(e) == "signInStep")
+            .expect("captcha signInStep");
+        assert_eq!(captcha_step["step"], json!("solving_captcha"));
+        assert_eq!(captcha_step["captchaGate"], json!("verification_code"));
+        assert_eq!(captcha_step["origin"], json!(origin.as_str()));
+
+        // Multi-step password attempt updates flow_attempt so Cancel reports the latest attempt.
+        events.clear();
+        worker.attempt = host.raise_auth_attempt();
+        drive(
+            &host,
+            worker.run(
+                CloudCommand::SignIn {
+                    origin: origin.clone(),
+                    action: SignInAction::Email("a@example.com".into()),
+                },
+                NOW,
+            ),
+            |call| match call {
+                HostCallKind::Http { .. } => Some(json_reply(password_methods())),
+                _ => None,
+            },
+        );
+        let pw_attempt = host.raise_auth_attempt();
+        worker.attempt = pw_attempt;
+        drive(
+            &host,
+            worker.run(
+                CloudCommand::SignIn {
+                    origin: origin.clone(),
+                    action: SignInAction::Password("wrong-secret".into()),
+                },
+                NOW,
+            ),
+            |call| match call {
+                HostCallKind::Http { .. } => Some(HostReply {
+                    status: 401,
+                    headers: Vec::new(),
+                    body: br#"{"message":"bad password"}"#.to_vec(),
+                }),
+                _ => None,
+            },
+        );
+        worker.attempt = host.raise_auth_attempt();
+        drive(
+            &host,
+            worker.run(
+                CloudCommand::SignIn {
+                    origin: origin.clone(),
+                    action: SignInAction::Cancel,
+                },
+                NOW,
+            ),
+            |_| None,
+        );
+        events.extend(posted(&host).0);
+        let multi_idle = events
+            .iter()
+            .rfind(|e| kind(e) == "signInStep" && e["step"] == json!("idle"))
+            .expect("multi-step cancel idle event");
+        assert_eq!(multi_idle["attempt"], json!(pw_attempt));
+        assert_eq!(multi_idle["origin"], json!(origin.as_str()));
+        let _ = std::fs::remove_dir_all(&files);
     }
 
     const LEGACY_SESSION: &str = r#"{"version":1,"tokenType":"Bearer","accessToken":"live","accessExpiresAt":1700000300000,"refreshToken":"refresh-live","refreshExpiresAt":"2027-01-01T00:00:00.000Z","session":{"id":"sess","absoluteExpiresAt":"2027-05-01T00:00:00.000Z"}}"#;

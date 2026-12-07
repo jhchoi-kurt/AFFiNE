@@ -11,9 +11,12 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
     strings: &MobileStrings,
     intro_nodes: &mut Vec<(String, AccessibilityRole, String, f32)>,
     cols: &mut Vec<Vec<(String, String, bool, f32)>>,
-) {
+) -> Vec<String> {
+    let mut disabled = Vec::new();
     match state.active_sheet {
         MobileSheet::SignIn => {
+            let sign_in_busy =
+                state.cloud.native_sign_in_busy || state.cloud.cloud_request_in_flight;
             let mut rows: Vec<(String, String, bool, f32)> = state
                 .cloud
                 .registry
@@ -82,6 +85,10 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                         false,
                         44.0,
                     ));
+                    if sign_in_busy {
+                        disabled.push("mobile.sheet.sign_in.forgot_password_btn".to_string());
+                        disabled.push("mobile.sheet.sign_in.submit_btn".to_string());
+                    }
                 }
                 affine_client::SignInStep::EnteringCode { .. } => {
                     intro_nodes.push((
@@ -108,6 +115,10 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                         false,
                         44.0,
                     ));
+                    if sign_in_busy {
+                        disabled.push("mobile.sheet.sign_in.submit_btn".to_string());
+                        disabled.push("mobile.sheet.sign_in.resend_btn".to_string());
+                    }
                 }
                 affine_client::SignInStep::WaitingMagicLink { .. } => {
                     rows.push((
@@ -122,6 +133,9 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                         false,
                         44.0,
                     ));
+                    if sign_in_busy {
+                        disabled.push("mobile.sheet.sign_in.resend_btn".to_string());
+                    }
                 }
                 affine_client::SignInStep::SolvingCaptcha { .. } => {
                     intro_nodes.push((
@@ -142,15 +156,17 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                         false,
                         44.0,
                     ));
+                    if sign_in_busy {
+                        disabled.push("mobile.sheet.sign_in.submit_btn".to_string());
+                    }
                 }
                 _ => {
                     for p in state.cloud.resolve_oauth_providers() {
-                        rows.push((
-                            format!("mobile.sheet.sign_in.oauth.{}", p.id()),
-                            p.label().to_string(),
-                            false,
-                            44.0,
-                        ));
+                        let id = format!("mobile.sheet.sign_in.oauth.{}", p.id());
+                        if sign_in_busy {
+                            disabled.push(id.clone());
+                        }
+                        rows.push((id, p.label().to_string(), false, 44.0));
                     }
                     intro_nodes.push((
                         "mobile.sheet.sign_in.email_field".to_string(),
@@ -164,6 +180,9 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
                         false,
                         44.0,
                     ));
+                    if sign_in_busy {
+                        disabled.push("mobile.sheet.sign_in.continue_btn".to_string());
+                    }
                 }
             }
             cols.push(rows);
@@ -310,4 +329,5 @@ pub(super) fn append_cloud_sheet_a11y_nodes(
         }
         _ => {}
     }
+    disabled
 }

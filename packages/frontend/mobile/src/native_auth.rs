@@ -1,5 +1,7 @@
 //! Forward native sign-in actions to the host authentication worker.
 
+use std::collections::BTreeSet;
+
 use affine_client::{AccountAccess, SignInStep, auth::CaptchaGate};
 use affine_store::{AccountScope, CanonicalOrigin};
 use serde_json::Value;
@@ -27,6 +29,10 @@ pub type NativeAuthDispatch = fn(CanonicalOrigin, NativeAuthAction) -> Option<u6
 pub(crate) struct NativeAuth {
     dispatch: Option<NativeAuthDispatch>,
     request: Option<(CanonicalOrigin, u64, u64)>,
+    pending_probe: Option<(CanonicalOrigin, u64, u64)>,
+    next_probe_gen: u64,
+    pub(crate) host_has_probe: bool,
+    pub(crate) probed_captcha_servers: BTreeSet<String>,
 }
 
 impl MobileShellView {
@@ -39,6 +45,7 @@ impl MobileShellView {
     }
 
     pub(crate) fn cancel_native_auth(&mut self) {
+        self.native_auth.pending_probe = None;
         if let Some((origin, _, _)) = self.native_auth.request.take()
             && let Some(dispatch) = self.native_auth.dispatch
         {
@@ -49,17 +56,76 @@ impl MobileShellView {
     }
 
     pub(crate) fn reconcile_native_auth(&mut self) {
+        let stale_session = |session: u64| {
+            self.state.active_sheet != MobileSheet::SignIn
+                || session != self.state.cloud.sign_in_session_gen
+        };
         if self
             .native_auth
             .request
             .as_ref()
-            .is_some_and(|(_, _, session)| {
-                self.state.active_sheet != MobileSheet::SignIn
-                    || *session != self.state.cloud.sign_in_session_gen
-            })
+            .is_some_and(|(_, _, session)| stale_session(*session))
+            || self
+                .native_auth
+                .pending_probe
+                .as_ref()
+                .is_some_and(|(_, _, session)| stale_session(*session))
         {
             self.cancel_native_auth();
         }
+    }
+
+    pub(crate) fn begin_native_auth_probe(
+        &mut self,
+        origin: CanonicalOrigin,
+    ) -> Option<(u64, u64)> {
+        self.reconcile_native_auth();
+        if self.state.cloud.native_sign_in_busy || self.state.cloud.cloud_request_in_flight {
+            return None;
+        }
+        self.native_auth.next_probe_gen = self.native_auth.next_probe_gen.wrapping_add(1);
+        let probe_gen = self.native_auth.next_probe_gen;
+        let session_gen = self.state.cloud.sign_in_session_gen;
+        self.state.cloud.sign_in_error = None;
+        self.state.cloud.native_sign_in_busy = true;
+        self.native_auth.pending_probe = Some((origin, probe_gen, session_gen));
+        Some((probe_gen, session_gen))
+    }
+
+    pub(crate) fn finish_native_auth_probe(
+        &mut self,
+        origin: &CanonicalOrigin,
+        probe_gen: u64,
+        session_gen: u64,
+    ) -> bool {
+        self.reconcile_native_auth();
+        let matches_pending = self.native_auth.pending_probe.as_ref().is_some_and(
+            |(pending_origin, pending_gen, pending_session)| {
+                pending_origin == origin
+                    && *pending_gen == probe_gen
+                    && *pending_session == session_gen
+            },
+        );
+        if !matches_pending {
+            return false;
+        }
+        self.native_auth.pending_probe = None;
+        let current_origin = self
+            .state
+            .cloud
+            .selected_server_entry()
+            .and_then(|entry| CanonicalOrigin::parse(&entry.base_url).ok());
+        if self.state.active_sheet != MobileSheet::SignIn
+            || self.state.cloud.sign_in_session_gen != session_gen
+            || current_origin.as_ref() != Some(origin)
+        {
+            if self.native_auth.request.is_none() {
+                self.state.cloud.native_sign_in_busy = false;
+            }
+            return false;
+        }
+        self.state.cloud.native_sign_in_busy = false;
+        true
     }
 
     pub(crate) fn dispatch_native_auth(&mut self, action: NativeAuthAction) -> bool {
@@ -67,7 +133,7 @@ impl MobileShellView {
             return false;
         };
         self.reconcile_native_auth();
-        if self.state.cloud.native_sign_in_busy {
+        if self.state.cloud.native_sign_in_busy || self.state.cloud.cloud_request_in_flight {
             return true;
         }
         let Some(origin) = self
@@ -94,6 +160,7 @@ impl MobileShellView {
         let Ok(event) = serde_json::from_str::<Value>(raw) else {
             return false;
         };
+        self.reconcile_native_auth();
         let text = |field| event.get(field).and_then(Value::as_str);
         let attempt = event.get("attempt").and_then(Value::as_u64);
         let current = self
@@ -136,17 +203,31 @@ impl MobileShellView {
                         },
                         SignInField::Email,
                     ),
-                    Some("solving_captcha") => (
-                        SignInStep::SolvingCaptcha {
-                            email,
-                            gate: CaptchaGate::VerificationCode,
+                    Some("waiting_oauth") => (
+                        SignInStep::WaitingOAuth {
+                            provider: text("provider").unwrap_or_default().to_owned(),
+                            state: String::new(),
                         },
-                        SignInField::Captcha,
+                        SignInField::Email,
                     ),
+                    Some("solving_captcha") => {
+                        let gate = match text("captchaGate") {
+                            Some("magic_link") => CaptchaGate::MagicLink { client_nonce: None },
+                            _ => CaptchaGate::VerificationCode,
+                        };
+                        (
+                            SignInStep::SolvingCaptcha { email, gate },
+                            SignInField::Captcha,
+                        )
+                    }
                     _ => (SignInStep::Idle, SignInField::Email),
                 };
+                if matches!(step, SignInStep::Idle) {
+                    self.native_auth.request = None;
+                }
+                let waiting_oauth = matches!(step, SignInStep::WaitingOAuth { .. });
                 self.state.cloud.native_sign_in_step = Some(step);
-                self.state.cloud.native_sign_in_busy = false;
+                self.state.cloud.native_sign_in_busy = waiting_oauth;
                 self.state.cloud.sign_in_focused_field = field;
                 if let Some(wait) = self.state.cloud.resend_cooldown_secs(now as i64) {
                     self.schedule_resend_cooldown_refresh(wait, cx);
@@ -369,6 +450,47 @@ mod tests {
                     assert_eq!(shell.state.cloud.active_account.as_ref(), Some(&a));
                     assert_eq!(shell.state.active_sheet, MobileSheet::WorkspaceSelector);
                     assert!(shell.native_auth.request.is_none());
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn finish_probe_clears_busy_when_origin_changes_without_request() {
+        let origin_a = CanonicalOrigin::parse("https://a.example.com").unwrap();
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-07");
+        state
+            .cloud
+            .registry
+            .add_self_hosted_server("self-a", "https://a.example.com", None)
+            .unwrap();
+        state
+            .cloud
+            .registry
+            .add_self_hosted_server("self-b", "https://b.example.com", None)
+            .unwrap();
+        state.cloud.select_server("self-a");
+        state.open_sign_in_sheet(None, None, None, 0.0);
+
+        let platform = HeadlessPlatform::new(390, 844, 1.0);
+        Application::with_platform(platform).run_embedded(move |cx| {
+            crate::register_mobile_fonts(cx).unwrap();
+            let window = cx
+                .open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| MobileShellView::new(state, cx))
+                })
+                .unwrap();
+            window
+                .update(cx, |shell, _, _| {
+                    let (probe_gen, session_gen) = shell
+                        .begin_native_auth_probe(origin_a.clone())
+                        .expect("begin probe");
+                    assert!(shell.state.cloud.native_sign_in_busy);
+                    shell.state.cloud.select_server("self-b");
+                    shell.state.cloud.sign_in_session_gen = session_gen;
+                    assert!(!shell.finish_native_auth_probe(&origin_a, probe_gen, session_gen));
+                    assert!(shell.native_auth.pending_probe.is_none());
+                    assert!(!shell.state.cloud.native_sign_in_busy);
                 })
                 .unwrap();
         });

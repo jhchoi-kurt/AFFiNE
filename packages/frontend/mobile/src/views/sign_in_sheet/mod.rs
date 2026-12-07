@@ -227,6 +227,7 @@ pub(in crate::views) fn render_sign_in_content(
         .unwrap_or(SignInStep::Idle);
     let focused_field = state.cloud.sign_in_focused_field;
     let has_error = state.cloud.sign_in_error.is_some();
+    let sign_in_busy = state.cloud.native_sign_in_busy || state.cloud.cloud_request_in_flight;
 
     match step {
         SignInStep::Idle | SignInStep::WaitingOAuth { .. } | SignInStep::Authenticated => {
@@ -236,6 +237,7 @@ pub(in crate::views) fn render_sign_in_content(
                 compact,
                 full_width_oauth,
                 accepts_input,
+                sign_in_busy,
                 locale,
                 palette,
                 dir,
@@ -272,11 +274,11 @@ pub(in crate::views) fn render_sign_in_content(
                 "mobile.sheet.sign_in.continue_btn",
                 strings.continue_with_email,
                 true,
-                false,
+                sign_in_busy,
                 palette,
                 a11y_bounds,
             );
-            if accepts_input {
+            if accepts_input && !sign_in_busy {
                 cont_btn = cont_btn.on_click(cx.listener(move |this, _, _, cx| {
                     this.submit_email_action(cx);
                     cx.notify();
@@ -375,11 +377,11 @@ pub(in crate::views) fn render_sign_in_content(
                 "mobile.sheet.sign_in.submit_btn",
                 strings.sign_in_submit,
                 true,
-                false,
+                sign_in_busy,
                 palette,
                 a11y_bounds,
             );
-            if accepts_input {
+            if accepts_input && !sign_in_busy {
                 submit = submit.on_click(cx.listener(|this, _, _, cx| {
                     this.submit_sign_in_secret_action(cx);
                     cx.notify();
@@ -406,10 +408,14 @@ pub(in crate::views) fn render_sign_in_content(
                 .child(
                     div()
                         .text_size(px(13.0))
-                        .text_color(palette.accent)
+                        .text_color(if sign_in_busy {
+                            palette.text_muted
+                        } else {
+                            palette.accent
+                        })
                         .child(auth_strings.forgot_password_code),
                 );
-            if accepts_input {
+            if accepts_input && !sign_in_busy {
                 forgot_btn = forgot_btn.on_click(cx.listener(|this, _, _, cx| {
                     this.resend_code_action(cx);
                     cx.notify();
@@ -464,17 +470,18 @@ pub(in crate::views) fn render_sign_in_content(
                 "mobile.sheet.sign_in.submit_btn",
                 strings.verify_code_submit,
                 true,
-                false,
+                sign_in_busy,
                 palette,
                 a11y_bounds,
             );
-            if accepts_input {
+            if accepts_input && !sign_in_busy {
                 submit = submit.on_click(cx.listener(|this, _, _, cx| {
                     this.submit_sign_in_secret_action(cx);
                     cx.notify();
                 }));
             }
             let cooldown = state.cloud.resend_cooldown_secs(now_ms as i64);
+            let resend_disabled = sign_in_busy || cooldown.is_some();
             let resend_label = match cooldown {
                 Some(secs) => strings.resend_wait_label(secs),
                 None => strings.resend_code_action.to_string(),
@@ -483,11 +490,11 @@ pub(in crate::views) fn render_sign_in_content(
                 "mobile.sheet.sign_in.resend_btn",
                 &resend_label,
                 false,
-                cooldown.is_some(),
+                resend_disabled,
                 palette,
                 a11y_bounds,
             );
-            if accepts_input {
+            if accepts_input && !resend_disabled {
                 resend = resend.on_click(cx.listener(|this, _, _, cx| {
                     let t = this.now_ms(cx) as i64;
                     if this.state.cloud.resend_cooldown_secs(t).is_none() {
@@ -540,6 +547,7 @@ pub(in crate::views) fn render_sign_in_content(
                     .into_any_element(),
             );
             let cooldown = state.cloud.resend_cooldown_secs(now_ms as i64);
+            let resend_disabled = sign_in_busy || cooldown.is_some();
             let resend_label = match cooldown {
                 Some(secs) => strings.resend_wait_label(secs),
                 None => strings.resend_code_action.to_string(),
@@ -548,11 +556,11 @@ pub(in crate::views) fn render_sign_in_content(
                 "mobile.sheet.sign_in.resend_btn",
                 &resend_label,
                 false,
-                cooldown.is_some(),
+                resend_disabled,
                 palette,
                 a11y_bounds,
             );
-            if accepts_input {
+            if accepts_input && !resend_disabled {
                 resend = resend.on_click(cx.listener(|this, _, _, cx| {
                     let t = this.now_ms(cx) as i64;
                     if this.state.cloud.resend_cooldown_secs(t).is_none() {
@@ -621,11 +629,11 @@ pub(in crate::views) fn render_sign_in_content(
                 "mobile.sheet.sign_in.submit_btn",
                 strings.verify_code_submit,
                 true,
-                false,
+                sign_in_busy,
                 palette,
                 a11y_bounds,
             );
-            if accepts_input {
+            if accepts_input && !sign_in_busy {
                 submit = submit.on_click(cx.listener(|this, _, _, cx| {
                     this.submit_captcha_action(cx);
                     cx.notify();

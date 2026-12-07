@@ -105,6 +105,7 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
     let sheet: CloudSignInSheet
     /// The `state` of an Apple sign-in, for a credential that does not return it.
     let state: String
+    let rustAttempt: UInt64?
   }
 
   private let lock = NSLock()
@@ -625,7 +626,13 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
     let token = lastSignInToken
     let sheet = signInSheetFactory?(request, token) ?? makeSystemSheet(request, token: token)
     let replaced = endOpenSignIn()
-    signInAttempt = SignInAttempt(token: token, origin: origin, sheet: sheet, state: state)
+    signInAttempt = SignInAttempt(
+      token: token,
+      origin: origin,
+      sheet: sheet,
+      state: state,
+      rustAttempt: attempt
+    )
     lock.unlock()
     replaced?.cancel()
     if !sheet.start() {
@@ -669,9 +676,13 @@ final class CloudHostBridge: NSObject, @unchecked Sendable {
       lock.unlock()
       return nil
     }
+    let shouldCancel = cancelled && (
+      attempt.rustAttempt == nil
+        || runtime.map { affine_ios_cloud_auth_attempt($0) } == attempt.rustAttempt
+    )
     signInAttempt = nil
     lock.unlock()
-    if cancelled {
+    if shouldCancel {
       signIn(origin: attempt.origin, action: 6, text: nil)
     }
     return attempt

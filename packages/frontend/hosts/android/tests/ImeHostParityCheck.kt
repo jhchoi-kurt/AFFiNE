@@ -18,6 +18,7 @@ import app.affine.pro.host.AndroidSelectionCoordinator
 import app.affine.pro.host.AuthSessionStore
 import app.affine.pro.host.AuthTokenCipher
 import app.affine.pro.host.CloudHostBridge
+import app.affine.pro.host.CustomTabAuthTracker
 import app.affine.pro.host.AutofillPlatformBackend
 import app.affine.pro.host.CaretBounds
 import app.affine.pro.host.HostClipboard
@@ -992,6 +993,73 @@ fun main() {
       bridge.close()
       bridge.join()
       checkEq(bridge.restore(), false, "seq16 closed runtime refuses commands")
+
+      // Regression: `openAuthorize` passes `(origin, attempt)` and `CustomTabAuthTracker`
+      // cancels dismissed or failed Custom Tab launches without cancelling callback or new attempts.
+      val authorizeEvents = java.util.concurrent.LinkedBlockingQueue<String>()
+      val openedAuth = java.util.concurrent.LinkedBlockingQueue<Triple<String?, Long?, () -> Boolean>>()
+      val authTrackerBridge = CloudHostBridge.start(
+        filesDir = cloudDir.absolutePath,
+        installationId = "6f1c2c1e-0b7e-4d36-9d6a-2a1f3e4b5c6d",
+        deviceName = "Parity JVM",
+        cipher = bridgeCipher,
+        openBrowser = { _, _ -> },
+        onEvent = { type, json -> if (type == "signInStep") authorizeEvents.put(json) },
+        openAuthorize = { _, authOrigin, authAttempt, current ->
+          openedAuth.put(Triple(authOrigin, authAttempt, current))
+        },
+      )!!
+      fun nextAuthStep(expectedStep: String): String {
+        while (true) {
+          val json = checkNotNull(authorizeEvents.poll(10, TimeUnit.SECONDS)) { "Missing signInStep $expectedStep" }
+          if (NativeBridge.nativeExtractJsonStringField(json, "step") == expectedStep) return json
+        }
+      }
+      val tracker = CustomTabAuthTracker()
+      // 1) Launch succeeds -> dismissed via onResume without callback -> cancels exact (origin, attempt).
+      checkEq(authTrackerBridge.startOAuth(origin, "Google"), true, "seq16 tracker start 1")
+      checkEq(requests.take().first, "/api/oauth/preflight", "seq16 tracker preflight 1")
+      val (authOrigin1, authAttempt1, current1) = checkNotNull(openedAuth.poll(10, TimeUnit.SECONDS)) { "Missing openAuthorize 1" }
+      checkEq(authOrigin1, origin, "seq16 openAuthorize passes origin")
+      checkEq(authAttempt1, authTrackerBridge.currentAuthAttempt(), "seq16 openAuthorize passes current attempt")
+      checkEq(current1(), true, "seq16 attempt 1 current before startActivity")
+      tracker.begin(authOrigin1!!, authAttempt1!!)
+      nextAuthStep("waiting_oauth")
+      val cancelOrigin1 = tracker.consumeCancelOrigin(currentAttempt = { authTrackerBridge.currentAuthAttempt() })
+      checkEq(cancelOrigin1, origin, "seq16 onResume without callback yields cancel origin")
+      checkEq(authTrackerBridge.signIn(cancelOrigin1!!, 6, null), true, "seq16 tracker cancel 1 accepted")
+      val idle1 = nextAuthStep("idle")
+      checkEq(CloudHostBridge.authAttempt(idle1), authAttempt1, "seq16 idle preserves dismissed attempt")
+
+      // 2) startActivity failure (`expectedAttempt`) triggers immediate cancel.
+      checkEq(authTrackerBridge.startOAuth(origin, "Google"), true, "seq16 tracker start 2")
+      checkEq(requests.take().first, "/api/oauth/preflight", "seq16 tracker preflight 2")
+      val (authOrigin2, authAttempt2, _) = checkNotNull(openedAuth.poll(10, TimeUnit.SECONDS)) { "Missing openAuthorize 2" }
+      tracker.begin(authOrigin2!!, authAttempt2!!)
+      nextAuthStep("waiting_oauth")
+      val failCancelOrigin = tracker.consumeCancelOrigin(
+        currentAttempt = { authTrackerBridge.currentAuthAttempt() },
+        expectedAttempt = authAttempt2,
+      )
+      checkEq(failCancelOrigin, origin, "seq16 startActivity failure yields cancel origin")
+      checkEq(authTrackerBridge.signIn(failCancelOrigin!!, 6, null), true, "seq16 tracker cancel 2 accepted")
+      checkEq(CloudHostBridge.authAttempt(nextAuthStep("idle")), authAttempt2, "seq16 idle preserves failed launch attempt")
+
+      // 3) Callback received before onResume -> consumeCancelOrigin returns null (no spurious cancel).
+      tracker.begin(origin, authTrackerBridge.currentAuthAttempt())
+      tracker.onCallbackForwarded()
+      checkEq(tracker.consumeCancelOrigin(currentAttempt = { authTrackerBridge.currentAuthAttempt() }), null, "seq16 forwarded callback clears pending")
+
+      // 4) Newer attempt replaces pending launch -> consumeCancelOrigin returns null.
+      val staleAttempt = authTrackerBridge.currentAuthAttempt()
+      tracker.begin(origin, staleAttempt)
+      checkEq(authTrackerBridge.startOAuth(origin, "Google"), true, "seq16 tracker start 3 replaces attempt")
+      checkEq(requests.take().first, "/api/oauth/preflight", "seq16 tracker preflight 3")
+      checkNotNull(openedAuth.poll(10, TimeUnit.SECONDS)) { "Missing openAuthorize 3" }
+      checkEq(tracker.consumeCancelOrigin(currentAttempt = { authTrackerBridge.currentAuthAttempt() }), null, "seq16 newer attempt prevents stale cancel")
+
+      authTrackerBridge.close()
+      authTrackerBridge.join()
       server.close()
       serverThread.join()
 

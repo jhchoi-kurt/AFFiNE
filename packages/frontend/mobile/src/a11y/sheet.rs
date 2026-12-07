@@ -451,7 +451,7 @@ pub(super) fn insert_sheet_a11y_nodes(
         | MobileSheet::Account
         | MobileSheet::ConfirmSignOut
         | MobileSheet::EnableCloud => {
-            super::cloud_sheet::append_cloud_sheet_a11y_nodes(
+            disabled_rows = super::cloud_sheet::append_cloud_sheet_a11y_nodes(
                 state,
                 strings,
                 &mut intro_nodes,

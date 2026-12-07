@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use affine_client::{
     AuthError, ClientError, SignInStep,
-    remote::{CaptchaProof, RemoteError, SessionInfo},
+    remote::{CaptchaProof, RemoteError, ServerProbe, SessionInfo},
 };
 use affine_store::{AccountScope, CanonicalOrigin};
 
@@ -47,7 +47,7 @@ impl Drop for HostCheckout {
 async fn verify_server_version_before_login(
     host: &mut dyn MobileCloudHost,
     origin: &CanonicalOrigin,
-) -> Result<Option<String>, RemoteError> {
+) -> Result<Option<ServerProbe>, RemoteError> {
     let Some(probe_port) = host.probe_port() else {
         return Ok(None);
     };
@@ -55,21 +55,127 @@ async fn verify_server_version_before_login(
     if !is_supported_server_version(&probe.version) {
         return Err(RemoteError::UnsupportedServerVersion);
     }
-    Ok(Some(probe.version))
+    Ok(Some(probe))
 }
 
-fn selected_server_captcha(state: &crate::MobileAppState) -> bool {
-    state
-        .cloud
-        .selected_server_entry()
-        .and_then(|entry| entry.config.as_ref())
-        .and_then(|config| config.get("turnstile"))
-        .is_some()
+fn config_requires_captcha(config: &serde_json::Value) -> bool {
+    config.get("turnstile").is_some()
+        || config
+            .get("features")
+            .and_then(|v| v.as_array())
+            .is_some_and(|features| features.iter().any(|f| f.as_str() == Some("Captcha")))
+}
+
+fn probe_requires_captcha(probe: &ServerProbe) -> bool {
+    probe.captcha_required || probe.config.as_ref().is_some_and(config_requires_captcha)
+}
+
+fn selected_server_captcha(
+    state: &crate::MobileAppState,
+    native_auth: &crate::native_auth::NativeAuth,
+) -> bool {
+    state.cloud.selected_server_entry().is_some_and(|entry| {
+        native_auth.probed_captcha_servers.contains(&entry.id)
+            || entry.config.as_ref().is_some_and(config_requires_captcha)
+    })
 }
 
 impl MobileShellView {
-    pub fn set_cloud_host(&mut self, host: Box<dyn MobileCloudHost>) {
+    pub fn set_cloud_host(&mut self, mut host: Box<dyn MobileCloudHost>) {
+        self.native_auth.host_has_probe = host.probe_port().is_some();
         self.cloud_host = Some(Arc::new(Mutex::new(Some(host))));
+    }
+
+    fn dispatch_native_auth_with_version_probe(
+        &mut self,
+        action: NativeAuthAction,
+        cx: &mut ui::Context<Self>,
+    ) {
+        self.reconcile_native_auth();
+        if self.state.cloud.native_sign_in_busy || self.state.cloud.cloud_request_in_flight {
+            return;
+        }
+        let locale = self.state.locale();
+        let Some(selected) = self.state.cloud.selected_server_entry().cloned() else {
+            self.state.cloud.sign_in_error = Some("missing server".to_string());
+            return;
+        };
+        let Ok(selected_origin) = CanonicalOrigin::parse(&selected.base_url) else {
+            self.state.cloud.sign_in_error =
+                Some(locale.strings().server_invalid_url_error.to_string());
+            return;
+        };
+        let selected_id = selected.id;
+        let already_verified = self.state.cloud.server_versions.contains_key(&selected_id);
+        let should_probe = !already_verified && self.native_auth.host_has_probe;
+        if !should_probe {
+            self.dispatch_native_auth(action);
+            return;
+        }
+        let Some(shared) = self.cloud_host.clone() else {
+            self.state.cloud.sign_in_error = Some("Server port is not connected.".to_string());
+            return;
+        };
+        let Some(mut checkout) = HostCheckout::take(&shared) else {
+            self.state.cloud.sign_in_error = Some("Server port is busy.".to_string());
+            return;
+        };
+        let Some((probe_gen, session_gen)) = self.begin_native_auth_probe(selected_origin.clone())
+        else {
+            return;
+        };
+        cx.spawn(async move |view, cx| {
+            let probe_res = match checkout.as_mut() {
+                Some(host) => verify_server_version_before_login(host, &selected_origin).await,
+                None => Ok(None),
+            };
+            drop(checkout);
+            let _ = view.update(cx, |shell, cx| {
+                let mut probed_captcha = false;
+                if let Ok(Some(probe)) = &probe_res {
+                    shell
+                        .state
+                        .cloud
+                        .record_server_version(&selected_id, probe.version.clone());
+                    if probe_requires_captcha(probe) {
+                        probed_captcha = true;
+                        shell
+                            .native_auth
+                            .probed_captcha_servers
+                            .insert(selected_id.clone());
+                    }
+                }
+                if shell.finish_native_auth_probe(&selected_origin, probe_gen, session_gen) {
+                    match probe_res {
+                        Err(RemoteError::UnsupportedServerVersion) => {
+                            shell.state.cloud.sign_in_error = Some(
+                                locale
+                                    .strings()
+                                    .server_unsupported_version_error
+                                    .to_string(),
+                            );
+                        }
+                        Ok(_) | Err(_) => {
+                            let resolved_captcha = probed_captcha
+                                || selected_server_captcha(&shell.state, &shell.native_auth);
+                            let action = match action {
+                                NativeAuthAction::Email {
+                                    email,
+                                    captcha_required,
+                                } => NativeAuthAction::Email {
+                                    email,
+                                    captcha_required: captcha_required || resolved_captcha,
+                                },
+                                other => other,
+                            };
+                            shell.dispatch_native_auth(action);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn trigger_oauth_sign_in(
@@ -83,7 +189,10 @@ impl MobileShellView {
             return;
         }
         if self.uses_native_auth() {
-            self.dispatch_native_auth(NativeAuthAction::OAuth(provider.id().to_owned()));
+            self.dispatch_native_auth_with_version_probe(
+                NativeAuthAction::OAuth(provider.id().to_owned()),
+                cx,
+            );
             return;
         }
         let Some(shared) = self.cloud_host.clone() else {
@@ -126,8 +235,8 @@ impl MobileShellView {
                 Ok(())
             } else if let Some(host) = checkout.as_mut() {
                 match verify_server_version_before_login(host, &selected_origin).await {
-                    Ok(v) => {
-                        probed_version = v;
+                    Ok(probe) => {
+                        probed_version = probe.map(|p| p.version);
                         Ok(())
                     }
                     Err(RemoteError::UnsupportedServerVersion) => Err(locale
@@ -190,11 +299,14 @@ impl MobileShellView {
             return;
         }
         if self.uses_native_auth() {
-            let captcha_required = selected_server_captcha(&self.state);
-            self.dispatch_native_auth(NativeAuthAction::Email {
-                email,
-                captcha_required,
-            });
+            let captcha_required = selected_server_captcha(&self.state, &self.native_auth);
+            self.dispatch_native_auth_with_version_probe(
+                NativeAuthAction::Email {
+                    email,
+                    captcha_required,
+                },
+                cx,
+            );
             return;
         }
         let Some(shared) = self.cloud_host.clone() else {
@@ -238,8 +350,8 @@ impl MobileShellView {
                 Ok(())
             } else if let Some(host) = checkout.as_mut() {
                 match verify_server_version_before_login(host, &selected_origin).await {
-                    Ok(v) => {
-                        probed_version = v;
+                    Ok(probe) => {
+                        probed_version = probe.map(|p| p.version);
                         Ok(())
                     }
                     Err(RemoteError::UnsupportedServerVersion) => {
