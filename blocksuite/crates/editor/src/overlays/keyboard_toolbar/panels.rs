@@ -18,7 +18,7 @@ use super::{
     TURN_INTO_PANEL_ITEMS,
     config::{ToolPanelTile, panel_layout as layout},
     more_tool_groups,
-    render::image_icon_glyph,
+    render::{image_icon_glyph, inline_math_icon_glyph},
 };
 
 /// The scrolled list that groups are painted into.
@@ -248,6 +248,7 @@ fn panel_tile<V: OverlayHost>(
             .child(kind.badge())
             .into_any_element(),
         KeyboardToolbarAction::Image => image_icon_glyph(ink, layout::ICON_SIZE),
+        KeyboardToolbarAction::InlineMath => inline_math_icon_glyph(ink, layout::ICON_SIZE),
         _ if swatch => div()
             .text_size(px(24.0))
             .font_weight(FontWeight::SEMIBOLD)

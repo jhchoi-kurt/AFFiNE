@@ -426,7 +426,11 @@ impl Overlays {
                 latex,
             });
         }
+        if let EquationTarget::Block { block_id } = &editor.target {
+            effects.set_block_selection = Some(vec![block_id.clone()]);
+        }
         editor.presence.close(now_ms);
+        effects.restore_editor_focus = true;
         effects.redraw = true;
     }
 
@@ -502,11 +506,15 @@ impl Overlays {
             + EQUATION_HINT_HEIGHT)
             .round();
 
+        let placement = match editor.target {
+            EquationTarget::Block { .. } => Placement::Below,
+            EquationTarget::Inline { .. } => Placement::BelowStart,
+        };
         let placed = place_popover(
             anchor,
             (width, height),
             viewport,
-            Placement::BelowStart,
+            placement,
             POPOVER_GAP,
             POPOVER_EDGE_MARGIN,
         );

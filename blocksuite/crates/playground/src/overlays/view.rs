@@ -341,6 +341,9 @@ impl PlaygroundView {
         if let Some(ids) = effects.set_block_selection {
             self.set_block_selection(ids, false, window, cx);
         }
+        if effects.restore_editor_focus {
+            self.editor_focus.focus(window, cx);
+        }
         if let Some(block_id) = effects.toggle_local_collapse {
             self.toggle_local_collapse_state(block_id.clone(), cx);
             self.rehome_caret_if_hidden_by_collapse(&block_id, window, cx);

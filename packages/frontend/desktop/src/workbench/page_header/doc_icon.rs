@@ -50,37 +50,124 @@ fn render(
         .into_any_element()
 }
 
+/// Render a custom [`ExplorerIconData`] (`Emoji` or `AffineIcon`) with emoji font fallback
+/// inside a `box_px` square. Returns `None` for unrecognized payloads (`Other`).
+pub(crate) fn custom_icon_element(
+    icon: &ExplorerIconData,
+    box_px: f32,
+    glyph_px: f32,
+    fallback_color: ui::Hsla,
+    theme: ui_tokens::ThemeMode,
+) -> Option<AnyElement> {
+    let glyph = custom_icon_glyph(icon, glyph_px, fallback_color, theme)?;
+    Some(
+        div()
+            .size(px(box_px))
+            .flex_shrink(0.0)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(glyph)
+            .into_any_element(),
+    )
+}
+
+/// Render `custom` when recognized (`Emoji` or `AffineIcon`), else the fallback SVG `fallback_svg`.
+pub(crate) fn doc_icon_or_svg(
+    custom: Option<&ExplorerIconData>,
+    fallback_svg: &'static [u8],
+    box_px: f32,
+    glyph_px: f32,
+    fallback_color: ui::Hsla,
+    theme: ui_tokens::ThemeMode,
+) -> AnyElement {
+    custom
+        .and_then(|c| custom_icon_element(c, box_px, glyph_px, fallback_color, theme))
+        .unwrap_or_else(|| {
+            svg()
+                .data(fallback_svg)
+                .size(px(box_px))
+                .flex_shrink(0.0)
+                .text_color(fallback_color)
+                .into_any_element()
+        })
+}
+
+/// Same as [`doc_icon_or_svg`], deriving color and light/dark mode from `palette`.
+pub(crate) fn doc_icon_or_palette(
+    custom: Option<&ExplorerIconData>,
+    fallback_svg: &'static [u8],
+    box_px: f32,
+    glyph_px: f32,
+    palette: crate::DesktopPalette,
+) -> AnyElement {
+    let mode = if palette.bg_canvas.l < 0.5 {
+        ui_tokens::ThemeMode::Dark
+    } else {
+        ui_tokens::ThemeMode::Light
+    };
+    doc_icon_or_svg(
+        custom,
+        fallback_svg,
+        box_px,
+        glyph_px,
+        palette.text_secondary,
+        mode,
+    )
+}
+
+fn custom_icon_glyph(
+    icon: &ExplorerIconData,
+    glyph_px: f32,
+    fallback_color: ui::Hsla,
+    theme: ui_tokens::ThemeMode,
+) -> Option<AnyElement> {
+    match icon {
+        ExplorerIconData::Emoji(emoji) => Some(
+            div()
+                .font(emoji_font())
+                .text_size(px(glyph_px))
+                .line_height(px(glyph_px))
+                .child(emoji.clone())
+                .into_any_element(),
+        ),
+        ExplorerIconData::AffineIcon { name, color } => {
+            let icon_def = icons::icon_by_name(&format!("{name}Icon")).unwrap_or(&icons::PAGE);
+            Some(
+                svg()
+                    .data(icon_def.svg.as_bytes())
+                    .size(px(glyph_px))
+                    .text_color(
+                        playground_theme_for(theme)
+                            .css_color(color)
+                            .unwrap_or(fallback_color),
+                    )
+                    .into_any_element(),
+            )
+        }
+        ExplorerIconData::Other(_) => None,
+    }
+}
+
 fn render_icon(
     target: &HeaderTarget,
     shell: &DesktopShellView,
     icon: &ExplorerIconData,
     cx: &Context<DesktopShellView>,
 ) -> AnyElement {
-    let glyph = match icon {
-        ExplorerIconData::Emoji(emoji) => div()
-            .font(emoji_font())
-            .text_size(px(GLYPH_SIZE))
-            .line_height(px(GLYPH_SIZE))
-            .child(emoji.clone())
-            .into_any_element(),
-        ExplorerIconData::AffineIcon { name, color } => {
-            let icon = icons::icon_by_name(&format!("{name}Icon")).unwrap_or(&icons::PAGE);
-            svg()
-                .data(icon.svg.as_bytes())
-                .size(px(GLYPH_SIZE))
-                .text_color(
-                    playground_theme_for(shell.state.theme)
-                        .css_color(color)
-                        .unwrap_or(target.palette.text_secondary),
-                )
-                .into_any_element()
-        }
-        ExplorerIconData::Other(_) => svg()
+    let glyph = custom_icon_glyph(
+        icon,
+        GLYPH_SIZE,
+        target.palette.text_secondary,
+        shell.state.theme,
+    )
+    .unwrap_or_else(|| {
+        svg()
             .data(icons::PAGE.svg.as_bytes())
             .size(px(GLYPH_SIZE))
             .text_color(target.palette.text_secondary)
-            .into_any_element(),
-    };
+            .into_any_element()
+    });
     let label = icon.display_glyph().unwrap_or_default().to_owned();
     if target.readonly {
         let id = target.snapshot("icon");
@@ -137,4 +224,55 @@ fn render_add_icon(
         )
         .child("Add icon")
         .into_any_element()
+}
+
+#[cfg(test)]
+mod custom_icon_tests {
+    use ui::px;
+
+    use super::*;
+
+    #[test]
+    fn custom_doc_icon_renders_emoji_with_fallbacks_and_affine_icon_or_falls_back() {
+        let font = super::emoji_font();
+        assert_eq!(
+            font.fallbacks.as_ref(),
+            Some(&blocksuite_editor::default_font_fallbacks())
+        );
+        let color: ui::Hsla = ui::rgb(0x445566).into();
+        assert!(
+            custom_icon_element(
+                &ExplorerIconData::emoji("🚀"),
+                18.0,
+                16.0,
+                color,
+                ui_tokens::ThemeMode::Light,
+            )
+            .is_some()
+        );
+        assert!(
+            custom_icon_element(
+                &ExplorerIconData::AffineIcon {
+                    name: "Heart".into(),
+                    color: "--affine-palette-shape-orange".into(),
+                },
+                18.0,
+                16.0,
+                color,
+                ui_tokens::ThemeMode::Light,
+            )
+            .is_some()
+        );
+        assert!(
+            custom_icon_element(
+                &ExplorerIconData::Other(serde_json::json!({ "type": "unknown" })),
+                18.0,
+                16.0,
+                color,
+                ui_tokens::ThemeMode::Light,
+            )
+            .is_none()
+        );
+        let _ = px(18.0);
+    }
 }

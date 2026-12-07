@@ -462,15 +462,7 @@ impl PlaygroundView {
         {
             return Ok(());
         }
-        let remaining_empty = node.children.is_empty()
-            && match &node.content {
-                BlockContent::Paragraph { text, .. } => {
-                    let total = text.plain.encode_utf16().count() as u64;
-                    let stripped = strip.map_or(0, |(_, len)| len);
-                    total <= stripped
-                }
-                _ => false,
-            };
+        let remaining_empty = super::view_slash_extended::block_is_empty_after_strip(node, strip);
         if let Some((slash, len)) = strip {
             let before = self.selection_snapshot();
             let now = self.now_ms(cx) as u64;
@@ -529,15 +521,7 @@ impl PlaygroundView {
             self.show_database_readonly_toast_once(cx);
             return Ok(());
         }
-        let remaining_empty = node.children.is_empty()
-            && match &node.content {
-                BlockContent::Paragraph { text, .. } => {
-                    let total = text.plain.encode_utf16().count() as u64;
-                    let stripped = strip.map_or(0, |(_, len)| len);
-                    total <= stripped
-                }
-                _ => false,
-            };
+        let remaining_empty = super::view_slash_extended::block_is_empty_after_strip(node, strip);
         let fresh = self.fresh_block_id();
         let db_row_id = (command == SlashCommand::Database).then(|| self.fresh_block_id());
         let spec = match command {

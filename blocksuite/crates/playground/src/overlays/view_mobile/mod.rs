@@ -3,7 +3,7 @@
 mod actions;
 mod database;
 mod record_sheet;
-pub(super) use super::InlineTargetEnd;
+pub(super) use super::{InlineTargetEnd, block_is_empty_after_strip};
 pub(crate) use actions::sha256_base64url;
 pub use record_sheet::DatabaseRecordSheetState;
 #[cfg(test)]

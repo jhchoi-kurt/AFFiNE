@@ -241,9 +241,15 @@ pub fn build_edgeless_element_toolbar<V: EdgelessElementToolbarHost>(
     }
     let summary =
         summarize_element_toolbar(snapshot, authoring, theme, palette, can_download_blob)?;
+    let anchor_box = summary.mindmap.as_ref().map_or(sel_box, |mm| {
+        super::mindmap_toolbar_anchor_world_aabb(snapshot, authoring, mm, sel_box)
+    });
     let vp_origin = point(px(0.0), px(0.0));
-    let tl = camera.world_to_screen(point(px(sel_box.x), px(sel_box.y)), vp_origin);
-    let br = camera.world_to_screen(point(px(sel_box.right()), px(sel_box.bottom())), vp_origin);
+    let tl = camera.world_to_screen(point(px(anchor_box.x), px(anchor_box.y)), vp_origin);
+    let br = camera.world_to_screen(
+        point(px(anchor_box.right()), px(anchor_box.bottom())),
+        vp_origin,
+    );
 
     let single = authoring.single_selected();
     let has_quick_connect = !summary.is_locked
@@ -1060,5 +1066,150 @@ mod tests {
         .unwrap();
         assert_eq!(placed.rect.bottom(), header.y - 10.0);
         assert_visible_toolbar(placed.rect, header, viewport);
+    }
+
+    #[test]
+    fn selected_mindmap_root_toolbar_clears_branch_children() {
+        use blocksuite_playground_doc::{
+            read::MindmapLayoutType,
+            schema::{BlockSpec, MindmapNodeSpec, SurfaceElementSpec},
+            session::PageDocSession,
+        };
+
+        let camera = EdgelessCamera::default();
+        let viewport = FlowRect::new(0.0, 0.0, 1280.0, 800.0);
+        for (layout_type, layout_wire, child_rects) in [
+            (
+                MindmapLayoutType::Right,
+                0,
+                [
+                    WorldRect::new(315.0, 132.5, 100.0, 35.0),
+                    WorldRect::new(315.0, 182.5, 100.0, 35.0),
+                    WorldRect::new(315.0, 232.5, 100.0, 35.0),
+                ],
+            ),
+            (
+                MindmapLayoutType::Left,
+                1,
+                [
+                    WorldRect::new(80.0, 132.5, 100.0, 35.0),
+                    WorldRect::new(80.0, 182.5, 100.0, 35.0),
+                    WorldRect::new(80.0, 232.5, 100.0, 35.0),
+                ],
+            ),
+            (
+                MindmapLayoutType::Balance,
+                2,
+                [
+                    WorldRect::new(560.0, 132.5, 100.0, 35.0),
+                    WorldRect::new(140.0, 182.5, 100.0, 35.0),
+                    WorldRect::new(560.0, 232.5, 100.0, 35.0),
+                ],
+            ),
+        ] {
+            let root_rect = WorldRect::new(300.0, 175.0, 145.0, 50.0);
+            let mut page = PageDocSession::new("mm", 1).unwrap();
+            page.add_block(
+                "page",
+                BlockSpec::Page {
+                    title: String::new(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+            let surf = page.ensure_surface_block(2).unwrap();
+            for (id, r) in [
+                ("root", root_rect),
+                ("c1", child_rects[0]),
+                ("c2", child_rects[1]),
+                ("c3", child_rects[2]),
+            ] {
+                page.add_surface_element(
+                    &surf,
+                    id,
+                    "a1",
+                    SurfaceElementSpec::Shape {
+                        shape_type: "rect".into(),
+                        xywh: PageDocSession::format_xywh([
+                            f64::from(r.x),
+                            f64::from(r.y),
+                            f64::from(r.w),
+                            f64::from(r.h),
+                        ]),
+                        seed: 1,
+                        filled: true,
+                        text: None,
+                    },
+                    3,
+                )
+                .unwrap();
+            }
+            let node = |id: &str, idx: &str, parent: Option<&str>| {
+                (
+                    id.to_string(),
+                    MindmapNodeSpec {
+                        index: idx.into(),
+                        parent: parent.map(str::to_string),
+                        collapsed: false,
+                    },
+                )
+            };
+            page.add_surface_element(
+                &surf,
+                "mm",
+                "a0",
+                SurfaceElementSpec::Mindmap {
+                    seed: 23,
+                    style: 1,
+                    layout_type: layout_wire,
+                    children: vec![
+                        node("root", "a0", None),
+                        node("c1", "a0", Some("root")),
+                        node("c2", "a1", Some("root")),
+                        node("c3", "a2", Some("root")),
+                    ],
+                },
+                4,
+            )
+            .unwrap();
+            let snapshot = page.read_page_snapshot().unwrap();
+            let authoring = EdgelessAuthoringState {
+                selection: ["root".into()].into(),
+                painted_items: vec![
+                    painted_item("root", SpatialItemKind::Shape, root_rect, 1.0),
+                    painted_item("c1", SpatialItemKind::Shape, child_rects[0], 1.0),
+                    painted_item("c2", SpatialItemKind::Shape, child_rects[1], 1.0),
+                    painted_item("c3", SpatialItemKind::Shape, child_rects[2], 1.0),
+                ]
+                .into(),
+                ..Default::default()
+            };
+            let sel_box = authoring.selection_world_aabb().unwrap();
+            let mm =
+                crate::edgeless::element_toolbar::find_mindmap_for_node(&snapshot, "root").unwrap();
+            let anchor_world = crate::edgeless::element_toolbar::mindmap_toolbar_anchor_world_aabb(
+                &snapshot, &authoring, &mm, sel_box,
+            );
+            let anchor = FlowRect::new(
+                anchor_world.x,
+                anchor_world.y - 2.0,
+                anchor_world.w,
+                anchor_world.h + 2.0,
+            );
+            let placed =
+                place_element_toolbar(&authoring, camera, anchor, None, viewport, 460.0, false)
+                    .unwrap();
+            for (idx, child) in child_rects.iter().enumerate() {
+                let child_flow = FlowRect::new(child.x, child.y, child.w, child.h);
+                assert!(
+                    !rects_overlap(placed.rect, child_flow),
+                    "{layout_type:?} toolbar {:?} overlapped child {idx} {:?}",
+                    placed.rect,
+                    child_flow
+                );
+            }
+        }
     }
 }

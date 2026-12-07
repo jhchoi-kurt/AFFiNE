@@ -389,12 +389,13 @@ impl EdgelessAuthoringState {
     }
 
     /// World-space axis-aligned bounding box covering all selected items after rotation.
-    pub fn selection_world_aabb(&self) -> Option<WorldRect> {
+    /// World-space bounding box of every painted item matched by `include`, using live bounds.
+    pub fn world_aabb_for_ids(&self, mut include: impl FnMut(&str) -> bool) -> Option<WorldRect> {
         let overrides = self.live_overrides();
         let mut combined = WorldRect::default();
         let mut any = false;
         for item in self.painted_items.iter() {
-            if !self.selection.contains(&item.id) {
+            if !include(&item.id) {
                 continue;
             }
             let (rect, rotate_deg) = match overrides.get(&item.id) {
@@ -406,6 +407,10 @@ impl EdgelessAuthoringState {
             any = true;
         }
         any.then_some(combined)
+    }
+
+    pub fn selection_world_aabb(&self) -> Option<WorldRect> {
+        self.world_aabb_for_ids(|id| self.selection.contains(id))
     }
 
     pub(super) fn record_mindmap_branches(

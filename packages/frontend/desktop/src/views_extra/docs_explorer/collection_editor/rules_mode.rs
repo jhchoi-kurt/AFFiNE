@@ -372,9 +372,17 @@ fn preview(
         store.get_doc(id).map_or_else(
             || div().h(px(ROW_HEIGHT)).into_any_element(),
             |entry| {
-                doc_row(&entry.meta, None, ecx.t.untitled, palette)
-                    .mx(px(12.0))
-                    .into_any_element()
+                let custom_icon = store.doc_icon(id);
+                doc_row(
+                    &entry.meta,
+                    custom_icon.as_ref(),
+                    None,
+                    ecx.t.untitled,
+                    palette,
+                    ecx.theme,
+                )
+                .mx(px(12.0))
+                .into_any_element()
             },
         )
     };

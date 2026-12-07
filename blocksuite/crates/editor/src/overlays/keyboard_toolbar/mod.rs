@@ -33,8 +33,8 @@ pub const KEYBOARD_TOOLBAR_BUTTON: f32 = 44.0;
 /// Total height of the docked mobile keyboard toolbar strip.
 pub const KEYBOARD_TOOLBAR_HEIGHT: f32 = 52.0;
 /// Preferred height of the docked mobile keyboard tool panel below the toolbar strip
-/// (aligned with BlockSuite `0.27.5` `keyboard-toolbar.ts` `330px` panel budget).
-pub const KEYBOARD_TOOL_PANEL_HEIGHT: f32 = 316.0;
+/// (tall enough for 3 rows + row labels in `+` without bottom-row clipping).
+pub const KEYBOARD_TOOL_PANEL_HEIGHT: f32 = 344.0;
 
 /// Highlight palette matching `0.27.5` `highlightToolPanel` (Default + 8 semantic colors).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

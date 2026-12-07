@@ -431,3 +431,73 @@ pub(super) fn take_first_color_val(
     *out_val = Some(override_val.unwrap_or_else(|| val.clone()));
     *got = true;
 }
+
+/// Outer world AABB used to anchor the element toolbar when a Mindmap root or branch parent
+/// is selected so the floating strip clears visible branch children instead of spanning over them.
+pub(super) fn mindmap_toolbar_anchor_world_aabb(
+    snapshot: &blocksuite_playground_doc::read::PageSnapshot,
+    authoring: &EdgelessAuthoringState,
+    mm: &MindmapToolbarSummary,
+    sel_box: crate::edgeless::WorldRect,
+) -> crate::edgeless::WorldRect {
+    use blocksuite_playground_doc::read::{BlockContent, SurfaceElementKind};
+    use std::collections::{HashMap, HashSet};
+
+    if !mm.is_root && !mm.has_children {
+        return sel_box;
+    }
+    let Some(surface_mm) = snapshot
+        .root
+        .iter()
+        .flat_map(|r| r.walk())
+        .find_map(|node| {
+            let BlockContent::Surface { elements, .. } = &node.content else {
+                return None;
+            };
+            elements.iter().find_map(|el| match &el.kind {
+                SurfaceElementKind::Mindmap(m) if el.id == mm.mindmap_id => Some(m),
+                _ => None,
+            })
+        })
+    else {
+        return sel_box;
+    };
+
+    let visible_ids: HashSet<&str> = if mm.is_root {
+        let hidden = crate::surface::collapsed_descendant_ids(surface_mm);
+        surface_mm
+            .nodes
+            .keys()
+            .filter(|id| !hidden.contains(id.as_str()))
+            .map(String::as_str)
+            .collect()
+    } else {
+        let mut by_parent: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (id, detail) in &surface_mm.nodes {
+            if let Some(parent) = detail.parent.as_deref() {
+                by_parent.entry(parent).or_default().push(id.as_str());
+            }
+        }
+        let mut ids = HashSet::from([mm.node_id.as_str()]);
+        let mut stack = vec![mm.node_id.as_str()];
+        while let Some(cur) = stack.pop() {
+            if surface_mm
+                .nodes
+                .get(cur)
+                .is_some_and(|detail| detail.collapsed)
+            {
+                continue;
+            }
+            for &child in by_parent.get(cur).into_iter().flatten() {
+                if ids.insert(child) {
+                    stack.push(child);
+                }
+            }
+        }
+        ids
+    };
+
+    authoring
+        .world_aabb_for_ids(|id| authoring.selection.contains(id) || visible_ids.contains(id))
+        .unwrap_or(sel_box)
+}

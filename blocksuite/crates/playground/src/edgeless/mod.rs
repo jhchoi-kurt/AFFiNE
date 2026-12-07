@@ -49,6 +49,7 @@ mod label_hit;
 mod linked_doc_conversion_tests;
 mod lock_ops;
 mod mindmap_layout;
+pub(crate) use mindmap_layout::{add_default_mindmap_shapes, measure_mindmap_child_width};
 mod mindmap_ops;
 #[cfg(test)]
 #[path = "../../tests/mindmap_render/mod.rs"]

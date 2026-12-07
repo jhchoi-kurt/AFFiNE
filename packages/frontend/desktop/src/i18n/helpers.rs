@@ -325,3 +325,31 @@ pub fn tree_menu_label(key: &'static str, t: &'static WorkbenchStrings) -> &'sta
         _ => key,
     }
 }
+
+#[cfg(test)]
+mod spelling_tests {
+    use super::tree_menu_label;
+    use crate::i18n::{EN, workbench};
+
+    #[test]
+    fn english_favorite_and_trash_labels_are_us_spelling_consistent() {
+        assert_eq!(EN.favorites, "Favorites");
+        assert_eq!(EN.add_to_favorites, "Add to favorites");
+        assert_eq!(EN.remove_from_favorites, "Remove from favorites");
+        assert_eq!(EN.add_to_favourites, "Add to favorites");
+        assert_eq!(EN.remove_from_favourites, "Remove from favorites");
+        assert_eq!(EN.move_to_trash, "Move to trash");
+        for lang in ["en", "da", "hi"] {
+            let s = workbench(lang);
+            assert_eq!(s.add_to_favourites, "Add to favorites");
+            assert_eq!(s.remove_from_favourites, "Remove from favorites");
+        }
+        assert_eq!(workbench("en").move_to_trash, "Move to trash");
+        assert_eq!(tree_menu_label("Add to favorites", &EN), "Add to favorites");
+        assert_eq!(
+            tree_menu_label("Remove from favorites", &EN),
+            "Remove from favorites"
+        );
+        assert_eq!(tree_menu_label("Move to trash", &EN), "Move to trash");
+    }
+}

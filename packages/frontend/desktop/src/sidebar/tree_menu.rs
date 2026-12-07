@@ -466,9 +466,9 @@ impl Command {
             Self::OpenTab => ("Open in new tab", icons::OPEN_IN_NEW.svg.as_bytes()),
             Self::OpenSplit => ("Open in split view", icons::SPLIT_VIEW.svg.as_bytes()),
             Self::ToggleFavorite if favorite => {
-                ("Remove from favourites", icons::FAVORITED.svg.as_bytes())
+                ("Remove from favorites", icons::FAVORITED.svg.as_bytes())
             }
-            Self::ToggleFavorite => ("Add to favourites", icons::FAVORITE.svg.as_bytes()),
+            Self::ToggleFavorite => ("Add to favorites", icons::FAVORITE.svg.as_bytes()),
             Self::FavoriteFolder if favorite => {
                 ("Remove from favorites", icons::FAVORITED.svg.as_bytes())
             }

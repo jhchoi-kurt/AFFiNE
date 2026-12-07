@@ -226,7 +226,7 @@ pub const TURN_INTO_PANEL_ITEMS: [ToolbarActionSpec; 14] = [
     act(
         "inline_math",
         "Inline Eq",
-        "TeXIcon",
+        "",
         KeyboardToolbarAction::InlineMath,
         Some("affine:paragraph"),
     ),
@@ -635,7 +635,7 @@ pub const TEXT_SUB_TOOLBAR_ITEMS: [ToolbarItemSpec; 9] = [
     ToolbarItemSpec::Action(act(
         "inline_math",
         "InlineTex",
-        "TeXIcon",
+        "",
         KeyboardToolbarAction::InlineMath,
         None,
     )),
@@ -749,5 +749,40 @@ mod icon_tests {
             let tool = tools.clone().find(|tool| tool.id == id).unwrap();
             assert_eq!(icon_by_name(tool.icon), Some(&icon), "{id}");
         }
+    }
+
+    #[test]
+    fn insert_panel_row3_math_icons_distinct_and_labels_fit_panel_height() {
+        let eq = TURN_INTO_PANEL_ITEMS
+            .iter()
+            .find(|item| item.id == "equation_block")
+            .expect("equation_block item");
+        let inline_math = TURN_INTO_PANEL_ITEMS
+            .iter()
+            .find(|item| item.id == "inline_math")
+            .expect("inline_math item");
+        assert_ne!(
+            eq.icon, inline_math.icon,
+            "block and inline equation tools on Row 3 must have distinct visual icons"
+        );
+        assert!(
+            super::super::tool_panel_height(844.0) >= crate::overlays::KEYBOARD_TOOL_PANEL_HEIGHT,
+            "mobile panel budget must fit full KEYBOARD_TOOL_PANEL_HEIGHT on 844px viewport"
+        );
+        let (_, list_h) =
+            panel_layout::list_size(390.0, crate::overlays::KEYBOARD_TOOL_PANEL_HEIGHT);
+        let rows_for_3 = TURN_INTO_PANEL_ITEMS
+            .len()
+            .min(12)
+            .div_ceil(panel_layout::COLUMNS);
+        assert_eq!(rows_for_3, 3);
+        let row3_bottom = panel_layout::HEADER_HEIGHT
+            + panel_layout::HEADER_GAP
+            + 2.0 * (panel_layout::ITEM_HEIGHT + panel_layout::ROW_GAP)
+            + panel_layout::ITEM_HEIGHT;
+        assert!(
+            row3_bottom <= list_h,
+            "Row 3 button+label bottom ({row3_bottom}px) must fit inside panel list height ({list_h}px)"
+        );
     }
 }

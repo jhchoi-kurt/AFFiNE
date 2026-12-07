@@ -428,6 +428,7 @@ impl Overlays {
             }
             OverlayEvent::CloseEquationEditor => {
                 if self.close_equation_editor_at(now_ms) {
+                    effects.restore_editor_focus = true;
                     effects.redraw = true;
                 }
             }
@@ -693,6 +694,7 @@ impl Overlays {
                 "escape" => match field_kind {
                     ActiveFieldKind::Equation => {
                         let _ = self.close_equation_editor_at(now_ms);
+                        effects.restore_editor_focus = true;
                     }
                     ActiveFieldKind::Bookmark => {
                         let _ = self.close_bookmark_prompt_at(now_ms);

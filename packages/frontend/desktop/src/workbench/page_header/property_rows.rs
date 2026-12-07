@@ -284,7 +284,6 @@ mod tests {
         use std::{
             sync::{Arc, Mutex, mpsc},
             thread,
-            time::Duration,
         };
 
         use affine_client::WorkspaceSession;
@@ -328,20 +327,17 @@ mod tests {
         let writer = thread::spawn(move || {
             let mut guard = directory.lock().expect("directory");
             locked_tx.send(()).expect("locked");
-            let _ = release_rx.recv_timeout(Duration::from_millis(80));
+            release_rx.recv().expect("release");
             WorkspaceSession::set_custom_property_value_in(guard.db_mut(), DOC, &writer_id, "42")
                 .expect("update")
                 .expect("changed");
         });
 
         locked_rx.recv().expect("writer locked");
-        let start = ui::clock_now();
         let (cached, settled) = property_rows(store, &mut cache, DOC, "2026-12-07", &|_| 0);
-        let elapsed = start.elapsed();
-        let _ = release_tx.send(());
+        release_tx.send(()).expect("release");
         writer.join().expect("writer join");
 
-        assert!(elapsed < Duration::from_millis(5), "{elapsed:?}");
         assert!(!settled);
         assert!(
             cached

@@ -2,12 +2,23 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use blocksuite_editor::surface::{WorldBounds, compute_mindmap_layout, mindmap::needs_auto_layout};
-use blocksuite_playground_doc::read::{
-    BlockContent, PageSnapshot, SurfaceElement, SurfaceElementKind, SurfaceMindmap, SurfaceShape,
+use blocksuite_editor::{
+    default_font_fallbacks,
+    surface::{WorldBounds, compute_mindmap_layout, mindmap::needs_auto_layout},
 };
+use blocksuite_playground_doc::{
+    DocResult,
+    read::{
+        BlockContent, PageSnapshot, SurfaceElement, SurfaceElementKind, SurfaceMindmap,
+        SurfaceShape,
+    },
+    schema::{SurfaceElementSpec, map_array_any},
+    session::PageDocSession,
+};
+use ui::{FontWeight, TextRun, WindowTextSystem, px};
+use y_octo::{Any, SessionValue};
 
-use crate::MindmapDrag;
+use crate::{MindmapDrag, theme::FONT_SANS};
 
 use super::{WorldRect, find_block};
 
@@ -240,4 +251,122 @@ pub(super) fn compute_relayout_xywh(
         .filter(|(id, _)| rects.contains_key(id))
         .map(|(id, b)| (id, b.xywh))
         .collect()
+}
+
+const DEFAULT_MINDMAP_CHILD_FONT_SIZE: i32 = 16;
+const DEFAULT_MINDMAP_CHILD_FONT_WEIGHT: &str = "500";
+const DEFAULT_MINDMAP_CHILD_PADDING: [i32; 2] = [6, 22];
+
+/// Compute a level-1 Mind Map child width (matching JS `0.27.5` `mindmap/style.ts` `fontSize: 16`,
+/// `padding: [6, 22]`) wide enough for `label` to stay on a single unclipped line.
+pub(crate) fn measure_mindmap_child_width(label: &str, ts: &WindowTextSystem) -> f64 {
+    let mut font = ui::font(FONT_SANS);
+    font.weight = FontWeight::MEDIUM;
+    font.fallbacks = Some(default_font_fallbacks());
+    let text_w = f64::from(f32::from(
+        ts.layout_line(
+            label,
+            px(DEFAULT_MINDMAP_CHILD_FONT_SIZE as f32),
+            &[TextRun {
+                len: label.len(),
+                font,
+                color: ui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }],
+            None,
+        )
+        .width,
+    ));
+    let horizontal_pad = 2.0 * DEFAULT_MINDMAP_CHILD_PADDING[1] as f64;
+    (text_w + horizontal_pad + 12.0).ceil().max(96.0)
+}
+
+/// Add the default Mind Map root (`"Mind Map"`) and three level-1 `"Text"` child shapes
+/// with JS `0.27.5` `fontSize: 16`, `fontWeight: "500"`, `padding: [6, 22]` and non-truncating width.
+pub(crate) fn add_default_mindmap_shapes(
+    page: &mut PageDocSession,
+    surface_id: &str,
+    node_ids: [&str; 4],
+    (x, center_y): (f64, f64),
+    child_w: f64,
+    next_index: &mut impl FnMut() -> DocResult<String>,
+    now: u64,
+) -> DocResult {
+    let [root_id, c1_id, c2_id, c3_id] = node_ids;
+    let child_x = x + 145.0 + 300.0;
+    let child_y = |i: f64| center_y - 35.0 / 2.0 + (i - 1.0) * 50.0;
+    for (id, xywh, label, seed, is_child) in [
+        (
+            root_id,
+            [x, center_y - 25.0, 145.0, 50.0],
+            "Mind Map",
+            11,
+            false,
+        ),
+        (
+            c1_id,
+            [child_x, child_y(0.0), child_w, 35.0],
+            "Text",
+            13,
+            true,
+        ),
+        (
+            c2_id,
+            [child_x, child_y(1.0), child_w, 35.0],
+            "Text",
+            17,
+            true,
+        ),
+        (
+            c3_id,
+            [child_x, child_y(2.0), child_w, 35.0],
+            "Text",
+            19,
+            true,
+        ),
+    ] {
+        let index = next_index()?;
+        page.add_surface_element(
+            surface_id,
+            id,
+            &index,
+            SurfaceElementSpec::Shape {
+                shape_type: "rect".into(),
+                xywh: PageDocSession::format_xywh(xywh),
+                seed,
+                filled: true,
+                text: Some(label.into()),
+            },
+            now,
+        )?;
+        if is_child {
+            page.set_surface_element_field(
+                surface_id,
+                id,
+                "fontSize",
+                SessionValue::Any(Any::Integer(DEFAULT_MINDMAP_CHILD_FONT_SIZE)),
+                now,
+            )?;
+            page.set_surface_element_field(
+                surface_id,
+                id,
+                "fontWeight",
+                SessionValue::Any(Any::String(DEFAULT_MINDMAP_CHILD_FONT_WEIGHT.into())),
+                now,
+            )?;
+            page.set_surface_element_field(
+                surface_id,
+                id,
+                "padding",
+                SessionValue::Any(map_array_any(vec![
+                    Any::Integer(DEFAULT_MINDMAP_CHILD_PADDING[0]),
+                    Any::Integer(DEFAULT_MINDMAP_CHILD_PADDING[1]),
+                ])),
+                now,
+            )?;
+        }
+    }
+    Ok(())
 }

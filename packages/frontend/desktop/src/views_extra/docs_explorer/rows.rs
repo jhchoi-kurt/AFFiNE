@@ -115,6 +115,7 @@ fn doc_item(
     let identity = doc_identity(&id);
     let group = "desktop-explorer-row";
     let icon = doc_icon(doc);
+    let custom_icon = controls.shell.read(app).state.store.doc_icon(&id);
     let base = div()
         .id(("DesktopExplorerRow", identity))
         .snapshot(
@@ -214,13 +215,14 @@ fn doc_item(
             )
         })
         .when(prefs.show_doc_icon, |row| {
-            row.child(
-                svg()
-                    .data(icon)
-                    .size(px(18.0))
-                    .flex_shrink(0.0)
-                    .text_color(palette.text_secondary),
-            )
+            row.child(crate::workbench::page_header::doc_icon::doc_icon_or_svg(
+                custom_icon.as_ref(),
+                icon,
+                18.0,
+                16.0,
+                palette.text_secondary,
+                theme,
+            ))
         })
         .child(title_block);
 

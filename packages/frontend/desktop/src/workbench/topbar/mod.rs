@@ -5,6 +5,7 @@ mod menu;
 mod tabs;
 mod title;
 
+use super::page_header::doc_icon::custom_icon_element;
 pub(super) use menu::{HeaderOverlay, render_header_overlay};
 pub(super) use tabs::{SavedTabs, ThreePaneDrag, render_app_tabs, render_split_dividers};
 pub(super) use title::TitleEdit;

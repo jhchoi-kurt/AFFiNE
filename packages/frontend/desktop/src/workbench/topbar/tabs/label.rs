@@ -17,7 +17,8 @@ use crate::{
 
 use super::{
     ControlId, DesktopPalette, DesktopShellView, PIN_SEPARATOR_WIDTH, StripLayout, TAB_HEIGHT,
-    TAB_RING, TabFocus, TabStripScroll, app_tab_background, app_tab_border, menu,
+    TAB_RING, TabFocus, TabStripScroll, app_tab_background, app_tab_border, custom_icon_element,
+    menu,
 };
 
 const CLOSE_SLOT_WIDTH: f32 = 24.0;
@@ -278,16 +279,44 @@ pub(super) fn render_tab_range(
                 .when(!active, |button| {
                     button.hover(move |style| style.text_color(text_hover))
                 })
-                .child(
-                    svg()
+                .child(match route {
+                    DesktopRoute::Doc(id) => shell
+                        .state
+                        .store
+                        .doc_icon(id)
+                        .as_ref()
+                        .and_then(|custom| {
+                            custom_icon_element(
+                                custom,
+                                16.0,
+                                14.0,
+                                pick(colors.icon),
+                                shell.state.theme,
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            svg()
+                                .data(route_icon(shell, route, mode))
+                                .size(px(16.0))
+                                .flex_shrink(0.0)
+                                .text_color(pick(colors.icon))
+                                .when(!active, |icon| {
+                                    icon.group_hover(VIEW_GROUP, move |style| {
+                                        style.text_color(icon_hover)
+                                    })
+                                })
+                                .into_any_element()
+                        }),
+                    _ => svg()
                         .data(route_icon(shell, route, mode))
                         .size(px(16.0))
                         .flex_shrink(0.0)
                         .text_color(pick(colors.icon))
                         .when(!active, |icon| {
                             icon.group_hover(VIEW_GROUP, move |style| style.text_color(icon_hover))
-                        }),
-                )
+                        })
+                        .into_any_element(),
+                })
                 // A pinned tab shows only the icon of each view.
                 .when(tab.pinned, |button| button.justify_center())
                 .when(!tab.pinned, |button| {

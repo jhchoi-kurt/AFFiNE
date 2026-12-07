@@ -16,17 +16,18 @@ mod tests {
 
     use blocksuite_playground_doc::{
         read::{BlockContent, TextAlign},
-        schema::{BlockSpec, ParagraphType},
+        schema::{BlockSpec, ListType, ParagraphType},
     };
     use y_octo::{Any, TextAttributes};
 
     use crate::{
         FormFactor, HOME_PAGE_ID, PlaygroundOptions, PlaygroundTheme,
-        editor_session::DocPoint,
+        editor_session::{DocPoint, DocumentSelection},
         overlays::{
-            ActiveSelection, BookmarkCardStyle, BookmarkToolbarAction, CalloutAction, FormatAction,
-            FormatMoreAction, KeyboardToolbarAction, LINK_HOVER_DELAY_MS, LinkEditField,
-            LinkPopupAction, OverlayEvent, display_code_language, domain_preview, marks_in_range,
+            ActiveSelection, BookmarkCardStyle, BookmarkToolbarAction, CalloutAction,
+            EquationTarget, FormatAction, FormatMoreAction, KeyboardToolbarAction,
+            LINK_HOVER_DELAY_MS, LinkEditField, LinkPopupAction, OverlayEvent,
+            display_code_language, domain_preview, marks_in_range,
         },
         room_client::DocState,
     };
@@ -2146,5 +2147,204 @@ mod tests {
             bm_tb.x >= 0.0 && bm_tb.x + bm_tb.width <= 390.0,
             "390x844 touch Bookmark toolbar must stay within viewport: {bm_tb:?}"
         );
+    }
+
+    fn insert_empty_block_at_top(session: &Session, spec: BlockSpec) -> (String, String) {
+        let ids = session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, w, cx| {
+                    let note_id = v
+                        .page_snapshot()
+                        .unwrap()
+                        .root
+                        .as_ref()
+                        .unwrap()
+                        .children
+                        .iter()
+                        .find(|n| matches!(n.content, BlockContent::Note { .. }))
+                        .expect("page note")
+                        .id
+                        .clone();
+                    let block_id = v.fresh_block_id();
+                    let commit = {
+                        let page = v.page_mut().unwrap();
+                        page.structural_edit(10, |p| {
+                            p.add_block(&block_id, spec, Some(&note_id), Some(0), 10)?;
+                            Ok(())
+                        })
+                        .unwrap()
+                    };
+                    v.did_edit(commit, None, w, cx);
+                    v.editor_focus.focus(w, cx);
+                    v.change_selection(
+                        DocumentSelection::caret(DocPoint::new(&block_id, 0)),
+                        w,
+                        cx,
+                    );
+                    (note_id, block_id)
+                })
+                .unwrap()
+        });
+        let _ = session.settle();
+        ids
+    }
+
+    #[test]
+    fn block_equation_slash_submit_restores_focus_selection_and_centers_popover() {
+        let session = open(1280, 800, PlaygroundTheme::Light);
+        let (note_id, empty_id) = insert_empty_block_at_top(
+            &session,
+            BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: String::new(),
+            },
+        );
+
+        session.type_text("/equation");
+        let slash_frame = session.settle();
+        assert!(slash_frame.elements.contains_key("overlay.slash_menu"));
+        assert!(
+            element(&slash_frame, "overlay.slash_menu.item.equation").focused,
+            "`/equation` must highlight block Equation item"
+        );
+        session.key("enter");
+        let eq_frame = session.settle();
+        assert!(
+            eq_frame.elements.contains_key("overlay.equation_editor"),
+            "/equation Enter must open equation editor"
+        );
+
+        let eq_id = session
+            .view(|v, _| {
+                v.overlays.equation_editor().and_then(|e| match &e.target {
+                    EquationTarget::Block { block_id } => Some(block_id.clone()),
+                    EquationTarget::Inline { .. } => None,
+                })
+            })
+            .expect("block equation target");
+
+        // #52: Block equation popover must be horizontally centered on its block (not left-aligned).
+        let block_bounds = element(&eq_frame, &format!("page.block.{eq_id}")).bounds;
+        let pop_bounds = element(&eq_frame, "overlay.equation_editor").bounds;
+        let block_cx = block_bounds.x + block_bounds.width / 2.0;
+        let pop_cx = pop_bounds.x + pop_bounds.width / 2.0;
+        assert!(
+            (pop_cx - block_cx).abs() <= 1.5,
+            "block equation popover must center on equation block: block={block_bounds:?} pop={pop_bounds:?}"
+        );
+
+        // #50: Enter submits LaTeX, selects equation block, restores editor focus even after blur,
+        // and next Enter + `- Level 1` converts the new paragraph to a Bulleted list item.
+        session.type_text("E=mc^2");
+        session.app.update(|cx| {
+            let _ = session.window.update(cx, |_, w, cx| w.blur(cx));
+        });
+        session.key("enter");
+        let _ = session.settle();
+
+        let (latex_val, selected_blocks, editor_focused, open_eq) = session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, w, _| {
+                    let latex = v
+                        .page_snapshot()
+                        .and_then(|s| s.block(&eq_id))
+                        .and_then(|b| match &b.content {
+                            BlockContent::Latex { latex } => Some(latex.clone()),
+                            _ => None,
+                        });
+                    (
+                        latex,
+                        v.editor.block_selection.clone(),
+                        v.editor_input_is_focused(w),
+                        v.overlays.equation_editor().is_some(),
+                    )
+                })
+                .expect("read post-submit view")
+        });
+        assert!(!open_eq, "equation editor must close after Enter submit");
+        assert_eq!(latex_val.as_deref(), Some("E=mc^2"));
+        assert_eq!(selected_blocks, vec![eq_id.clone()]);
+        assert!(
+            editor_focused,
+            "editor must regain keyboard focus after equation Enter submit"
+        );
+
+        session.key("enter");
+        session.type_text("- Level 1");
+        let _ = session.settle();
+
+        let after = session.view(|v, _| {
+            let snap = v.page_snapshot().unwrap();
+            let note = snap.block(&note_id).unwrap();
+            let eq_idx = note.children.iter().position(|b| b.id == eq_id).unwrap();
+            let next = &note.children[eq_idx + 1];
+            match &next.content {
+                BlockContent::List { kind, text, .. } => Some((*kind, text.plain.clone())),
+                _ => None,
+            }
+        });
+        assert_eq!(
+            after,
+            Some((ListType::Bulleted, "Level 1".to_string())),
+            "Enter + `- Level 1` right after equation Enter submit must create a bulleted list item"
+        );
+        let _ = empty_id;
+    }
+
+    #[test]
+    fn table_slash_in_empty_list_items_removes_empty_list_without_orphan_bullet() {
+        for list_type in [ListType::Bulleted, ListType::Numbered, ListType::Todo] {
+            let session = open_with_options(1280, 800, PlaygroundOptions::default());
+            let (note_id, list_id) = insert_empty_block_at_top(
+                &session,
+                BlockSpec::List {
+                    list_type,
+                    text: String::new(),
+                    checked: false,
+                    order: None,
+                },
+            );
+            let before_count = session.view(|v, _| {
+                v.page_snapshot()
+                    .unwrap()
+                    .block(&note_id)
+                    .unwrap()
+                    .children
+                    .len()
+            });
+
+            session.type_text("/table");
+            let slash_frame = session.settle();
+            assert!(slash_frame.elements.contains_key("overlay.slash_menu"));
+            assert!(
+                element(&slash_frame, "overlay.slash_menu.item.table").focused,
+                "`/table` must highlight Table item"
+            );
+            session.key("enter");
+            let _ = session.settle();
+
+            session.view(|v, _| {
+                let snap = v.page_snapshot().unwrap();
+                let note = snap.block(&note_id).unwrap();
+                assert!(
+                    snap.block(&list_id).is_none(),
+                    "empty {list_type:?} list block must be deleted after /table"
+                );
+                assert_eq!(
+                    note.children.len(),
+                    before_count,
+                    "inserting /table into empty {list_type:?} list must replace it (no net extra block)"
+                );
+                assert!(
+                    matches!(
+                        note.children.first().map(|b| &b.content),
+                        Some(BlockContent::Table(_))
+                    ),
+                    "inserted table must replace slot 0 for {list_type:?}"
+                );
+            });
+        }
     }
 }

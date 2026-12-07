@@ -15,8 +15,8 @@ use crate::{
 };
 
 use super::{
-    APP_TABS_HEIGHT, ControlId, DesktopPalette, DesktopShellView, SPLIT_BREAKPOINT, icon_button,
-    interaction::ResizeTarget, sidebar_switch,
+    APP_TABS_HEIGHT, ControlId, DesktopPalette, DesktopShellView, SPLIT_BREAKPOINT,
+    custom_icon_element, icon_button, interaction::ResizeTarget, sidebar_switch,
 };
 
 mod dividers;

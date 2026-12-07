@@ -1843,16 +1843,19 @@ mod tests {
             if keep_showcase_frame {
                 run("mind map");
                 let (_, shapes) = canvas();
-                assert_eq!(
-                    shapes[shapes_before.len()..],
-                    [
-                        "[4590,75,145,50]",
-                        "[5035,32.5,80,35]",
-                        "[5035,82.5,80,35]",
-                        "[5035,132.5,80,35]",
-                    ],
-                    "`findSpace` with 150 px padding places the mind map after both frames"
-                );
+                let placed = &shapes[shapes_before.len()..];
+                assert_eq!(placed[0], "[4590,75,145,50]");
+                for (shape_xywh, expected_y) in placed[1..].iter().zip([32.5_f32, 82.5, 132.5]) {
+                    let parsed = blocksuite_editor::edgeless::parse_xywh(shape_xywh)
+                        .expect("valid child xywh");
+                    assert_eq!(parsed.x, 5035.0, "{shape_xywh}");
+                    assert_eq!(parsed.y, expected_y, "{shape_xywh}");
+                    assert!(
+                        parsed.w >= 96.0,
+                        "child width must fit 'Text' cleanly (>= 96 px): {shape_xywh}"
+                    );
+                    assert_eq!(parsed.h, 35.0, "{shape_xywh}");
+                }
             }
         }
     }

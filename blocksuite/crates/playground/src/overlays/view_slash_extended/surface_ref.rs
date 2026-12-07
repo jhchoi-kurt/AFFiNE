@@ -167,6 +167,7 @@ enum NewTarget {
     MindMap {
         /// The `findSpace` bound of the mind map.
         bound: [f64; 4],
+        child_width: f64,
         last_index: Option<String>,
         /// The root shape and the three branch shapes.
         node_ids: [String; 4],
@@ -203,6 +204,7 @@ impl NewTarget {
             }
             Self::MindMap {
                 bound: [x, y, _, h],
+                child_width,
                 last_index,
                 node_ids,
             } => {
@@ -213,39 +215,21 @@ impl NewTarget {
                     last_index = Some(key.clone());
                     Ok(key)
                 };
-                // The root and the three child nodes of the `0.27.5` `Mind Map` Slash item.
-                let center_y = y + h / 2.0;
-                let child_x = x + 145.0 + 300.0;
-                let child_y = |i: f64| center_y - 35.0 / 2.0 + (i - 1.0) * 50.0;
                 let [root_id, c1_id, c2_id, c3_id] = node_ids;
-                for (id, xywh, label, seed) in [
-                    (
-                        root_id,
-                        [*x, center_y - 50.0 / 2.0, 145.0, 50.0],
-                        "Mind Map",
-                        11,
-                    ),
-                    (c1_id, [child_x, child_y(0.0), 80.0, 35.0], "Text", 13),
-                    (c2_id, [child_x, child_y(1.0), 80.0, 35.0], "Text", 17),
-                    (c3_id, [child_x, child_y(2.0), 80.0, 35.0], "Text", 19),
-                ] {
-                    let [x, y, w, h] = xywh;
-                    let xywh = format!("[{x},{y},{w},{h}]");
-                    let index = next_index()?;
-                    page.add_surface_element(
-                        surface_id,
-                        id,
-                        &index,
-                        SurfaceElementSpec::Shape {
-                            shape_type: "rect".to_string(),
-                            xywh,
-                            seed,
-                            filled: true,
-                            text: Some(label.to_string()),
-                        },
-                        now,
-                    )?;
-                }
+                crate::edgeless::add_default_mindmap_shapes(
+                    page,
+                    surface_id,
+                    [
+                        root_id.as_str(),
+                        c1_id.as_str(),
+                        c2_id.as_str(),
+                        c3_id.as_str(),
+                    ],
+                    (*x, y + h / 2.0),
+                    *child_width,
+                    &mut next_index,
+                    now,
+                )?;
                 let k0 = generate_key_between(None, None).map_err(DocError::InvalidState)?;
                 let k1 = generate_key_between(Some(&k0), None).map_err(DocError::InvalidState)?;
                 let k2 = generate_key_between(Some(&k1), None).map_err(DocError::InvalidState)?;
@@ -341,6 +325,10 @@ impl PlaygroundView {
             }
             SlashCommand::EdgelessMindMap => Some(NewTarget::MindMap {
                 bound: placement.find_space([0.0, 0.0, 200.0, 200.0], 150.0),
+                child_width: crate::edgeless::measure_mindmap_child_width(
+                    "Text",
+                    window.text_system(),
+                ),
                 last_index: placement.max_index.clone(),
                 node_ids: [
                     self.fresh_block_id(),

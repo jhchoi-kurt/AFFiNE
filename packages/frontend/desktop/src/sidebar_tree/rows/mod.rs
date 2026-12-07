@@ -285,8 +285,9 @@ pub(super) fn render_row(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum NodeIcon {
+    Doc(Option<crate::doc_store::ExplorerIconData>, &'static [u8]),
     Svg(&'static [u8]),
     Dot(u32),
 }
@@ -491,9 +492,9 @@ impl RowPresentation<'_, '_> {
         } else {
             DOC_ICON_SVG
         };
-        let doc_id = doc.id.clone();
-        let expandable = can_expand(self.sidebar, &path);
+        let (doc_id, expandable) = (doc.id.clone(), can_expand(self.sidebar, &path));
         let expanded = expandable && self.sidebar.expanded_docs.contains(&path);
+        let doc_icon = NodeIcon::Doc(self.store.doc_icon(&doc.id), icon);
         let target = TreeTarget::Doc {
             id: doc_id.clone(),
             folder_id,
@@ -503,7 +504,7 @@ impl RowPresentation<'_, '_> {
             .id("disclosure")
             .size(px(20.0))
             .flex_shrink(0.0)
-            .child(self.node_icon(&key, NodeIcon::Svg(icon), expandable.then_some(expanded)))
+            .child(self.node_icon(&key, doc_icon, expandable.then_some(expanded)))
             .when(expandable, |el| {
                 el.on_click(self.cx.listener(move |this, _, _, cx| {
                     if !this.state.sidebar.expanded_docs.remove(&path) {
@@ -681,6 +682,15 @@ impl RowPresentation<'_, '_> {
         let palette = self.palette;
         match (icon, expanded, self.show_actions(key)) {
             (_, Some(open), true) => icon_view(disclosure(open), palette).into_any_element(),
+            (NodeIcon::Doc(c, fb), _, _) => {
+                crate::workbench::page_header::doc_icon::doc_icon_or_palette(
+                    c.as_ref(),
+                    fb,
+                    20.0,
+                    16.0,
+                    palette,
+                )
+            }
             (NodeIcon::Svg(svg), _, _) => icon_view(svg, palette).into_any_element(),
             (NodeIcon::Dot(color), _, _) => div()
                 .size(px(20.0))

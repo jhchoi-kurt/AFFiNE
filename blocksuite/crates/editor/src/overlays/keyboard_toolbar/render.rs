@@ -21,6 +21,34 @@ use super::{
     ToolbarItemSpec, tool_panel_height,
 };
 
+/// The `Inline Eq` glyph (a crisp geometric summation `∑`), distinct from block `TeXIcon`.
+pub(super) fn inline_math_icon_glyph(color: Hsla, size: f32) -> AnyElement {
+    ui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let x = f32::from(bounds.origin.x);
+            let y = f32::from(bounds.origin.y);
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+
+            let mut sigma = ui::PathBuilder::stroke(px(1.6));
+            sigma.move_to(ui::point(px(x + w * 0.74), px(y + h * 0.30)));
+            sigma.line_to(ui::point(px(x + w * 0.74), px(y + h * 0.22)));
+            sigma.line_to(ui::point(px(x + w * 0.26), px(y + h * 0.22)));
+            sigma.line_to(ui::point(px(x + w * 0.54), px(y + h * 0.50)));
+            sigma.line_to(ui::point(px(x + w * 0.26), px(y + h * 0.78)));
+            sigma.line_to(ui::point(px(x + w * 0.74), px(y + h * 0.78)));
+            sigma.line_to(ui::point(px(x + w * 0.74), px(y + h * 0.70)));
+            if let Ok(path) = sigma.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(size))
+    .h(px(size))
+    .into_any_element()
+}
+
 /// The `Image` glyph (frame, ridge and sun), `size` px square.
 pub(super) fn image_icon_glyph(color: Hsla, size: f32) -> AnyElement {
     ui::canvas(
@@ -397,6 +425,7 @@ impl Overlays {
                 button.child(div().text_size(px(18.0)).child("\u{2190}"))
             }
             KeyboardToolbarAction::Image => button.child(image_icon_glyph(ink, 20.0)),
+            KeyboardToolbarAction::InlineMath => button.child(inline_math_icon_glyph(ink, 20.0)),
             KeyboardToolbarAction::ToggleHighlightPanel => button.child(
                 div()
                     .flex()

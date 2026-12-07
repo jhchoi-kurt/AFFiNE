@@ -11,6 +11,8 @@ pub enum Placement {
     Above,
     /// Above the anchor, aligned to its left edge (`top-start`).
     AboveStart,
+    /// Below the anchor, centered on it (`bottom`).
+    Below,
     /// Below the anchor, starting at its left edge (`bottom-start`).
     BelowStart,
 }
@@ -51,7 +53,7 @@ pub fn place_popover(
 
     let preferred_side = match preferred {
         Placement::Above | Placement::AboveStart => PopoverSide::Above,
-        Placement::BelowStart => PopoverSide::Below,
+        Placement::Below | Placement::BelowStart => PopoverSide::Below,
     };
     let side = match (preferred_side, fits_above, fits_below) {
         (PopoverSide::Above, true, _) | (PopoverSide::Below, true, false) => PopoverSide::Above,
@@ -75,7 +77,7 @@ pub fn place_popover(
     let y = y.min(bottom_limit - height).max(top_limit);
 
     let x = match preferred {
-        Placement::Above => anchor.x + (anchor.w - width) / 2.0,
+        Placement::Above | Placement::Below => anchor.x + (anchor.w - width) / 2.0,
         Placement::AboveStart | Placement::BelowStart => anchor.x,
     };
     let left_limit = viewport.x + edge_margin;
@@ -139,5 +141,51 @@ impl Overlays {
         cx: &mut Context<V>,
     ) -> Option<AnyElement> {
         self.render_image_lightbox(scene, images, palette, now_ms, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placement_below_centers_on_anchor_and_clamps_to_viewport() {
+        let viewport = FlowRect::new(0.0, 0.0, 1280.0, 800.0);
+        let wide_anchor = FlowRect::new(260.0, 120.0, 760.0, 48.0);
+        let placed = place_popover(
+            wide_anchor,
+            (268.0, 72.0),
+            viewport,
+            Placement::Below,
+            8.0,
+            8.0,
+        );
+        assert_eq!(placed.side, PopoverSide::Below);
+        assert!(!placed.flipped);
+        let anchor_cx = wide_anchor.x + wide_anchor.w / 2.0;
+        let pop_cx = placed.rect.x + placed.rect.w / 2.0;
+        assert!((pop_cx - anchor_cx).abs() <= 1.0, "{pop_cx} vs {anchor_cx}");
+
+        let left_anchor = FlowRect::new(4.0, 120.0, 60.0, 48.0);
+        let clamped_left = place_popover(
+            left_anchor,
+            (268.0, 72.0),
+            viewport,
+            Placement::Below,
+            8.0,
+            8.0,
+        );
+        assert_eq!(clamped_left.rect.x, 8.0);
+
+        let right_anchor = FlowRect::new(1210.0, 120.0, 60.0, 48.0);
+        let clamped_right = place_popover(
+            right_anchor,
+            (268.0, 72.0),
+            viewport,
+            Placement::Below,
+            8.0,
+            8.0,
+        );
+        assert_eq!(clamped_right.rect.x, 1280.0 - 8.0 - 268.0);
     }
 }

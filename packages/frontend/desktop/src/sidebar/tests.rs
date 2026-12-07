@@ -573,7 +573,7 @@ mod document_menu {
         use crate::DesktopRoute;
 
         for command in [
-            "Remove from favourites",
+            "Remove from favorites",
             "Open in new tab",
             "Open in split view",
             "Duplicate",
@@ -611,7 +611,7 @@ mod document_menu {
             let state = app.reopen();
             let doc = state.store.get_doc(&id).expect("source document");
             match command {
-                "Remove from favourites" => assert!(!doc.meta.is_favorite),
+                "Remove from favorites" => assert!(!doc.meta.is_favorite),
                 "Duplicate" => {
                     assert_eq!(state.store.docs.len(), count + 1);
                     assert!(state.store.docs.values().any(|copy| {
@@ -1754,5 +1754,54 @@ mod others_and_footer {
                 .save(dir.join(format!("{phase}-sidebar-others-{tag}.png")))
                 .expect("save sidebar others evidence");
         }
+    }
+
+    #[test]
+    fn custom_doc_icon_renders_in_sidebar_tab_and_all_docs() {
+        use crate::{DesktopRoute, doc_store::ExplorerIconData};
+
+        let app = TestShell::new();
+        let doc_id = app.shell(|view, _, cx| {
+            let id = view.state().store.favorite_docs()[0].id.clone();
+            assert!(
+                view.state
+                    .store
+                    .set_doc_icon(&id, Some(&ExplorerIconData::emoji("🚀")))
+            );
+            view.state
+                .navigate_active_pane(DesktopRoute::Doc(id.clone()));
+            cx.notify();
+            id
+        });
+        app.frame();
+        app.shell(|view, window, _| {
+            let snap = window.frame_snapshot();
+            assert!(
+                snap.elements
+                    .contains_key(&format!("desktop.sidebar.fav.{doc_id}"))
+            );
+            assert!(snap.elements.contains_key("desktop.app_tabs.tab.0"));
+            assert_eq!(
+                view.state().store.doc_icon(&doc_id),
+                Some(ExplorerIconData::emoji("🚀"))
+            );
+        });
+
+        app.shell(|view, _, cx| {
+            view.state.navigate_active_pane(DesktopRoute::AllDocs);
+            cx.notify();
+        });
+        app.frame();
+        app.shell(|view, window, _| {
+            let snap = window.frame_snapshot();
+            assert!(
+                snap.elements
+                    .contains_key(&format!("desktop.list.doc.{doc_id}"))
+            );
+            assert_eq!(
+                view.state().store.doc_icon(&doc_id),
+                Some(ExplorerIconData::emoji("🚀"))
+            );
+        });
     }
 }

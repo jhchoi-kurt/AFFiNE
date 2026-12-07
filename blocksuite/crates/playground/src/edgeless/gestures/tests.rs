@@ -2206,4 +2206,78 @@ mod cases {
         })
         .unwrap();
     }
+
+    #[test]
+    fn edgeless_place_mindmap_children_use_16px_padding_and_fit_text() {
+        use crate::theme::FONT_SANS;
+        use blocksuite_editor::default_font_fallbacks;
+        use blocksuite_playground_doc::read::{
+            BlockContent, MindmapStyle, SurfaceElementKind, SurfaceShape,
+        };
+        use ui::{FontWeight, TextRun};
+
+        let (_, app, win, hw) = open_edgeless_headless(build_scene1_doc(), PlaygroundTheme::Light);
+        app.update(|cx| {
+            win.update(cx, |v, w, cx| {
+                v.edgeless_place_mindmap(MindmapStyle::One, (200.0, 200.0), w, cx);
+            })
+            .unwrap();
+        });
+        hw.request_frame();
+
+        app.update(|cx| {
+            win.update(cx, |v, w, _| {
+                let snap = v.page_snapshot().unwrap();
+                let shapes: Vec<&SurfaceShape> = snap
+                    .root
+                    .as_ref()
+                    .unwrap()
+                    .walk()
+                    .filter_map(|n| match &n.content {
+                        BlockContent::Surface { elements, .. } => Some(elements),
+                        _ => None,
+                    })
+                    .flatten()
+                    .filter_map(|el| match &el.kind {
+                        SurfaceElementKind::Shape(s) if s.text.plain == "Text" => Some(s),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(shapes.len(), 3);
+                let ts = w.text_system();
+                for shape in shapes {
+                    assert_eq!(shape.font_size, 16.0);
+                    assert_eq!(shape.font_weight, "500");
+                    assert_eq!(shape.padding, [6.0, 22.0]);
+                    assert!(shape.xywh[2] >= 96.0);
+                    let inner_w = (shape.xywh[2] - 2.0 * shape.padding[1]) as f32;
+                    let mut font = ui::font(FONT_SANS);
+                    font.weight = FontWeight::MEDIUM;
+                    font.fallbacks = Some(default_font_fallbacks());
+                    let text_w = f32::from(
+                        ts.layout_line(
+                            &shape.text.plain,
+                            px(shape.font_size as f32),
+                            &[TextRun {
+                                len: shape.text.plain.len(),
+                                font,
+                                color: ui::black(),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            }],
+                            None,
+                        )
+                        .width,
+                    );
+                    assert!(
+                        text_w <= inner_w,
+                        "child {:?} ({text_w}px) must fit inside inner_w ({inner_w}px)",
+                        shape.text.plain
+                    );
+                }
+            })
+            .unwrap();
+        });
+    }
 }

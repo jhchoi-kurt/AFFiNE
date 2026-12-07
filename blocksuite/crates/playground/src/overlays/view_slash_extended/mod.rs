@@ -92,7 +92,7 @@ fn calendar_database_spec() -> DatabaseSpec {
     }
 }
 
-fn block_is_empty_after_strip(node: &BlockNode, strip: Option<(u64, u64)>) -> bool {
+pub(crate) fn block_is_empty_after_strip(node: &BlockNode, strip: Option<(u64, u64)>) -> bool {
     node.children.is_empty()
         && match &node.content {
             // `insertSurfaceRefBlockCommand` removes any block whose text is empty.

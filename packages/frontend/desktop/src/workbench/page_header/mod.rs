@@ -4,7 +4,7 @@
 //! The icon and the table are host slots of the editor page column, so they scroll with the page
 //! and use its content width. The `Use this template` banner stays above the editor.
 
-mod doc_icon;
+pub(crate) mod doc_icon;
 mod icon_picker;
 mod properties_table;
 mod property_rows;
@@ -134,7 +134,7 @@ impl HeaderTarget {
     }
 }
 
-pub(super) fn emoji_font() -> ui::Font {
+pub(crate) fn emoji_font() -> ui::Font {
     let mut font = ui::font(ui_tokens::FONT_SANS);
     font.fallbacks = Some(blocksuite_editor::default_font_fallbacks());
     font

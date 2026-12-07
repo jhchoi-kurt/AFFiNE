@@ -127,6 +127,7 @@ impl PlaygroundView {
         else {
             return;
         };
+        let child_w = super::measure_mindmap_child_width("Text", window.text_system());
         let now = self.now_ms(cx) as u64;
         let Ok(page) = self.page_mut() else {
             return;
@@ -138,39 +139,20 @@ impl PlaygroundView {
                 generate_key_between(prev, None).map_err(DocError::InvalidState)
             };
             let mut index = first_index.clone();
-            let child_x = x + 145.0 + 300.0;
-            let nodes = [
-                (root_id, [x, center_y - 25.0, 145.0, 50.0], "Mind Map", 11),
-                (
-                    c1,
-                    [child_x, center_y - 17.5 - 50.0, 80.0, 35.0],
-                    "Text",
-                    13,
-                ),
-                (c2, [child_x, center_y - 17.5, 80.0, 35.0], "Text", 17),
-                (
-                    c3,
-                    [child_x, center_y - 17.5 + 50.0, 80.0, 35.0],
-                    "Text",
-                    19,
-                ),
-            ];
-            for (id, xywh, label, seed) in nodes {
-                page.add_surface_element(
-                    &surface,
-                    id.as_str(),
-                    &index,
-                    SurfaceElementSpec::Shape {
-                        shape_type: "rect".into(),
-                        xywh: PageDocSession::format_xywh(xywh),
-                        seed,
-                        filled: true,
-                        text: Some(label.into()),
-                    },
-                    now,
-                )?;
-                index = key(Some(&index))?;
-            }
+            let mut next_shape_index = || -> DocResult<String> {
+                let current = index.clone();
+                index = key(Some(&current))?;
+                Ok(current)
+            };
+            super::add_default_mindmap_shapes(
+                page,
+                &surface,
+                [root_id.as_str(), c1.as_str(), c2.as_str(), c3.as_str()],
+                (x, center_y),
+                child_w,
+                &mut next_shape_index,
+                now,
+            )?;
             let k0 = key(None)?;
             let k1 = key(Some(&k0))?;
             let k2 = key(Some(&k1))?;

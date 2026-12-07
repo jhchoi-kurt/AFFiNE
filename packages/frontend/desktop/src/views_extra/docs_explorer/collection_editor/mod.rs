@@ -516,12 +516,22 @@ fn action_buttons(editor: &CollectionEditor, ecx: &EditorCx) -> impl IntoElement
 /// of the last change.
 fn doc_row(
     doc: &crate::doc_store::DesktopDocMeta,
+    custom_icon: Option<&crate::doc_store::ExplorerIconData>,
     checked: Option<bool>,
     untitled: &'static str,
     palette: DesktopPalette,
+    theme: ui_tokens::ThemeMode,
 ) -> ui::Stateful<ui::Div> {
     let icon = super::rows::doc_icon(doc);
     let title = super::rows::doc_title(doc, untitled);
+    let icon_el = crate::workbench::page_header::doc_icon::doc_icon_or_svg(
+        custom_icon,
+        icon,
+        18.0,
+        16.0,
+        palette.text_secondary,
+        theme,
+    );
     div()
         .id(ElementId::NamedInteger(
             "desktop.collection_editor.row".into(),
@@ -535,13 +545,7 @@ fn doc_row(
         .rounded(px(4.0))
         .hover(move |style| style.bg(palette.hover_color))
         .children(checked.map(|checked| selection_icon(checked, palette)))
-        .child(
-            ui::svg()
-                .data(icon)
-                .size(px(18.0))
-                .flex_shrink(0.0)
-                .text_color(palette.text_secondary),
-        )
+        .child(icon_el)
         .child(
             div()
                 .flex_1()

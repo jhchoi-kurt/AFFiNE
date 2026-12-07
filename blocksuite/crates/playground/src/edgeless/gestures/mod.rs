@@ -16,6 +16,7 @@ use ui::{Context, MouseDownEvent, Window};
 
 use crate::PlaygroundView;
 
+use super::mindmap_layout::{add_default_mindmap_shapes, measure_mindmap_child_width};
 use super::{
     ArrowKey, DragItemInitial, ERASER_TRAIL_POINTS, EdgelessGesture, EdgelessLinkPickerHost,
     EdgelessTool, HandleKind, LINK_PICKER_LIMIT, LinkPicker, NOTE_CARD_PADDING, SpatialItemInfo,

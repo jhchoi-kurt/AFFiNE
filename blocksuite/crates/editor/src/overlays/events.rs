@@ -503,6 +503,8 @@ pub struct OverlayEffects {
     pub embed_insert: Option<(String, SlashEmbedKind, String, bool)>,
     /// Schedule a one-shot 800 ms wakeup so the Slash preview card opens without extra pointer moves.
     pub slash_preview_timer: bool,
+    /// Restore keyboard focus to the playground editor after an overlay commits or closes.
+    pub restore_editor_focus: bool,
     pub redraw: bool,
     /// Whether a key was consumed.
     pub handled: bool,
