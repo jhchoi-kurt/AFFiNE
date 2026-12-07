@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
 use crate::read::{BlockContent, BlockNode};
@@ -19,6 +21,68 @@ pub fn inline_comments(attrs: &TextAttributes) -> impl Iterator<Item = (&str, bo
     })
 }
 
+fn insert_utf16_len(insert: &TextInsert) -> u64 {
+    match insert {
+        TextInsert::Text(text) => text.encode_utf16().count() as u64,
+        TextInsert::Embed(embed) => embed.len() as u64,
+    }
+}
+
+/// Extract the visible text inside physical `Y.Text` UTF-16 `range` from `delta`.
+/// `TextInsert::Embed` items advance the physical offset without contributing
+/// characters, so the quote aligns with `Y.Text` comment marks.
+pub fn comment_quote(delta: &[TextDeltaOp], range: Range<u64>) -> String {
+    if range.start >= range.end {
+        return String::new();
+    }
+    let mut quote = String::new();
+    let mut offset = 0u64;
+    for operation in delta {
+        let TextDeltaOp::Insert { insert, .. } = operation else {
+            continue;
+        };
+        let length = insert_utf16_len(insert);
+        let end = offset + length;
+        if let TextInsert::Text(text) = insert
+            && end > range.start
+            && offset < range.end
+        {
+            let slice_start = range.start.saturating_sub(offset) as usize;
+            let slice_end = (range.end.min(end) - offset) as usize;
+            append_utf16_slice(&mut quote, text, slice_start..slice_end);
+        }
+        offset = end;
+        if offset >= range.end {
+            break;
+        }
+    }
+    quote
+}
+
+fn append_utf16_slice(out: &mut String, text: &str, range: Range<usize>) {
+    if range.start >= range.end {
+        return;
+    }
+    let mut pos = 0usize;
+    for ch in text.chars() {
+        let len = ch.len_utf16();
+        let next = pos + len;
+        if next <= range.start {
+            pos = next;
+            continue;
+        }
+        if pos >= range.end {
+            break;
+        }
+        if pos >= range.start && next <= range.end {
+            out.push(ch);
+        } else {
+            out.push('\u{FFFD}');
+        }
+        pos = next;
+    }
+}
+
 /// Collect `(block_id, utf16_offset, utf16_length)` spans in `block` and its descendants
 /// where inline attribute `key` exists, is not `Any::Null`, and differs from `value`.
 pub fn comment_spans(block: &BlockNode, key: &str, value: &Any) -> Vec<(String, u64, u64)> {
@@ -37,10 +101,7 @@ fn collect_comment_spans(
         let mut offset = 0;
         for operation in &text.delta {
             if let TextDeltaOp::Insert { insert, format } = operation {
-                let length = match insert {
-                    TextInsert::Text(text) => text.encode_utf16().count(),
-                    TextInsert::Embed(embed) => embed.len(),
-                } as u64;
+                let length = insert_utf16_len(insert);
                 if let Some(old) = format.as_ref().and_then(|format| format.get(key))
                     && *old != Any::Null
                     && old != value
@@ -165,6 +226,164 @@ mod tests {
                 expected,
                 "target={target:?}"
             );
+        }
+    }
+
+    #[test]
+    fn comment_quote_aligns_utf16_ranges_across_embeds_references_and_surrogates() {
+        let reference = Any::Object(Box::new(
+            [
+                ("type".into(), Any::String("LinkedPage".into())),
+                ("pageId".into(), Any::String("doc-target".into())),
+                ("title".into(), Any::String("Architecture Spec".into())),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+        let cases: [(&str, Vec<TextDeltaOp>, Range<u64>, &str); 9] = [
+            (
+                "leading_embed_tail_slice",
+                vec![
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Embed(vec![Any::True]),
+                        format: None,
+                    },
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Text("alpha beta".into()),
+                        format: None,
+                    },
+                ],
+                6..10,
+                " bet",
+            ),
+            (
+                "leading_embed_spanning_embed",
+                vec![
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Embed(vec![Any::True]),
+                        format: None,
+                    },
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Text("alpha beta".into()),
+                        format: None,
+                    },
+                ],
+                0..6,
+                "alpha",
+            ),
+            (
+                "embed_only_slice",
+                vec![
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Embed(vec![Any::True]),
+                        format: None,
+                    },
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Text("alpha".into()),
+                        format: None,
+                    },
+                ],
+                0..1,
+                "",
+            ),
+            (
+                "multi_item_embed",
+                vec![
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Embed(vec![Any::True, Any::True]),
+                        format: None,
+                    },
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Text("alpha beta".into()),
+                        format: None,
+                    },
+                ],
+                7..11,
+                " bet",
+            ),
+            (
+                "leading_reference",
+                vec![
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Text(" ".into()),
+                        format: Some(TextAttributes::from([("reference".into(), reference)])),
+                    },
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Text("alpha beta".into()),
+                        format: None,
+                    },
+                ],
+                6..10,
+                " bet",
+            ),
+            (
+                "surrogate_after_embed",
+                vec![
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Embed(vec![Any::True]),
+                        format: None,
+                    },
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Text("a😀b".into()),
+                        format: None,
+                    },
+                ],
+                2..4,
+                "😀",
+            ),
+            (
+                "split_surrogate_lead",
+                vec![
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Embed(vec![Any::True]),
+                        format: None,
+                    },
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Text("a😀b".into()),
+                        format: None,
+                    },
+                ],
+                2..3,
+                "\u{FFFD}",
+            ),
+            (
+                "split_surrogate_trail",
+                vec![
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Embed(vec![Any::True]),
+                        format: None,
+                    },
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Text("a😀b".into()),
+                        format: None,
+                    },
+                ],
+                3..5,
+                "\u{FFFD}b",
+            ),
+            (
+                "multi_run_across_boundary",
+                vec![
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Embed(vec![Any::True]),
+                        format: None,
+                    },
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Text("alpha ".into()),
+                        format: None,
+                    },
+                    TextDeltaOp::Insert {
+                        insert: TextInsert::Text("beta".into()),
+                        format: None,
+                    },
+                ],
+                6..10,
+                " bet",
+            ),
+        ];
+
+        for (name, delta, range, expected) in cases {
+            assert_eq!(comment_quote(&delta, range), expected, "case={name}");
         }
     }
 }

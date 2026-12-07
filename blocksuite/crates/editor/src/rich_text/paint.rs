@@ -8,6 +8,12 @@ use ui::{
 
 use super::{CaretPosition, DecorationKind, IconPaint, LaidOutRichParagraph};
 
+struct CommentColors {
+    active: Option<Hsla>,
+    default: Option<Hsla>,
+    underline: Option<Hsla>,
+}
+
 impl LaidOutRichParagraph {
     /// Paint the paragraph with its top-left corner at `origin`: decorations, the given
     /// selection fills, glyphs, strokes, then the given carets.
@@ -51,6 +57,7 @@ impl LaidOutRichParagraph {
     ) {
         let translated = |b: Bounds<Pixels>| Bounds::new(origin + b.origin, b.size);
         let style = &self.style;
+        let mut comment_colors: Option<CommentColors> = None;
         for d in &self.decorations {
             let bounds = translated(d.bounds);
             match &d.kind {
@@ -68,23 +75,32 @@ impl LaidOutRichParagraph {
                     IconPaint::from_def(icon.def()).paint(bounds, d.color, window, cx)
                 }
                 DecorationKind::Comment(anchors) => {
+                    let colors = comment_colors.get_or_insert_with(|| CommentColors {
+                        active: style
+                            .theme
+                            .css_var("--affine-v2-block-comment-highlightActive"),
+                        default: style
+                            .theme
+                            .css_var("--affine-v2-block-comment-highlightDefault"),
+                        underline: style
+                            .theme
+                            .css_var("--affine-v2-block-comment-highlightUnderline"),
+                    });
                     let open = anchors.iter().any(|(_, open)| *open);
-                    let active = anchors
-                        .iter()
-                        .any(|(id, _)| Some(id.as_str()) == focused_comment);
+                    let active = focused_comment.is_some_and(|focused| {
+                        anchors.iter().any(|(id, _)| id.as_str() == focused)
+                    });
                     let background = if active {
-                        Some("--affine-v2-block-comment-highlightActive")
+                        colors.active
+                    } else if open {
+                        colors.default
                     } else {
-                        open.then_some("--affine-v2-block-comment-highlightDefault")
+                        None
                     };
-                    if let Some(color) = background.and_then(|token| style.theme.css_var(token)) {
+                    if let Some(color) = background {
                         window.paint_quad(fill(bounds, color));
                     }
-                    if open
-                        && let Some(color) = style
-                            .theme
-                            .css_var("--affine-v2-block-comment-highlightUnderline")
-                    {
+                    if open && let Some(color) = colors.underline {
                         let underline = Bounds::new(
                             point(bounds.origin.x, bounds.bottom() - px(2.0)),
                             size(bounds.size.width, px(2.0)),
@@ -411,5 +427,116 @@ mod tests {
                 "top-minus-bottom ink centroids: italic {italic}, upright {normal}"
             );
         });
+    }
+
+    #[test]
+    fn comment_decorations_paint_theme_tokens_across_light_and_dark_runs() {
+        use crate::rich_text::ThemeMode;
+
+        struct CommentSample {
+            layout: Arc<LaidOutRichParagraph>,
+            focused: Option<&'static str>,
+        }
+
+        impl ui::Render for CommentSample {
+            fn render(&mut self, _: &mut Window, _: &mut ui::Context<Self>) -> impl IntoElement {
+                let layout = self.layout.clone();
+                let focused = self.focused;
+                let size = layout.size();
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, cx| {
+                        layout.paint_block_at(bounds.origin, None, focused, window, cx);
+                    },
+                )
+                .w(size.width)
+                .h(size.height)
+            }
+        }
+
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let platform = HeadlessPlatform::new(320, 64, 1.);
+            let style = RichParagraphStyle::from_theme(mode);
+            let active_bg = ui::Background::from(
+                style
+                    .theme
+                    .css_var("--affine-v2-block-comment-highlightActive")
+                    .expect("active comment highlight"),
+            );
+            let default_bg = ui::Background::from(
+                style
+                    .theme
+                    .css_var("--affine-v2-block-comment-highlightDefault")
+                    .expect("default comment highlight"),
+            );
+            let underline_bg = ui::Background::from(
+                style
+                    .theme
+                    .css_var("--affine-v2-block-comment-highlightUnderline")
+                    .expect("comment underline"),
+            );
+
+            let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+                crate::register_bundled_fonts(cx).unwrap();
+                let para = RichParagraph::from_delta(vec![
+                    insert("open", Some([("comment-c1".into(), Any::True)].into())),
+                    insert(" ", None),
+                    insert("focus", Some([("comment-c2".into(), Any::True)].into())),
+                    insert(" ", None),
+                    insert("closed", Some([("comment-c3".into(), Any::False)].into())),
+                ])
+                .unwrap();
+                let ts = WindowTextSystem::new(cx.text_system().clone());
+                let layout = Arc::new(para.layout(&ts, &style, 320.));
+                cx.open_window(
+                    ui::WindowOptions {
+                        window_bounds: Some(ui::WindowBounds::Windowed(Bounds::new(
+                            point(px(0.), px(0.)),
+                            size(px(320.), px(64.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |_, cx| {
+                        cx.new(|_| CommentSample {
+                            layout,
+                            focused: Some("c2"),
+                        })
+                    },
+                )
+                .unwrap();
+            });
+            platform.windows()[0].request_frame();
+            app.update(|cx| {
+                let view = cx.windows()[0].downcast::<CommentSample>().unwrap();
+                view.update(cx, |_, window, _| {
+                    let scene = window.rendered_scene();
+                    let active_quads = scene
+                        .quads
+                        .iter()
+                        .filter(|q| q.background == active_bg)
+                        .count();
+                    let default_quads = scene
+                        .quads
+                        .iter()
+                        .filter(|q| q.background == default_bg)
+                        .count();
+                    let underline_quads = scene
+                        .quads
+                        .iter()
+                        .filter(|q| {
+                            q.background == underline_bg
+                                && (q.bounds.size.height.as_f32() - 2.0).abs() < 0.01
+                        })
+                        .count();
+                    assert_eq!(active_quads, 1, "mode={mode:?} active highlight count");
+                    assert_eq!(default_quads, 1, "mode={mode:?} open highlight count");
+                    assert_eq!(
+                        underline_quads, 2,
+                        "mode={mode:?} underline count for open runs"
+                    );
+                })
+                .unwrap();
+            });
+        }
     }
 }
