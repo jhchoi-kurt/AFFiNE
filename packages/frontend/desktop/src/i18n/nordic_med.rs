@@ -157,7 +157,9 @@ pub(super) static CA: WorkbenchStrings = WorkbenchStrings {
     created_descending: "Created descending",
     all_types: "All types",
     local_scratchpad_draft: "Local scratchpad draft",
-    create_folder_default: "New Folder",
+    create_folder_default: "Nova carpeta",
+    add_tags: "Afegeix etiqueta",
+    add_collections: "Afegeix col·lecció",
 };
 
 pub(super) static DA: WorkbenchStrings = WorkbenchStrings {
@@ -316,6 +318,8 @@ pub(super) static DA: WorkbenchStrings = WorkbenchStrings {
     all_types: "All types",
     local_scratchpad_draft: "Local scratchpad draft",
     create_folder_default: "New Folder",
+    add_tags: "Add tags",
+    add_collections: "Add Collections",
 };
 
 pub(super) static NB_NO: WorkbenchStrings = WorkbenchStrings {
@@ -459,7 +463,7 @@ pub(super) static NB_NO: WorkbenchStrings = WorkbenchStrings {
     no_date: "No Date",
     never_updated: "Aldri oppdatert",
     untagged: "Untagged",
-    favourited: "Favourited",
+    favourited: "Favorittmerket",
     not_favourited: "Not favourited",
     checked: "Merket",
     unchecked: "Ikke merket",
@@ -473,7 +477,9 @@ pub(super) static NB_NO: WorkbenchStrings = WorkbenchStrings {
     created_descending: "Created descending",
     all_types: "All types",
     local_scratchpad_draft: "Local scratchpad draft",
-    create_folder_default: "New Folder",
+    create_folder_default: "Ny mappe",
+    add_tags: "Legg til etiketter",
+    add_collections: "Legg til samlinger",
 };
 
 pub(super) static SV_SE: WorkbenchStrings = WorkbenchStrings {
@@ -631,5 +637,7 @@ pub(super) static SV_SE: WorkbenchStrings = WorkbenchStrings {
     created_descending: "Created descending",
     all_types: "All types",
     local_scratchpad_draft: "Local scratchpad draft",
-    create_folder_default: "New Folder",
+    create_folder_default: "Ny mapp",
+    add_tags: "Lägg till taggar",
+    add_collections: "Lägg till samlingar",
 };

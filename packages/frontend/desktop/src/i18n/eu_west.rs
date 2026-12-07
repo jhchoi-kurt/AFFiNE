@@ -158,6 +158,8 @@ pub(super) static DE: WorkbenchStrings = WorkbenchStrings {
     all_types: "Alle Typen",
     local_scratchpad_draft: "Lokaler Notizentwurf",
     create_folder_default: "Neuer Ordner",
+    add_tags: "Tags hinzufügen",
+    add_collections: "Sammlungen hinzufügen",
 };
 
 pub(super) static FR: WorkbenchStrings = WorkbenchStrings {
@@ -316,6 +318,8 @@ pub(super) static FR: WorkbenchStrings = WorkbenchStrings {
     all_types: "Tous les types",
     local_scratchpad_draft: "Brouillon local",
     create_folder_default: "Nouveau dossier",
+    add_tags: "Ajouter des tags",
+    add_collections: "Ajouter des collections",
 };
 
 pub(super) static ES: WorkbenchStrings = WorkbenchStrings {
@@ -474,6 +478,8 @@ pub(super) static ES: WorkbenchStrings = WorkbenchStrings {
     all_types: "Todos los tipos",
     local_scratchpad_draft: "Borrador local",
     create_folder_default: "Nueva carpeta",
+    add_tags: "Agregar etiqueta",
+    add_collections: "Agregar colección",
 };
 
 pub(super) static PT_BR: WorkbenchStrings = WorkbenchStrings {
@@ -632,4 +638,6 @@ pub(super) static PT_BR: WorkbenchStrings = WorkbenchStrings {
     all_types: "Todos os tipos",
     local_scratchpad_draft: "Rascunho local",
     create_folder_default: "Nova pasta",
+    add_tags: "Adicionar tags",
+    add_collections: "Adicionar Coleções",
 };

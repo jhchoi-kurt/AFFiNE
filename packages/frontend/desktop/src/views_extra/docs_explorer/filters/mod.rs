@@ -198,8 +198,8 @@ pub(super) enum ValueKind {
     Date,
     /// `true` or `false`.
     Flag,
-    /// One stored value with its label.
-    Choice(&'static [(&'static str, &'static str)]),
+    /// One stored value with its localized label.
+    Choice(&'static [&'static str]),
     /// Any text.
     Text,
 }
@@ -207,58 +207,87 @@ pub(super) enum ValueKind {
 /// A system property that a condition filters by.
 pub(super) struct FilterDef {
     pub(super) key: &'static str,
-    pub(super) name: &'static str,
     pub(super) icon: &'static [u8],
-    pub(super) methods: &'static [(&'static str, &'static str)],
+    pub(super) methods: &'static [&'static str],
     /// The method and value of a new condition, or `None` for a key that the add menu
     /// does not offer.
     pub(super) default: Option<(&'static str, Option<&'static str>)>,
     pub(super) value: ValueKind,
 }
 
-const IS: &[(&str, &str)] = &[("is", "is"), ("is-not", "is-not")];
-const DATE_METHODS: &[(&str, &str)] = &[
-    ("after", "after"),
-    ("before", "before"),
-    ("between", "between"),
-    ("last-3-days", "last 3 days"),
-    ("last-7-days", "last 7 days"),
-    ("last-15-days", "last 15 days"),
-    ("last-30-days", "last 30 days"),
-    ("this-week", "this week"),
-    ("this-month", "this month"),
-    ("this-quarter", "this quarter"),
-    ("this-year", "this year"),
+impl FilterDef {
+    pub(super) fn name(
+        &self,
+        locale: crate::i18n::Locale,
+        t: &'static crate::i18n::WorkbenchStrings,
+    ) -> &'static str {
+        match self.key {
+            "favorite" => t.favourited,
+            "tags" => t.tags,
+            "updatedAt" => t.updated,
+            "createdAt" => t.created,
+            "pageWidth" => t.page_width,
+            "docPrimaryMode" => t.doc_mode,
+            "journal" => crate::i18n::journal_label(locale),
+            "title" => t.title,
+            _ => self.key,
+        }
+    }
+}
+
+pub(super) fn choice_label(
+    stored: &str,
+    t: &'static crate::i18n::WorkbenchStrings,
+) -> &'static str {
+    match stored {
+        "standard" => t.standard_width,
+        "fullWidth" => t.full_width,
+        "page" => t.page,
+        "edgeless" => t.edgeless,
+        _ => "",
+    }
+}
+
+const IS: &[&str] = &["is", "is-not"];
+const DATE_METHODS: &[&str] = &[
+    "after",
+    "before",
+    "between",
+    "last-3-days",
+    "last-7-days",
+    "last-15-days",
+    "last-30-days",
+    "this-week",
+    "this-month",
+    "this-quarter",
+    "this-year",
 ];
 
 /// The conditions in the order of the `Add Filter Rule` menu.
 pub(super) const FILTERS: &[FilterDef] = &[
     FilterDef {
         key: "favorite",
-        name: "Favourited",
         icon: icons::FAVORITE.svg.as_bytes(),
-        methods: &[("is", "is")],
+        methods: &["is"],
         default: Some(("is", Some("true"))),
         value: ValueKind::Flag,
     },
     FilterDef {
         key: "tags",
-        name: "Tags",
         icon: icons::TAG.svg.as_bytes(),
         methods: &[
-            ("include-all", "contains all"),
-            ("include-any-of", "contains one of"),
-            ("not-include-all", "does not contain all"),
-            ("not-include-any-of", "does not contain one of"),
-            ("is-not-empty", "is not empty"),
-            ("is-empty", "is empty"),
+            "include-all",
+            "include-any-of",
+            "not-include-all",
+            "not-include-any-of",
+            "is-not-empty",
+            "is-empty",
         ],
         default: Some(("is-not-empty", None)),
         value: ValueKind::Tags,
     },
     FilterDef {
         key: "updatedAt",
-        name: "Updated",
         icon: icons::TODAY.svg.as_bytes(),
         methods: DATE_METHODS,
         default: Some(("this-week", None)),
@@ -266,7 +295,6 @@ pub(super) const FILTERS: &[FilterDef] = &[
     },
     FilterDef {
         key: "createdAt",
-        name: "Created",
         icon: icons::NOW.svg.as_bytes(),
         methods: DATE_METHODS,
         default: Some(("this-week", None)),
@@ -274,23 +302,20 @@ pub(super) const FILTERS: &[FilterDef] = &[
     },
     FilterDef {
         key: "pageWidth",
-        name: "Page width",
         icon: icons::PAGE_WIDTH.svg.as_bytes(),
         methods: IS,
         default: Some(("is", Some("fullWidth"))),
-        value: ValueKind::Choice(&[("standard", "Standard"), ("fullWidth", "Full width")]),
+        value: ValueKind::Choice(&["standard", "fullWidth"]),
     },
     FilterDef {
         key: "docPrimaryMode",
-        name: "Doc mode",
         icon: icons::PAGE.svg.as_bytes(),
         methods: IS,
         default: Some(("is", Some("page"))),
-        value: ValueKind::Choice(&[("page", "Page"), ("edgeless", "Edgeless")]),
+        value: ValueKind::Choice(&["page", "edgeless"]),
     },
     FilterDef {
         key: "journal",
-        name: "Journal",
         icon: icons::TODAY.svg.as_bytes(),
         methods: IS,
         default: Some(("is", Some("true"))),
@@ -298,9 +323,8 @@ pub(super) const FILTERS: &[FilterDef] = &[
     },
     FilterDef {
         key: "title",
-        name: "Title",
         icon: icons::TEXT.svg.as_bytes(),
-        methods: &[("match", "contains")],
+        methods: &["match"],
         default: None,
         value: ValueKind::Text,
     },
@@ -536,7 +560,8 @@ fn condition(
         );
         return chip.child(remove_button(index, fcx));
     };
-    chip = chip.child(
+    let field_name = def.name(fcx.locale, fcx.t);
+    chip = chip.snapshot_text(field_name).child(
         div()
             .flex()
             .flex_shrink(0.0)
@@ -549,13 +574,15 @@ fn condition(
                     .mr(px(6.0))
                     .text_color(palette.text_secondary),
             )
-            .child(def.name),
+            .child(field_name),
     );
     let method = def
         .methods
         .iter()
-        .find(|(method, _)| *method == filter.method)
-        .map_or("unknown", |(_, label)| label);
+        .find(|method| **method == filter.method)
+        .map_or("unknown", |method| {
+            crate::i18n::filter_method_label(fcx.locale, method)
+        });
     if def.methods.len() > 1 {
         chip = chip.child(segment(
             "filter.method",
@@ -609,7 +636,7 @@ fn condition(
                     .into_any_element()
             }
             kind => {
-                let label = value_label(kind, &value, store, fcx.locale);
+                let label = value_label(kind, &value, store, fcx.locale, fcx.t);
                 let empty = label.is_empty();
                 segment(
                     "filter.value",
@@ -633,6 +660,7 @@ fn value_label(
     value: &str,
     store: &DesktopDocStore,
     locale: crate::i18n::Locale,
+    t: &'static crate::i18n::WorkbenchStrings,
 ) -> String {
     match kind {
         ValueKind::Tags => value
@@ -648,8 +676,8 @@ fn value_label(
         },
         ValueKind::Choice(choices) => choices
             .iter()
-            .find(|(stored, _)| *stored == value)
-            .map_or_else(String::new, |(_, label)| (*label).into()),
+            .find(|stored| **stored == value)
+            .map_or_else(String::new, |stored| choice_label(stored, t).into()),
         ValueKind::Date | ValueKind::Text => value.into(),
     }
 }

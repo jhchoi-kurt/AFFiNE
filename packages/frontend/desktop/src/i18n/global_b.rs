@@ -157,7 +157,9 @@ pub(super) static HI: WorkbenchStrings = WorkbenchStrings {
     created_descending: "Created descending",
     all_types: "All types",
     local_scratchpad_draft: "Local scratchpad draft",
-    create_folder_default: "New Folder",
+    create_folder_default: "नया फ़ोल्डर",
+    add_tags: "टैग जोड़ें",
+    add_collections: "संग्रह जोड़ें",
 };
 
 pub(super) static KK: WorkbenchStrings = WorkbenchStrings {
@@ -315,7 +317,9 @@ pub(super) static KK: WorkbenchStrings = WorkbenchStrings {
     created_descending: "Created descending",
     all_types: "All types",
     local_scratchpad_draft: "Local scratchpad draft",
-    create_folder_default: "New Folder",
+    create_folder_default: "Жаңа бума",
+    add_tags: "Тегтерді қос",
+    add_collections: "Топтамалар қос",
 };
 
 pub(super) static UR: WorkbenchStrings = WorkbenchStrings {
@@ -473,5 +477,7 @@ pub(super) static UR: WorkbenchStrings = WorkbenchStrings {
     created_descending: "Created descending",
     all_types: "All types",
     local_scratchpad_draft: "Local scratchpad draft",
-    create_folder_default: "New Folder",
+    create_folder_default: "نیا فولڈر",
+    add_tags: "ٹیگز شامل کریں۔",
+    add_collections: "مجموعے شامل کریں۔",
 };

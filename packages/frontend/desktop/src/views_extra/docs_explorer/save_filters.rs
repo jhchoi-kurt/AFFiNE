@@ -235,14 +235,20 @@ impl Controls {
         let writable = writable && !self.shell.read(app).is_workspace_readonly();
         let state = self.filters.read(app);
         let name = state.saving.clone()?;
+        let t = crate::i18n::workbench(&self.shell.read(app).state.display_language);
+        let f = crate::i18n::filters(&self.shell.read(app).state.display_language);
         let (saves, focus_name, save_error) = (
             state.saves,
             state.focus_name,
             state
                 .save_error
-                .or((!writable).then_some(SAVE_READONLY_ERROR)),
+                .or((!writable).then_some(SAVE_READONLY_ERROR))
+                .map(|error| match error {
+                    SAVE_FAILED_ERROR => f.save_collection_failed,
+                    SAVE_READONLY_ERROR => f.workspace_readonly,
+                    other => other,
+                }),
         );
-        let t = crate::i18n::workbench(&self.shell.read(app).state.display_language);
         let field = {
             let filters = self.filters.clone();
             let shell = self.shell.clone();
@@ -257,7 +263,7 @@ impl Controls {
                         cx.focus_handle(),
                         shell,
                         (format!("{DIALOG}.name").into(), DIALOG),
-                        "Collection Name",
+                        f.collection_name_placeholder,
                         String::new(),
                         move |text, app| {
                             filters.update(app, |filters, cx| {
@@ -339,6 +345,7 @@ impl Controls {
         let card = div()
             .id(DIALOG)
             .snapshot(DIALOG, Some("desktop.shell.root"))
+            .snapshot_text(f.save_as_new_collection)
             .occlude()
             .flex()
             .flex_col()
@@ -355,14 +362,14 @@ impl Controls {
                     .text_size(px(18.0))
                     .line_height(px(26.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Save as New Collection"),
+                    .child(f.save_as_new_collection),
             )
             .child(
                 div()
                     .mb(px(4.0))
                     .text_size(px(14.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Name"),
+                    .child(t.name_label),
             )
             .child(
                 div()
@@ -394,10 +401,7 @@ impl Controls {
                     .text_size(px(14.0))
                     .line_height(px(22.0))
                     .text_color(palette.text_secondary)
-                    .child(
-                        "Collection is a smart folder where you can manually add docs or \
-                         automatically add docs through rules.",
-                    ),
+                    .child(f.collection_create_tips),
             )
             .child(footer);
         let layer = div()

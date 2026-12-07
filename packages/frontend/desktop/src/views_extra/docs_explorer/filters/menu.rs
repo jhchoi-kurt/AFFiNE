@@ -11,7 +11,9 @@ use ui_tokens::icons;
 
 use affine_store::workspace_db::CollectionFilter;
 
-use super::{FILTERS, FilterCx, FilterEdits as _, FilterMenu, ValueKind, definition, has_value};
+use super::{
+    FILTERS, FilterCx, FilterEdits as _, FilterMenu, ValueKind, choice_label, definition, has_value,
+};
 use crate::{DesktopFlexExt as _, doc_store::DesktopDocStore};
 
 /// The height of one menu row.
@@ -53,7 +55,7 @@ fn menu_rows(
             for def in FILTERS.iter().filter(|def| def.default.is_some()) {
                 let key = def.key;
                 rows.push(row(
-                    def.name.into(),
+                    def.name(fcx.locale, fcx.t).into(),
                     Some(def.icon),
                     false,
                     Box::new(move |filters| {
@@ -71,11 +73,11 @@ fn menu_rows(
         }
         FilterMenu::Method(index) => {
             let filter = filters.get(index)?;
-            for (method, label) in definition(filter)?.methods {
+            for &method in definition(filter)?.methods {
                 rows.push(row(
-                    (*label).into(),
+                    crate::i18n::filter_method_label(fcx.locale, method).into(),
                     None,
-                    filter.method == *method,
+                    filter.method == method,
                     Box::new(move |filters| {
                         filters.set_method(index, method);
                         None
@@ -119,13 +121,13 @@ fn menu_rows(
                     }
                 }
                 ValueKind::Choice(choices) => {
-                    for (stored, label) in choices {
+                    for &stored in choices {
                         rows.push(row(
-                            (*label).into(),
+                            choice_label(stored, fcx.t).into(),
                             None,
-                            value == *stored,
+                            value == stored,
                             Box::new(move |filters| {
-                                filters.set_value(index, Some((*stored).into()));
+                                filters.set_value(index, Some(stored.into()));
                                 None
                             }),
                         ));

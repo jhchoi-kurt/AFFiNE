@@ -644,7 +644,9 @@ impl Command {
                 }
             }
             (Self::ChildFolder, TreeTarget::Folder(id)) => {
-                let child = shell.state.create_folder("New Folder", Some(id.clone()));
+                let default_name =
+                    crate::i18n::workbench(&shell.state.display_language).create_folder_default;
+                let child = shell.state.create_folder(default_name, Some(id.clone()));
                 if !child.is_empty() {
                     shell.state.sidebar.expanded_folders.insert(id.clone());
                     open_name_input(shell, TreeTarget::Folder(child), position, window, cx);

@@ -158,6 +158,8 @@ pub(super) static RU: WorkbenchStrings = WorkbenchStrings {
     all_types: "Все типы",
     local_scratchpad_draft: "Локальный черновик",
     create_folder_default: "Новая папка",
+    add_tags: "Добавить теги",
+    add_collections: "Добавить коллекции",
 };
 
 pub(super) static PL: WorkbenchStrings = WorkbenchStrings {
@@ -315,7 +317,9 @@ pub(super) static PL: WorkbenchStrings = WorkbenchStrings {
     created_descending: "Created descending",
     all_types: "All types",
     local_scratchpad_draft: "Local scratchpad draft",
-    create_folder_default: "New Folder",
+    create_folder_default: "Nowy folder",
+    add_tags: "Dodaj tagi",
+    add_collections: "Dodaj kolekcje",
 };
 
 pub(super) static UK: WorkbenchStrings = WorkbenchStrings {
@@ -473,7 +477,9 @@ pub(super) static UK: WorkbenchStrings = WorkbenchStrings {
     created_descending: "Created descending",
     all_types: "All types",
     local_scratchpad_draft: "Local scratchpad draft",
-    create_folder_default: "New Folder",
+    create_folder_default: "Нова папка",
+    add_tags: "Додати теги",
+    add_collections: "Додати колекції",
 };
 
 pub(super) static IT: WorkbenchStrings = WorkbenchStrings {
@@ -631,5 +637,7 @@ pub(super) static IT: WorkbenchStrings = WorkbenchStrings {
     created_descending: "Created descending",
     all_types: "All types",
     local_scratchpad_draft: "Local scratchpad draft",
-    create_folder_default: "New Folder",
+    create_folder_default: "Nuova cartella",
+    add_tags: "Aggiungi etichette",
+    add_collections: "Aggiungi collezioni",
 };

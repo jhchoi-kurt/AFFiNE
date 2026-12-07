@@ -158,6 +158,8 @@ pub(super) static ZH_HANS: WorkbenchStrings = WorkbenchStrings {
     all_types: "全部类型",
     local_scratchpad_draft: "本地草稿文档",
     create_folder_default: "新建文件夹",
+    add_tags: "添加标签",
+    add_collections: "添加精选",
 };
 
 pub(super) static ZH_HANT: WorkbenchStrings = WorkbenchStrings {
@@ -316,6 +318,8 @@ pub(super) static ZH_HANT: WorkbenchStrings = WorkbenchStrings {
     all_types: "所有類型",
     local_scratchpad_draft: "本機草稿文件",
     create_folder_default: "新增資料夾",
+    add_tags: "添加標籤",
+    add_collections: "添加收藏集",
 };
 
 pub(super) static JA: WorkbenchStrings = WorkbenchStrings {
@@ -474,6 +478,8 @@ pub(super) static JA: WorkbenchStrings = WorkbenchStrings {
     all_types: "すべてのタイプ",
     local_scratchpad_draft: "ローカル下書きメモ",
     create_folder_default: "新規フォルダー",
+    add_tags: "タグの追加",
+    add_collections: "コレクションを追加",
 };
 
 pub(super) static KO: WorkbenchStrings = WorkbenchStrings {
@@ -632,4 +638,6 @@ pub(super) static KO: WorkbenchStrings = WorkbenchStrings {
     all_types: "모든 유형",
     local_scratchpad_draft: "로컬 임시 메모",
     create_folder_default: "새 폴더",
+    add_tags: "태그 추가",
+    add_collections: "컬렉션 추가",
 };

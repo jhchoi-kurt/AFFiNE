@@ -407,75 +407,82 @@ pub(in crate::workbench) fn render_header_overlay(
         let is_page =
             shell.state.split.panes[target.pane_index(shell)?].active_mode() == DocViewMode::Page;
         let is_journal = entry.meta.journal_date.is_some();
+        let t = crate::i18n::workbench(&shell.state.display_language);
+        let hm = crate::i18n::header_menu(&shell.state.display_language);
         let (mode, view_mode, convert_label, convert_icon) = match entry.meta.default_mode {
             DocMode::Page => (
                 DocMode::Edgeless,
                 DocViewMode::Edgeless,
-                "Convert to Edgeless",
+                hm.convert_to_edgeless,
                 icons::EDGELESS,
             ),
             DocMode::Edgeless => (
                 DocMode::Page,
                 DocViewMode::Page,
-                "Convert to Page",
+                hm.convert_to_page,
                 icons::PAGE,
             ),
         };
         let (favorite_label, favorite_icon) = if entry.meta.is_favorite {
-            ("Remove from favorites", icons::FAVORITED)
+            (t.remove_from_favorites, icons::FAVORITED)
         } else {
-            ("Favorite", icons::FAVORITE)
+            (t.favorite_action, icons::FAVORITE)
         };
         let is_template = shell.state.store.doc_is_template(&entry.meta.id);
         let (template_label, template_icon) = if is_template {
-            ("Remove from templates", icons::PAGE)
+            (hm.remove_from_templates, icons::PAGE)
         } else {
-            ("Save as template", icons::PAGE)
+            (hm.save_as_template, icons::PAGE)
         };
         let can_toggle_lock = shell.can_edit_doc(&entry.meta.id);
         let pane_locked = shell.is_pane_locked(target.pane, target.tab, &entry.meta.id);
         let (lock_label, lock_icon) = if pane_locked {
-            ("Unlock page", icons::UNLOCK)
+            (hm.unlock_page, icons::UNLOCK)
         } else {
-            ("Lock page", icons::LOCK)
+            (hm.lock_page, icons::LOCK)
         };
         use MenuAction::*;
         let row = |action, id, label, icon| Some((action, id, label, icon));
         let convert = SwitchMode(mode, view_mode);
         let groups: &[&[_]] = &[
-            &[show_share.then_some((Share, "share", "Share", icons::SHARE))],
+            &[show_share.then_some((Share, "share", t.share, icons::SHARE))],
             &[
-                (!is_journal).then_some((Rename, "rename", "Rename", icons::EDIT)),
+                (!is_journal).then_some((Rename, "rename", t.rename, icons::EDIT)),
                 row(convert, "switch_mode", convert_label, convert_icon),
                 row(Favorite, "favorite", favorite_label, favorite_icon),
                 can_toggle_lock.then_some((ToggleLock, "lock_page", lock_label, lock_icon)),
                 row(ToggleTemplate, "template", template_label, template_icon),
             ],
             &[
-                row(NewTab, "new_tab", "Open in new tab", icons::OPEN_IN_NEW),
+                row(NewTab, "new_tab", t.open_in_new_tab, icons::OPEN_IN_NEW),
                 (width >= SPLIT_BREAKPOINT).then_some((
                     Split,
                     "split",
-                    "Open in split view",
+                    t.open_in_split_view,
                     icons::SPLIT_VIEW,
                 )),
             ],
             &[
-                row(Info, "doc_info", "View info", icons::INFORMATION),
+                row(Info, "doc_info", t.view_info, icons::INFORMATION),
                 (shell.active_cloud_workspace().is_some() && shell.collab.has_history_port)
-                    .then_some((History, "history", "History", icons::HISTORY)),
+                    .then_some((History, "history", hm.history, icons::HISTORY)),
                 if is_page {
-                    row(Outline, "toc", "View table of contents", icons::TOC)
+                    row(Outline, "toc", hm.view_toc, icons::TOC)
                 } else {
-                    row(Frames, "frames", "View all frames", icons::FRAME)
+                    row(Frames, "frames", hm.view_all_frames, icons::FRAME)
                 },
             ],
             &[
-                (!is_journal).then_some((Duplicate, "duplicate", "Duplicate", icons::DUPLICATE)),
-                row(Import, "import", "Import", icons::ARROW_DOWN_BIG_BOTTOM),
-                row(Export, "export", "Export", icons::ARROW_UP_BIG_TOP),
+                (!is_journal).then_some((Duplicate, "duplicate", t.duplicate, icons::DUPLICATE)),
+                row(Import, "import", t.import, icons::ARROW_DOWN_BIG_BOTTOM),
+                row(
+                    Export,
+                    "export",
+                    crate::i18n::export_menu(&shell.state.display_language).export,
+                    icons::ARROW_UP_BIG_TOP,
+                ),
             ],
-            &[row(Trash, "trash", "Move to Trash", icons::DELETE)],
+            &[row(Trash, "trash", t.move_to_trash, icons::DELETE)],
         ];
         let groups = groups
             .iter()
@@ -614,6 +621,7 @@ pub(in crate::workbench) fn render_header_overlay(
     if !matches!(overlay.kind, OverlayKind::Info) {
         return None;
     }
+    let page_info_title = crate::i18n::header_menu(&shell.state.display_language).page_information;
     let heading = div()
         .flex()
         .flex_shrink(0.0)
@@ -621,7 +629,7 @@ pub(in crate::workbench) fn render_header_overlay(
         .justify_between()
         .text_size(px(18.0))
         .font_weight(ui::FontWeight::SEMIBOLD)
-        .child("Page information")
+        .child(page_info_title)
         .child(icon_button(
             "desktop.header.dialog.close",
             icons::CLOSE.svg.as_bytes(),
@@ -632,6 +640,7 @@ pub(in crate::workbench) fn render_header_overlay(
     let mut card = div()
         .id("desktop.header.dialog")
         .snapshot("desktop.header.dialog", Some("desktop.shell.root"))
+        .snapshot_text(page_info_title)
         .track_focus(&shell.header_focus)
         .w(px((width - 32.0).clamp(0.0, 504.0)))
         .overflow_hidden()

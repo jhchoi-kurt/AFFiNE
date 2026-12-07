@@ -318,6 +318,8 @@ pub fn tree_menu_label(key: &'static str, t: &'static WorkbenchStrings) -> &'sta
         "Move to trash" => t.move_to_trash,
         "New doc" => t.new_doc,
         "New folder" => t.new_folder,
+        "Add tags" => t.add_tags,
+        "Add collections" => t.add_collections,
         "Delete folder" => t.delete_folder,
         "Delete" => t.delete,
         _ => key,

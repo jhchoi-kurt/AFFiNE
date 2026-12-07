@@ -4,8 +4,12 @@ mod cjk;
 mod eu_east;
 mod eu_west;
 mod export_menu;
+mod filters;
+mod filters_a;
+mod filters_b;
 mod global_a;
 mod global_b;
+mod header_menu;
 mod helpers;
 mod labels;
 mod labels_a;
@@ -17,6 +21,8 @@ mod sign_in_a;
 mod sign_in_b;
 
 pub use export_menu::*;
+pub use filters::*;
+pub use header_menu::*;
 pub use helpers::*;
 pub use labels::*;
 pub use share::*;
@@ -355,6 +361,8 @@ pub struct WorkbenchStrings {
     pub all_types: &'static str,
     pub local_scratchpad_draft: &'static str,
     pub create_folder_default: &'static str,
+    pub add_tags: &'static str,
+    pub add_collections: &'static str,
 }
 
 pub(super) static EN: WorkbenchStrings = WorkbenchStrings {
@@ -513,6 +521,8 @@ pub(super) static EN: WorkbenchStrings = WorkbenchStrings {
     all_types: "All types",
     local_scratchpad_draft: "Local scratchpad draft",
     create_folder_default: "New Folder",
+    add_tags: "Add tags",
+    add_collections: "Add Collections",
 };
 
 /// Return the static workbench copy table for `language_code` with zero heap allocations.

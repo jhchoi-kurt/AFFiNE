@@ -157,7 +157,9 @@ pub(super) static AR: WorkbenchStrings = WorkbenchStrings {
     created_descending: "Created descending",
     all_types: "All types",
     local_scratchpad_draft: "Local scratchpad draft",
-    create_folder_default: "New Folder",
+    create_folder_default: "مجلد جديد",
+    add_tags: "إضافة علامات",
+    add_collections: "إضافة مجموعات",
 };
 
 pub(super) static FA: WorkbenchStrings = WorkbenchStrings {
@@ -315,7 +317,9 @@ pub(super) static FA: WorkbenchStrings = WorkbenchStrings {
     created_descending: "Created descending",
     all_types: "All types",
     local_scratchpad_draft: "Local scratchpad draft",
-    create_folder_default: "New Folder",
+    create_folder_default: "پوشه جدید",
+    add_tags: "برچسب‌ها را اضافه کنید",
+    add_collections: "مجموعه‌ها را اضافه کنید",
 };
 
 pub(super) static TR: WorkbenchStrings = WorkbenchStrings {
@@ -473,5 +477,7 @@ pub(super) static TR: WorkbenchStrings = WorkbenchStrings {
     created_descending: "Created descending",
     all_types: "All types",
     local_scratchpad_draft: "Local scratchpad draft",
-    create_folder_default: "New Folder",
+    create_folder_default: "Yeni klasör",
+    add_tags: "Etiket ekle",
+    add_collections: "Koleksiyon Ekle",
 };
