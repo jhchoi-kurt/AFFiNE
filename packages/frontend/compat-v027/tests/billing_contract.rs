@@ -97,10 +97,18 @@ async fn server_capabilities_decodes_deployment_and_payment_feature() {
     let origin = origin();
     let mut adapter = web([
         data(json!({ "serverConfig": { "type": "Affine", "features": ["OAuth", "Payment"] } })),
+        data(json!({ "serverConfig": { "type": "Cloud", "features": ["Payment"] } })),
         data(json!({ "serverConfig": { "type": "Selfhosted", "features": ["Captcha"] } })),
         data(json!({ "serverConfig": { "type": "UnknownKind", "features": [] } })),
     ]);
 
+    assert_eq!(
+        adapter.server_capabilities(&origin).await.unwrap(),
+        ServerCapabilities {
+            deployment: ServerDeployment::Cloud,
+            has_payment: true,
+        }
+    );
     assert_eq!(
         adapter.server_capabilities(&origin).await.unwrap(),
         ServerCapabilities {
@@ -124,6 +132,7 @@ async fn server_capabilities_decodes_deployment_and_payment_feature() {
     assert_eq!(
         sent.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
         [
+            "serverCapabilities",
             "serverCapabilities",
             "serverCapabilities",
             "serverCapabilities"
@@ -257,6 +266,17 @@ async fn account_billing_decodes_subscriptions_invoices_clamping_and_url_sanitiz
                         "canceledAt": null,
                         "provider": null,
                         "iapStore": null
+                    },
+                    {
+                        "plan": "Pro",
+                        "recurring": "Quarterly",
+                        "status": "Active",
+                        "start": START_AT,
+                        "end": END_AT,
+                        "nextBillAt": NEXT_AT,
+                        "canceledAt": null,
+                        "provider": "stripe",
+                        "iapStore": null
                     }
                 ],
                 "invoiceCount": 3,
@@ -356,6 +376,16 @@ async fn account_billing_decodes_subscriptions_invoices_clamping_and_url_sanitiz
                     next_bill_ms: None,
                     canceled_ms: None,
                     provider: None,
+                },
+                SubscriptionInfo {
+                    plan: CloudPlan::Pro,
+                    interval: BillingInterval::Other("Quarterly".into()),
+                    status: SubscriptionStatus::Active,
+                    start_ms: START_MS,
+                    end_ms: Some(END_MS),
+                    next_bill_ms: Some(END_MS),
+                    canceled_ms: None,
+                    provider: Some(BillingProvider::Stripe),
                 },
             ],
             invoices: InvoicePage {
@@ -544,6 +574,30 @@ async fn workspace_license_handles_installed_empty_and_revoked_workspaces() {
                 }
             }
         })),
+        data(json!({
+            "workspace": {
+                "license": {
+                    "quantity": 5,
+                    "recurring": "Quarterly",
+                    "installedAt": START_AT,
+                    "validatedAt": CANCELED_AT,
+                    "expiredAt": null,
+                    "variant": "EnterpriseFuture"
+                }
+            }
+        })),
+        data(json!({
+            "workspace": {
+                "license": {
+                    "quantity": 5,
+                    "recurring": "",
+                    "installedAt": START_AT,
+                    "validatedAt": CANCELED_AT,
+                    "expiredAt": null,
+                    "variant": null
+                }
+            }
+        })),
         data(json!({ "workspace": { "license": null } })),
         data(json!({ "workspace": null })),
     ]);
@@ -559,6 +613,24 @@ async fn workspace_license_handles_installed_empty_and_revoked_workspaces() {
             variant: Some(LicenseVariant::Onetime),
         })
     );
+    assert_eq!(
+        adapter
+            .workspace_license(&scope, "ws-future")
+            .await
+            .unwrap(),
+        Some(WorkspaceLicense {
+            quantity: 5,
+            interval: BillingInterval::Other("Quarterly".into()),
+            installed_at_ms: START_MS,
+            validated_at_ms: CANCELED_MS,
+            expired_at_ms: None,
+            variant: Some(LicenseVariant::Other("EnterpriseFuture".into())),
+        })
+    );
+    assert!(matches!(
+        adapter.workspace_license(&scope, "ws-empty-interval").await,
+        Err(RemoteError::Protocol(_))
+    ));
     assert_eq!(
         adapter.workspace_license(&scope, "ws-2").await.unwrap(),
         None

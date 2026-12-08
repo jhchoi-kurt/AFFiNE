@@ -85,6 +85,7 @@ fn parse_interval(raw: &str) -> RemoteResult<BillingInterval> {
         "Monthly" => Ok(BillingInterval::Month),
         "Yearly" => Ok(BillingInterval::Year),
         "Lifetime" => Ok(BillingInterval::Lifetime),
+        other if !other.trim().is_empty() => Ok(BillingInterval::Other(other.to_owned())),
         _ => Err(protocol("Invalid billing interval")),
     }
 }

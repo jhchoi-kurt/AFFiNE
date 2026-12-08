@@ -15,11 +15,12 @@ pub enum CloudPlan {
     SelfHostedTeam,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum BillingInterval {
     Month,
     Year,
     Lifetime,
+    Other(String),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -122,7 +123,26 @@ pub struct WorkspaceLicense {
     pub variant: Option<LicenseVariant>,
 }
 
-/// Accept only external `https://` URLs with a non-empty host, optional numeric port,
+fn is_valid_port(port: &str) -> bool {
+    !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|value| value != 0)
+}
+
+fn is_valid_host(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    !host.is_empty()
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+/// Accept only external `https://` URLs with a valid host, optional non-zero `u16` port,
 /// and no whitespace, control characters, or userinfo.
 pub fn sanitize_https_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -142,28 +162,22 @@ pub fn sanitize_https_url(raw: &str) -> Option<String> {
     if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
         return None;
     }
-    let host = if let Some(after_open) = authority.strip_prefix('[') {
+    let host_ok = if let Some(after_open) = authority.strip_prefix('[') {
         let (addr, tail) = after_open.split_once(']')?;
         if addr.is_empty() || addr.parse::<std::net::Ipv6Addr>().is_err() {
             return None;
         }
         if let Some(port) = tail.strip_prefix(':') {
-            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-        } else if !tail.is_empty() {
-            return None;
+            is_valid_port(port)
+        } else {
+            tail.is_empty()
         }
-        addr
     } else if let Some((host, port)) = authority.split_once(':') {
-        if host.is_empty() || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        host
+        is_valid_host(host) && is_valid_port(port)
     } else {
-        authority
+        is_valid_host(authority)
     };
-    if matches!(host, "" | "." | "..") {
+    if !host_ok {
         return None;
     }
     Some(format!("https://{rest}"))
@@ -230,6 +244,16 @@ mod tests {
                 Some("https://billing.stripe.com:443/p/session_123"),
             ),
             (
+                "https://billing.stripe.com:65535/p/session_123",
+                Some("https://billing.stripe.com:65535/p/session_123"),
+            ),
+            (
+                "https://192.0.2.1:8443/portal",
+                Some("https://192.0.2.1:8443/portal"),
+            ),
+            ("https://127.0.0.1/portal", Some("https://127.0.0.1/portal")),
+            ("https://[::1]/portal", Some("https://[::1]/portal")),
+            (
                 "https://[::1]:8443/portal",
                 Some("https://[::1]:8443/portal"),
             ),
@@ -241,12 +265,28 @@ mod tests {
             ("https:///path", None),
             ("https://./path", None),
             ("https://../path", None),
+            ("https://.example.com/path", None),
+            ("https://a..b.com/path", None),
+            ("https://-bad.example.com/path", None),
+            ("https://bad-.example.com/path", None),
+            ("https://host;evil.com/path", None),
+            ("https://host,evil.com/path", None),
+            ("https://host[0]/path", None),
+            ("https://host]0/path", None),
+            ("https://host%20name/path", None),
+            ("https://host<tag>/path", None),
             ("https://:443/path", None),
+            ("https://host:0/path", None),
+            ("https://host:65536/path", None),
+            ("https://host:99999/path", None),
             ("https://host:abc/path", None),
             ("https://host:/path", None),
             ("https://host:443:80/path", None),
+            ("https://[::1]:0/path", None),
+            ("https://[::1]:99999/path", None),
             ("https://[::1]:abc/path", None),
             ("https://[::1]:/path", None),
+            ("https://[::1]evil/path", None),
             ("https://[]/path", None),
             ("https://user@billing.stripe.com/p", None),
             ("https://billing.stripe.com\\evil", None),

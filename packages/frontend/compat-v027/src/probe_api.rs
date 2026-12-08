@@ -75,7 +75,7 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
 /// Decode `ServerConfigType.type` into a strongly typed deployment mode.
 pub(crate) fn decode_server_deployment(kind: &str) -> RemoteResult<ServerDeployment> {
     match kind {
-        "Affine" => Ok(ServerDeployment::Cloud),
+        "Affine" | "Cloud" => Ok(ServerDeployment::Cloud),
         "Selfhosted" => Ok(ServerDeployment::Selfhosted),
         _ => Err(protocol("Invalid server deployment type")),
     }
@@ -257,24 +257,94 @@ mod tests {
 
     #[test]
     fn decode_server_capabilities_validates_deployment_and_payment_feature() {
-        assert_eq!(
-            decode_server_capabilities("Affine", ["OAuth", "Payment"]),
-            Ok(ServerCapabilities {
-                deployment: ServerDeployment::Cloud,
-                has_payment: true,
-            })
-        );
-        assert_eq!(
-            decode_server_capabilities("Selfhosted", ["Captcha"]),
-            Ok(ServerCapabilities {
-                deployment: ServerDeployment::Selfhosted,
-                has_payment: false,
-            })
-        );
+        for (kind, features, expected) in [
+            (
+                "Affine",
+                ["OAuth", "Payment"].as_slice(),
+                ServerCapabilities {
+                    deployment: ServerDeployment::Cloud,
+                    has_payment: true,
+                },
+            ),
+            (
+                "Cloud",
+                ["Payment"].as_slice(),
+                ServerCapabilities {
+                    deployment: ServerDeployment::Cloud,
+                    has_payment: true,
+                },
+            ),
+            (
+                "Selfhosted",
+                ["Captcha"].as_slice(),
+                ServerCapabilities {
+                    deployment: ServerDeployment::Selfhosted,
+                    has_payment: false,
+                },
+            ),
+        ] {
+            assert_eq!(
+                decode_server_capabilities(kind, features.iter().copied()),
+                Ok(expected),
+                "{kind}"
+            );
+        }
         assert!(matches!(
             decode_server_capabilities("UnknownKind", ["Payment"]),
             Err(RemoteError::Protocol(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn workspace_capabilities_decodes_cloud_deployment_type() {
+        use affine_client::remote::WorkspaceMembersPort;
+        use affine_store::AccountScope;
+
+        let scope = AccountScope {
+            origin: CanonicalOrigin::parse(ORIGIN).unwrap(),
+            user_id: "alice".into(),
+        };
+        let mut adapter = CompatV027Adapter::new(
+            Tape {
+                replies: vec![reply(
+                    200,
+                    json!({
+                        "data": {
+                            "serverConfig": { "type": "Cloud" },
+                            "workspace": {
+                                "role": "Owner",
+                                "memberCount": 2,
+                                "permissions": {
+                                    "Workspace_Users_Read": true,
+                                    "Workspace_Users_Manage": true,
+                                    "Workspace_Administrators_Manage": true,
+                                    "Workspace_TransferOwner": true
+                                },
+                                "quota": { "memberLimit": 5 }
+                            }
+                        }
+                    }),
+                )]
+                .into(),
+                ..Tape::default()
+            },
+            HttpClient::Web {
+                origin: scope.origin.clone(),
+            },
+            0,
+        );
+        adapter.bind_cookie(Some(scope.clone()));
+
+        let capabilities = adapter
+            .workspace_capabilities(&scope, "ws-1")
+            .await
+            .unwrap();
+        assert!(!capabilities.is_selfhosted);
+        assert!(capabilities.is_owner);
+        assert_eq!(
+            (capabilities.seat_limit, capabilities.member_count),
+            (Some(5), 2)
+        );
     }
 
     #[test]
