@@ -224,6 +224,7 @@ impl IosEditorRuntime {
             // `wants_software_keyboard()` before this inset update arrived.
             if ime_above_safe == 0.0 && was_wants_keyboard && !self.wants_software_keyboard() {
                 self.restore_software_keyboard();
+                self.window.request_frame_now();
             }
         }
     }
@@ -754,7 +755,13 @@ impl IosEditorRuntime {
     pub(crate) fn restore_software_keyboard(&mut self) {
         let view = self.view();
         let _ = self.app.update(|cx| {
-            let _ = view.update(cx, |v, _, _| v.restore_software_keyboard_on_focus());
+            let _ = view.update(cx, |v, _, cx| {
+                let was_wants_keyboard = v.wants_software_keyboard();
+                v.restore_software_keyboard_on_focus();
+                if !was_wants_keyboard && v.wants_software_keyboard() {
+                    cx.notify();
+                }
+            });
         });
     }
 }
@@ -1088,5 +1095,156 @@ mod tests {
         rt.insert_text(&zy);
         let focused_text = String::from_utf16_lossy(&rt.utf16_text());
         assert_eq!(focused_text, "ZY");
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn ios_editor_runtime_transient_zero_insets_restores_toolbar_and_scene() {
+        let mut rt =
+            IosEditorRuntime::new(390.0, 844.0, 3.0, FormFactor::Phone, false).expect("runtime");
+        let _ = rt.render_frame(1.0);
+        let _ = rt.app.update(|cx| {
+            let _ = rt.view().update(cx, |view, window, cx| {
+                view.focus_first_text_block(window, cx);
+            });
+        });
+        let _ = rt.render_frame(1.1);
+
+        let toolbar_visible = |rt: &mut IosEditorRuntime| -> bool {
+            rt.app
+                .update(|cx| rt.view().read_with(cx, |v, _| v.keyboard_toolbar_visible()))
+                .unwrap_or(false)
+        };
+        let has_docked_toolbar_quad = |rt: &mut IosEditorRuntime| -> bool {
+            rt.app.update(|cx| {
+                cx.update_window(rt.root.window(), |_, window, _| {
+                    window.rendered_scene().quads.iter().any(|q| {
+                        let y = q.bounds.origin.y.as_f32();
+                        let h = q.bounds.size.height.as_f32();
+                        let w = q.bounds.size.width.as_f32();
+                        y >= (844.0 - 64.0) * 3.0 && h <= 56.0 * 3.0 && w >= 200.0 * 3.0
+                    })
+                })
+                .unwrap_or(false)
+            })
+        };
+
+        assert!(rt.wants_software_keyboard());
+        assert!(toolbar_visible(&mut rt));
+        assert!(has_docked_toolbar_quad(&mut rt));
+
+        // Keyboard rises to 300pt.
+        rt.set_insets(AffineWindowInsets {
+            safe_top: 59.0,
+            safe_right: 0.0,
+            safe_bottom: 34.0,
+            safe_left: 0.0,
+            ime_bottom: 300.0,
+        });
+        assert!(rt.wants_software_keyboard());
+        assert!(toolbar_visible(&mut rt));
+        assert!(!rt.is_dirty());
+
+        // Transient 300 -> 0 while editor still wants keyboard: must restore toolbar
+        // visibility and rendered frame immediately before returning.
+        rt.set_insets(AffineWindowInsets {
+            safe_top: 59.0,
+            safe_right: 0.0,
+            safe_bottom: 34.0,
+            safe_left: 0.0,
+            ime_bottom: 0.0,
+        });
+        assert!(rt.wants_software_keyboard());
+        assert!(
+            toolbar_visible(&mut rt),
+            "transient ime_bottom -> 0 must keep keyboard_toolbar_visible() true"
+        );
+        assert!(
+            has_docked_toolbar_quad(&mut rt),
+            "rendered scene must contain the docked keyboard toolbar immediately after set_insets"
+        );
+        assert!(!rt.is_dirty());
+
+        // Pure safe_top change while ime_bottom stays 0.0 must render at most one frame
+        // and keep keyboard toolbar state untouched.
+        let frame_count = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let orig_cb = rt
+            .window
+            .state
+            .borrow_mut()
+            .request_frame
+            .take()
+            .expect("request_frame callback");
+        let counter = std::rc::Rc::clone(&frame_count);
+        let wrapped: Box<dyn FnMut(ui::RequestFrameOptions)> = Box::new({
+            let mut cb = orig_cb;
+            move |opts| {
+                counter.set(counter.get() + 1);
+                cb(opts);
+            }
+        });
+        rt.window.state.borrow_mut().request_frame = Some(wrapped);
+        rt.set_insets(AffineWindowInsets {
+            safe_top: 47.0,
+            safe_right: 0.0,
+            safe_bottom: 34.0,
+            safe_left: 0.0,
+            ime_bottom: 0.0,
+        });
+        assert!(
+            frame_count.get() <= 1,
+            "pure safe_top change at ime_bottom == 0 must render at most one frame"
+        );
+        assert!(rt.wants_software_keyboard());
+        assert!(toolbar_visible(&mut rt));
+        assert!(has_docked_toolbar_quad(&mut rt));
+        assert!(!rt.is_dirty());
+
+        // Explicit toolbar dismiss before 300 -> 0 must stay dismissed, and
+        // restore_software_keyboard() must wake and redraw once on demand.
+        rt.set_insets(AffineWindowInsets {
+            safe_top: 59.0,
+            safe_right: 0.0,
+            safe_bottom: 34.0,
+            safe_left: 0.0,
+            ime_bottom: 300.0,
+        });
+        let _ = rt.app.update(|cx| {
+            let _ = rt.view().update(cx, |v, _, cx| {
+                v.set_software_keyboard_visible(false, cx);
+            });
+        });
+        assert!(!rt.wants_software_keyboard());
+        assert!(!toolbar_visible(&mut rt));
+        rt.set_insets(AffineWindowInsets {
+            safe_top: 59.0,
+            safe_right: 0.0,
+            safe_bottom: 34.0,
+            safe_left: 0.0,
+            ime_bottom: 0.0,
+        });
+        assert!(!rt.wants_software_keyboard());
+        assert!(!toolbar_visible(&mut rt));
+        assert!(!has_docked_toolbar_quad(&mut rt));
+
+        let woke = std::rc::Rc::new(std::cell::Cell::new(false));
+        let woke_obs = std::rc::Rc::clone(&woke);
+        rt.set_frame_wake_observer(Some(std::rc::Rc::new(move || {
+            woke_obs.set(true);
+        })));
+        rt.restore_software_keyboard();
+        assert!(rt.wants_software_keyboard());
+        assert!(
+            woke.get(),
+            "restore_software_keyboard must wake frame observer"
+        );
+        assert!(
+            rt.is_dirty(),
+            "restore_software_keyboard must mark frame dirty"
+        );
+        assert_ne!(rt.render_frame(2.1), 0);
+        assert!(toolbar_visible(&mut rt));
+        assert!(has_docked_toolbar_quad(&mut rt));
+        assert!(!rt.is_dirty());
     }
 }
