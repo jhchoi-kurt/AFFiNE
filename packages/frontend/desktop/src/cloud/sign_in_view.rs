@@ -22,8 +22,8 @@ use super::{
 use crate::{
     DesktopFlexExt, DesktopShellView,
     i18n::{
-        SignInStrings, extract_password_link_label, format_code_hint, format_resend_in,
-        localize_server_error, localize_sign_in_error, sign_in,
+        SignInStrings, extract_password_link_label, format_code_hint, format_magic_link_hint,
+        format_resend_in, localize_server_error, localize_sign_in_error, sign_in,
     },
 };
 
@@ -37,44 +37,49 @@ enum Field {
 
 struct FieldSpec {
     id: &'static str,
-    label_snapshot: &'static str,
+    label_snapshot: ui::SnapshotId,
     submit_id: &'static str,
+    submit_snapshot: ui::SnapshotId,
     label: &'static str,
     placeholder: &'static str,
     submit_label: &'static str,
 }
 
 impl Field {
-    const fn spec(self, s: &'static SignInStrings) -> FieldSpec {
+    fn spec(self, s: &'static SignInStrings) -> FieldSpec {
         match self {
             Self::Email => FieldSpec {
                 id: "desktop.shell.cloud_email",
-                label_snapshot: "desktop.shell.cloud_email.label",
+                label_snapshot: ui::snap_id!("desktop.shell.cloud_email.label"),
                 submit_id: "Continue with email",
+                submit_snapshot: ui::snap_id!("Continue with email"),
                 label: s.email_label,
                 placeholder: s.email_placeholder,
                 submit_label: s.email_continue,
             },
             Self::Password => FieldSpec {
                 id: "desktop.shell.cloud_password",
-                label_snapshot: "desktop.shell.cloud_password.label",
+                label_snapshot: ui::snap_id!("desktop.shell.cloud_password.label"),
                 submit_id: "Sign in",
+                submit_snapshot: ui::snap_id!("Sign in"),
                 label: s.password_label,
                 placeholder: s.password_label,
                 submit_label: s.sign_in_title,
             },
             Self::Code => FieldSpec {
                 id: "desktop.shell.cloud_code",
-                label_snapshot: "desktop.shell.cloud_code.label",
+                label_snapshot: ui::snap_id!("desktop.shell.cloud_code.label"),
                 submit_id: "Verify code",
+                submit_snapshot: ui::snap_id!("Verify code"),
                 label: s.code_label,
                 placeholder: s.code_label,
                 submit_label: s.code_continue,
             },
             Self::Server => FieldSpec {
                 id: "desktop.shell.cloud_origin",
-                label_snapshot: "desktop.shell.cloud_origin.label",
+                label_snapshot: ui::snap_id!("desktop.shell.cloud_origin.label"),
                 submit_id: "Add server",
+                submit_snapshot: ui::snap_id!("Add server"),
                 label: s.server_url_label,
                 placeholder: "https://your-server.com",
                 submit_label: s.server_connect,
@@ -175,7 +180,8 @@ impl CloudModal {
                         };
                         let provider = provider.to_owned();
                         ctx.action(
-                            format!("desktop.shell.cloud_oauth.{index}"),
+                            ("desktop.shell.cloud_oauth", index),
+                            ui::snap_id!("desktop.shell.cloud_oauth.{index}"),
                             format!("Continue with {name}"),
                             icon,
                             style,
@@ -189,7 +195,8 @@ impl CloudModal {
                 let has_oauth = !buttons.is_empty();
                 let oauth_group =
                     has_oauth.then(|| div().flex().flex_col().gap(px(12.0)).children(buttons));
-                let divider = has_oauth.then(|| or_divider("desktop.shell.cloud_or", tokens));
+                let divider =
+                    has_oauth.then(|| or_divider(ui::snap_id!("desktop.shell.cloud_or"), tokens));
                 let extra = (!hosted).then(|| {
                     let server_picks = servers.iter().enumerate().filter_map(|(index, entry)| {
                         let other = CanonicalOrigin::parse(&entry.base_url).ok()?;
@@ -202,7 +209,8 @@ impl CloudModal {
                             "AFFiNE Cloud".to_owned()
                         };
                         Some(ctx.link_blue(
-                            format!("desktop.shell.cloud_server_pick.{index}"),
+                            ("desktop.shell.cloud_server_pick", index),
+                            ui::snap_id!("desktop.shell.cloud_server_pick.{index}"),
                             label,
                             None,
                             disabled,
@@ -221,6 +229,7 @@ impl CloudModal {
                         .children(native.then(|| {
                             ctx.link_blue(
                                 "desktop.shell.cloud_add_server",
+                                ui::snap_id!("desktop.shell.cloud_add_server"),
                                 s.add_server,
                                 Some(icons::PUBLISH),
                                 disabled,
@@ -229,7 +238,10 @@ impl CloudModal {
                         }))
                         .children((!native).then(|| {
                             div()
-                                .snapshot("desktop.shell.cloud_skip_hint", Some(MODAL_ID))
+                                .snapshot(
+                                    ui::snap_id!("desktop.shell.cloud_skip_hint"),
+                                    Some(MODAL_ID),
+                                )
                                 .snapshot_text(s.skip_hint)
                                 .text_size(px(12.0))
                                 .line_height(px(20.0))
@@ -239,6 +251,7 @@ impl CloudModal {
                         }))
                         .child(ctx.link_blue(
                             "desktop.shell.cloud_continue_local",
+                            ui::snap_id!("desktop.shell.cloud_continue_local"),
                             s.continue_local,
                             Some(icons::LOCAL_WORKSPACE),
                             false,
@@ -249,7 +262,10 @@ impl CloudModal {
                         .flex_col()
                         .gap(px(12.0))
                         .child(legal_links_view(s, tokens, window, app))
-                        .child(or_divider("desktop.shell.cloud_skip_divider", tokens))
+                        .child(or_divider(
+                            ui::snap_id!("desktop.shell.cloud_skip_divider"),
+                            tokens,
+                        ))
                         .child(skip_section)
                 });
                 div()
@@ -280,6 +296,7 @@ impl CloudModal {
                             .gap(px(4.0))
                             .child(ctx.link(
                                 "desktop.shell.cloud_forgot_password",
+                                ui::snap_id!("desktop.shell.cloud_forgot_password"),
                                 s.forgot_password,
                                 None,
                                 disabled,
@@ -288,6 +305,7 @@ impl CloudModal {
                             .children((!hosted).then(|| {
                                 ctx.link(
                                     "desktop.shell.cloud_send_link",
+                                    ui::snap_id!("desktop.shell.cloud_send_link"),
                                     s.magic_link_sign_in,
                                     None,
                                     disabled,
@@ -308,6 +326,7 @@ impl CloudModal {
                 .children(methods.contains(&LoginMethod::Password).then(|| {
                     ctx.link(
                         "desktop.shell.cloud_use_password",
+                        ui::snap_id!("desktop.shell.cloud_use_password"),
                         extract_password_link_label(s.code_password_link),
                         None,
                         disabled,
@@ -321,20 +340,20 @@ impl CloudModal {
                 ..
             } => form_stack()
                 .child(note(
-                    format!("Open the sign-in link sent to {email}."),
+                    format_magic_link_hint(s.magic_link_hint, &email),
                     palette,
                 ))
                 .children(error.map(|error| ctx.error(error)))
                 .child(self.resend(true, resend_at_ms, now_ms, disabled, s, ctx))
                 .into_any_element(),
             SignInStep::WaitingOAuth { .. } => form_stack()
-                .child(note("Continue sign-in in your browser.", palette))
+                .child(note(s.oauth_waiting_hint, palette))
                 .children(error.map(|error| ctx.error(error)))
                 .into_any_element(),
             SignInStep::SolvingCaptcha { .. } => form_stack()
                 .id("desktop.shell.captcha")
-                .snapshot("desktop.shell.captcha", Some(MODAL_ID))
-                .child(note("Complete the security check to continue.", palette))
+                .snapshot(ui::snap_id!("desktop.shell.captcha"), Some(MODAL_ID))
+                .child(note(s.captcha_required_hint, palette))
                 .children(error.map(|error| ctx.error(error)))
                 .into_any_element(),
             SignInStep::Authenticated => note(s.signed_in, palette).into_any_element(),
@@ -343,9 +362,7 @@ impl CloudModal {
             .flex_1()
             .gap(px(16.0))
             .child(content)
-            .children(
-                (!available).then(|| note("Cloud sign-in is unavailable in this host.", palette)),
-            )
+            .children((!available).then(|| note(s.cloud_unavailable_hint, palette)))
             .children(can_go_back.then(|| div().flex_1()))
             .children(can_go_back.then(|| {
                 div().pt(px(8.0)).flex().justify_center().child(self.back(
@@ -423,6 +440,7 @@ impl CloudModal {
     ) -> Stateful<Div> {
         ctx.link(
             "desktop.shell.cloud_back",
+            ui::snap_id!("desktop.shell.cloud_back"),
             s.back,
             Some(icons::ARROW_LEFT_SMALL),
             disabled,
@@ -454,6 +472,7 @@ impl CloudModal {
         };
         ctx.link(
             "desktop.shell.cloud_resend",
+            ui::snap_id!("desktop.shell.cloud_resend"),
             text,
             None,
             disabled || seconds > 0,
@@ -486,6 +505,7 @@ impl CloudModal {
             id,
             label_snapshot,
             submit_id,
+            submit_snapshot,
             label,
             placeholder,
             submit_label,
@@ -558,6 +578,7 @@ impl CloudModal {
         let button = ctx
             .button(
                 submit_id,
+                submit_snapshot,
                 submit_label,
                 None,
                 if is_email {
@@ -758,5 +779,72 @@ impl DesktopShellView {
             },
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::super::sign_in_style::SignInTokens;
+    use ui::ElementId;
+    use ui_tokens::ThemeMode;
+
+    #[test]
+    fn sign_in_interactive_element_ids_are_unique() {
+        let mut ids: HashSet<ElementId> = HashSet::new();
+        for index in 0..4usize {
+            assert!(ids.insert(("desktop.shell.cloud_oauth", index).into()));
+            assert!(ids.insert(("desktop.shell.cloud_server_pick", index).into()));
+            assert!(ids.insert(("desktop.shell.cloud_candidate", index).into()));
+        }
+        for static_id in [
+            "Continue with email",
+            "Sign in",
+            "Verify code",
+            "Add server",
+            "desktop.shell.cloud_dialog",
+            "desktop.shell.cloud_close",
+            "desktop.shell.cloud_backdrop",
+            "desktop.shell.cloud_add_server",
+            "desktop.shell.cloud_continue_local",
+            "desktop.shell.cloud_forgot_password",
+            "desktop.shell.cloud_send_link",
+            "desktop.shell.cloud_use_password",
+            "desktop.shell.cloud_back",
+            "desktop.shell.cloud_resend",
+            "desktop.shell.cloud_password_visibility",
+            "desktop.shell.cloud_terms",
+            "desktop.shell.cloud_privacy",
+            "desktop.shell.captcha",
+            "desktop.shell.cloud_wait",
+            "desktop.shell.cloud_copy",
+            "desktop.shell.cloud_discard",
+            "desktop.shell.cloud_enable",
+            "desktop.shell.cloud_cancel_move",
+        ] {
+            assert!(ids.insert(static_id.into()), "duplicate id: {static_id}");
+        }
+        for revision in 0..3u64 {
+            for field in [
+                "desktop.shell.cloud_email",
+                "desktop.shell.cloud_password",
+                "desktop.shell.cloud_code",
+                "desktop.shell.cloud_origin",
+                "desktop.shell.cloud_scroll",
+            ] {
+                assert!(ids.insert((field, revision).into()));
+            }
+        }
+    }
+
+    #[test]
+    fn sign_in_tokens_resolve_from_theme_tokens_across_light_and_dark() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let tokens = SignInTokens::for_theme(mode);
+            assert_ne!(tokens.signin_hover_bg, tokens.signin_bg, "{mode:?}");
+            assert!(tokens.signin_border.a > 0.0, "{mode:?}");
+            assert!(tokens.primary_fg.a > 0.99, "{mode:?}");
+        }
     }
 }

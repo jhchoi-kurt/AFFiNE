@@ -34,6 +34,17 @@ pub(super) static IT: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Casella di controllo",
     prop_date: "Data",
     locked: "Bloccato",
+    bi_directional_links: "Collegamenti bidirezionali",
+    footer_show: "Mostra",
+    footer_hide: "Nascondi",
+    backlinks: "Collegamenti di ritorno",
+    outgoing_links: "Link in uscita",
+    no_backlinks: "Nessun collegamento di ritorno",
+    no_outgoing_links: "Nessun link in uscita",
+    untitled: "Senza titolo",
+    copied_link_toast: "Link copiato negli appunti",
+    sync_reset_toast: "Stato di sincronizzazione reimpostato",
+    workspace_move_complete_toast: "Lo spazio di lavoro è ora su AFFiNE Cloud",
 };
 
 pub(super) static CA: PageHeaderStrings = PageHeaderStrings {
@@ -68,6 +79,17 @@ pub(super) static CA: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Casella de verificació",
     prop_date: "Data",
     locked: "Bloquejat",
+    bi_directional_links: "Enllaços bidireccionals",
+    footer_show: "Mostrar",
+    footer_hide: "Ocultar",
+    backlinks: "Enllaços entrants",
+    outgoing_links: "Enllaços sortints",
+    no_backlinks: "Sense enllaços entrants",
+    no_outgoing_links: "Sense enllaços sortints",
+    untitled: "Sense títol",
+    copied_link_toast: "S'ha copiat l'enllaç al porta-retalls",
+    sync_reset_toast: "Estat de sincronització restablert",
+    workspace_move_complete_toast: "L'espai de treball ara és a AFFiNE Cloud",
 };
 
 pub(super) static DA: PageHeaderStrings = PageHeaderStrings {
@@ -102,6 +124,17 @@ pub(super) static DA: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Afkrydsningsfelt",
     prop_date: "Dato",
     locked: "Låst",
+    bi_directional_links: "Tovejslinks",
+    footer_show: "Vis",
+    footer_hide: "Skjul",
+    backlinks: "Tilbagelinks",
+    outgoing_links: "Udgående links",
+    no_backlinks: "Ingen tilbagelinks",
+    no_outgoing_links: "Ingen udgående links",
+    untitled: "Unavnet",
+    copied_link_toast: "Link kopieret til udklipsholder",
+    sync_reset_toast: "Synkroniseringsstatus nulstillet",
+    workspace_move_complete_toast: "Arbejdsområdet er nu på AFFiNE Cloud",
 };
 
 pub(super) static NB_NO: PageHeaderStrings = PageHeaderStrings {
@@ -136,6 +169,17 @@ pub(super) static NB_NO: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Avmerkingsboks",
     prop_date: "Dato",
     locked: "Låst",
+    bi_directional_links: "Toveis lenker",
+    footer_show: "Vis",
+    footer_hide: "Skjul",
+    backlinks: "Tilbakelenker",
+    outgoing_links: "Utgående lenker",
+    no_backlinks: "Ingen tilbakelenker",
+    no_outgoing_links: "Ingen utgående lenker",
+    untitled: "Uten navn",
+    copied_link_toast: "Kopiert link til utklippstavle",
+    sync_reset_toast: "Synkroniseringsstatus tilbakestilt",
+    workspace_move_complete_toast: "Arbeidsområdet er nå på AFFiNE Cloud",
 };
 
 pub(super) static SV_SE: PageHeaderStrings = PageHeaderStrings {
@@ -170,6 +214,17 @@ pub(super) static SV_SE: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Kryssruta",
     prop_date: "Datum",
     locked: "Låst",
+    bi_directional_links: "Tvåvägslänkar",
+    footer_show: "Visa",
+    footer_hide: "Dölj",
+    backlinks: "Bakåtlänkar",
+    outgoing_links: "Utgående länkar",
+    no_backlinks: "Inga bakåtlänkar",
+    no_outgoing_links: "Inga utgående länkar",
+    untitled: "Utan titel",
+    copied_link_toast: "Länk kopierad till urklipp",
+    sync_reset_toast: "Synkroniseringsstatus återställd",
+    workspace_move_complete_toast: "Arbetsytan finns nu på AFFiNE Cloud",
 };
 
 pub(super) static AR: PageHeaderStrings = PageHeaderStrings {
@@ -204,6 +259,17 @@ pub(super) static AR: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "مربع اختيار",
     prop_date: "تاريخ",
     locked: "مقفل",
+    bi_directional_links: "روابط ثنائية الاتجاه",
+    footer_show: "إظهار",
+    footer_hide: "إخفاء",
+    backlinks: "روابط خلفية",
+    outgoing_links: "الروابط الصادرة",
+    no_backlinks: "لا توجد روابط خلفية",
+    no_outgoing_links: "لا توجد روابط صادرة",
+    untitled: "بدون عنوان",
+    copied_link_toast: "تم نسخ الرابط إلى الحافظة",
+    sync_reset_toast: "تمت إعادة تعيين حالة المزامنة",
+    workspace_move_complete_toast: "مساحة العمل الآن على AFFiNE Cloud",
 };
 
 pub(super) static FA: PageHeaderStrings = PageHeaderStrings {
@@ -238,6 +304,17 @@ pub(super) static FA: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "چک باکس",
     prop_date: "تاریخ",
     locked: "قفل شده",
+    bi_directional_links: "پیوندهای دوطرفه",
+    footer_show: "نمایش",
+    footer_hide: "پنهان کردن",
+    backlinks: "پیوندهای بازگشتی",
+    outgoing_links: "پیوندهای خروجی",
+    no_backlinks: "پیوند بازگشتی وجود ندارد",
+    no_outgoing_links: "پیوند خروجی وجود ندارد",
+    untitled: "بدون عنوان",
+    copied_link_toast: "لینک به کلیپ بورد کپی شد",
+    sync_reset_toast: "وضعیت همگام‌سازی بازنشانی شد",
+    workspace_move_complete_toast: "فضای کاری اکنون در AFFiNE Cloud است",
 };
 
 pub(super) static TR: PageHeaderStrings = PageHeaderStrings {
@@ -272,6 +349,17 @@ pub(super) static TR: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Onay kutusu",
     prop_date: "Tarih",
     locked: "Kilitli",
+    bi_directional_links: "Çift yönlü bağlantılar",
+    footer_show: "Göster",
+    footer_hide: "Gizle",
+    backlinks: "Geri bağlantılar",
+    outgoing_links: "Giden bağlantılar",
+    no_backlinks: "Geri bağlantı yok",
+    no_outgoing_links: "Giden bağlantı yok",
+    untitled: "Başlıksız",
+    copied_link_toast: "Bağlantı panoya kopyalandı",
+    sync_reset_toast: "Senkronizasyon durumu sıfırlandı",
+    workspace_move_complete_toast: "Çalışma alanı artık AFFiNE Cloud'da",
 };
 
 pub(super) static HI: PageHeaderStrings = PageHeaderStrings {
@@ -306,6 +394,17 @@ pub(super) static HI: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "चेकबॉक्स",
     prop_date: "तिथि",
     locked: "लॉक किया गया",
+    bi_directional_links: "द्विदिशीय लिंक",
+    footer_show: "दिखाएं",
+    footer_hide: "छिपाएं",
+    backlinks: "बैकलिंक्स",
+    outgoing_links: "आउटगोइंग लिंक",
+    no_backlinks: "कोई बैकलिंक नहीं",
+    no_outgoing_links: "कोई आउटगोइंग लिंक नहीं",
+    untitled: "शीर्षकहीन",
+    copied_link_toast: "लिंक क्लिपबोर्ड पर कॉपी किया गया",
+    sync_reset_toast: "सिंक स्थिति रीसेट हो गई",
+    workspace_move_complete_toast: "कार्यक्षेत्र अब AFFiNE Cloud पर है",
 };
 
 pub(super) static KK: PageHeaderStrings = PageHeaderStrings {
@@ -340,6 +439,17 @@ pub(super) static KK: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Жалауша (Checkbox)",
     prop_date: "Күні",
     locked: "Құлыпталған",
+    bi_directional_links: "Екіжақты сілтемелер",
+    footer_show: "Көрсет",
+    footer_hide: "Жасыр",
+    backlinks: "Кері сілтемелер",
+    outgoing_links: "Шығыс сілтемелер",
+    no_backlinks: "Кері сілтемелер жоқ",
+    no_outgoing_links: "Шығыс сілтемелер жоқ",
+    untitled: "Атаусыз",
+    copied_link_toast: "Сілтеме алмасу буферіне көшірілді",
+    sync_reset_toast: "Синхрондау күйі қалпына келтірілді",
+    workspace_move_complete_toast: "Жұмыс кеңістігі енді AFFiNE Cloud-та",
 };
 
 pub(super) static UR: PageHeaderStrings = PageHeaderStrings {
@@ -374,4 +484,15 @@ pub(super) static UR: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "چیک باکس",
     prop_date: "تاریخ",
     locked: "مقفل",
+    bi_directional_links: "دو طرفہ روابط",
+    footer_show: "دکھائیں",
+    footer_hide: "چھپائیں",
+    backlinks: "بیک لنکس",
+    outgoing_links: "آؤٹ گوئنگ لنکس",
+    no_backlinks: "کوئی بیک لنکس نہیں",
+    no_outgoing_links: "کوئی آؤٹ گوئنگ لنکس نہیں",
+    untitled: "بلا عنوان",
+    copied_link_toast: "لنک کلپ بورڈ پر کاپی ہو گیا ہے",
+    sync_reset_toast: "مطابقت پذیری کی حیثیت دوبارہ ترتیب دی گئی",
+    workspace_move_complete_toast: "ورک اسپیس اب AFFiNE کلاؤڈ پر ہے",
 };

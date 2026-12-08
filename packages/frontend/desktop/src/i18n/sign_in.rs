@@ -31,6 +31,10 @@ pub struct SignInStrings {
     pub sign_in_failed: &'static str,
     pub signed_in: &'static str,
     pub close: &'static str,
+    pub magic_link_hint: &'static str,
+    pub oauth_waiting_hint: &'static str,
+    pub captcha_required_hint: &'static str,
+    pub cloud_unavailable_hint: &'static str,
 }
 
 /// Split segments of `com.affine.auth.sign.message` around `<1>...</1>` and `<3>...</3>`.
@@ -141,6 +145,11 @@ pub fn format_code_hint(template: &str, email: &str) -> String {
     }
 }
 
+/// Format `magic_link_hint` with the target `email`.
+pub fn format_magic_link_hint(template: &str, email: &str) -> String {
+    template.replace("{{email}}", email)
+}
+
 /// Format `com.affine.auth.sign.auth.code.resend.hint` with the remaining cooldown `seconds`.
 pub fn format_resend_in(template: &str, seconds: i64) -> String {
     template.replace("{{second}}", &seconds.max(0).to_string())
@@ -221,6 +230,10 @@ mod tests {
                 s.sign_in_failed,
                 s.signed_in,
                 s.close,
+                s.magic_link_hint,
+                s.oauth_waiting_hint,
+                s.captcha_required_hint,
+                s.cloud_unavailable_hint,
             ] {
                 assert!(!field.is_empty(), "empty sign_in field for {code}");
             }
@@ -255,6 +268,36 @@ mod tests {
                 !resend.contains("{{second}}"),
                 "unreplaced resend tag for {code}"
             );
+
+            let magic = format_magic_link_hint(s.magic_link_hint, "lin@example.com");
+            assert!(
+                magic.contains("lin@example.com"),
+                "magic link hint missing email for {code}"
+            );
+            assert!(
+                !magic.contains("{{email}}"),
+                "unreplaced magic link email tag for {code}"
+            );
+
+            if code != "en" {
+                let en = sign_in("en");
+                assert_ne!(
+                    s.magic_link_hint, en.magic_link_hint,
+                    "{code}.magic_link_hint"
+                );
+                assert_ne!(
+                    s.oauth_waiting_hint, en.oauth_waiting_hint,
+                    "{code}.oauth_waiting_hint"
+                );
+                assert_ne!(
+                    s.captcha_required_hint, en.captcha_required_hint,
+                    "{code}.captcha_required_hint"
+                );
+                assert_ne!(
+                    s.cloud_unavailable_hint, en.cloud_unavailable_hint,
+                    "{code}.cloud_unavailable_hint"
+                );
+            }
         }
     }
 

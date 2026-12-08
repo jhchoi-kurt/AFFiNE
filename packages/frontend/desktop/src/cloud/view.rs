@@ -58,10 +58,8 @@ impl RenderOnce for CloudModal {
             } | CloudDialog::AddServer
         );
         if sign_in_modal {
-            let key = ui::ElementId::NamedInteger(
-                "desktop.shell.cloud_scroll".into(),
-                shell.cloud.dialog_revision,
-            );
+            let key: ui::ElementId =
+                ("desktop.shell.cloud_scroll", shell.cloud.dialog_revision).into();
             let scroll = window
                 .use_keyed_state(key, app, |_, _| SignInScroll::default())
                 .read(app)
@@ -168,7 +166,7 @@ impl RenderOnce for CloudModal {
             let close_shell = close_shell.clone();
             div()
                 .id(close_id)
-                .snapshot(close_id, Some(MODAL_ID))
+                .snapshot(ui::snap_id!("desktop.shell.cloud_close"), Some(MODAL_ID))
                 .snapshot_text(s.close)
                 .focus_visible(move |style| style.border_1().border_color(palette.accent))
                 .size(px(if sign_in_modal { 24.0 } else { 32.0 }))
@@ -196,7 +194,10 @@ impl RenderOnce for CloudModal {
         };
         let mut panel = div()
             .id(MODAL_ID)
-            .snapshot(MODAL_ID, Some("desktop.shell.root"))
+            .snapshot(
+                ui::snap_id!("desktop.shell.cloud_dialog"),
+                Some("desktop.shell.root"),
+            )
             .track_focus(&focus)
             .tab_group()
             .occlude()
@@ -250,7 +251,7 @@ impl RenderOnce for CloudModal {
                         .child(sign_in_logo(tokens))
                         .child(
                             div()
-                                .snapshot("desktop.shell.cloud_title", Some(MODAL_ID))
+                                .snapshot(ui::snap_id!("desktop.shell.cloud_title"), Some(MODAL_ID))
                                 .snapshot_text(title)
                                 .text_size(px(20.0))
                                 .line_height(px(28.0))
@@ -277,7 +278,7 @@ impl RenderOnce for CloudModal {
                 .gap(px(8.0))
                 .child(
                     div()
-                        .snapshot("desktop.shell.cloud_title", Some(MODAL_ID))
+                        .snapshot(ui::snap_id!("desktop.shell.cloud_title"), Some(MODAL_ID))
                         .snapshot_text(title)
                         .text_size(px(20.0))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -295,7 +296,7 @@ impl RenderOnce for CloudModal {
             .child(div().flex_1().flex().flex_col().child(body))
             .children(error.filter(|_| !sign_in_modal).map(|error| {
                 div()
-                    .snapshot("desktop.shell.cloud_error", Some(MODAL_ID))
+                    .snapshot(ui::snap_id!("desktop.shell.cloud_error"), Some(MODAL_ID))
                     .snapshot_text(error.clone())
                     .text_size(px(13.0))
                     .text_color(palette.danger)
@@ -491,6 +492,7 @@ impl CloudModal {
                 let scope = scope.clone();
                 body = body.child(self.action(
                     id,
+                    ui::snap_id!("{id}"),
                     label,
                     choice == SignOutChoice::WaitUntilSynced,
                     busy,
@@ -532,7 +534,8 @@ impl CloudModal {
             .enumerate()
             .map(|(index, id)| {
                 self.action(
-                    format!("desktop.shell.cloud_candidate.{index}"),
+                    ("desktop.shell.cloud_candidate", index),
+                    ui::snap_id!("desktop.shell.cloud_candidate.{index}"),
                     format!("Use workspace {id}"),
                     false,
                     busy || cancel_only,
@@ -550,6 +553,7 @@ impl CloudModal {
             .children((!cancel_only).then(|| {
                 self.action(
                     "desktop.shell.cloud_enable",
+                    ui::snap_id!("desktop.shell.cloud_enable"),
                     match phase {
                         None => "Enable AFFiNE Cloud",
                         Some(EnableCloudPhase::PendingConfirmation) => "Check again",
@@ -565,6 +569,7 @@ impl CloudModal {
             .children(phase.is_some().then(|| {
                 self.action(
                     "desktop.shell.cloud_cancel_move",
+                    ui::snap_id!("desktop.shell.cloud_cancel_move"),
                     "Cancel upload",
                     false,
                     busy,
@@ -575,9 +580,11 @@ impl CloudModal {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn action(
         &self,
-        id: impl Into<SharedString>,
+        id: impl Into<ui::ElementId>,
+        snapshot: ui::SnapshotId,
         title: impl Into<SharedString>,
         primary: bool,
         disabled: bool,
@@ -585,11 +592,14 @@ impl CloudModal {
         _app: &mut App,
     ) -> ui::Stateful<ui::Div> {
         let shell = self.shell.downgrade();
-        action_button(id, title, self.palette, primary, disabled).when(!disabled, |el| {
-            el.on_click(move |_, _, app| {
-                let _ = shell.update(app, |shell, cx| activate(shell, cx));
-            })
-        })
+        action_button_with(id.into(), snapshot, title, self.palette, primary, disabled).when(
+            !disabled,
+            |el| {
+                el.on_click(move |_, _, app| {
+                    let _ = shell.update(app, |shell, cx| activate(shell, cx));
+                })
+            },
+        )
     }
 }
 
@@ -608,9 +618,32 @@ pub(crate) fn action_button(
     disabled: bool,
 ) -> ui::Stateful<ui::Div> {
     let id = id.into();
+    action_button_with(
+        id.clone().into(),
+        ui::snap_id!("{id}"),
+        label,
+        palette,
+        primary,
+        disabled,
+    )
+}
+
+fn action_button_with(
+    id: ui::ElementId,
+    snapshot: ui::SnapshotId,
+    label: impl Into<SharedString>,
+    palette: DesktopPalette,
+    primary: bool,
+    disabled: bool,
+) -> ui::Stateful<ui::Div> {
+    let pure_white = crate::theme_color(
+        crate::theme_tokens_for(ui_tokens::ThemeMode::Light),
+        "--affine-v2-button-pureWhiteText",
+        ui_tokens::LIGHT_THEME.background_primary,
+    );
     div()
-        .id(id.clone())
-        .snapshot(id, None)
+        .id(id)
+        .snapshot(snapshot, None)
         .min_h(px(34.0))
         .px(px(10.0))
         .py(px(5.0))
@@ -627,7 +660,7 @@ pub(crate) fn action_button(
             palette.bg_elevated
         })
         .text_color(if primary {
-            ui::rgb(0xffffff).into()
+            pure_white
         } else {
             palette.text_primary
         })

@@ -30,6 +30,10 @@ pub(super) static IT: SignInStrings = SignInStrings {
     sign_in_failed: "Impossibile accedere",
     signed_in: "You have signed in to AFFiNE.",
     close: "Chiudi",
+    magic_link_hint: "Apri il link di accesso inviato a {{email}}.",
+    oauth_waiting_hint: "Continua l'accesso nel tuo browser.",
+    captcha_required_hint: "Completa la verifica di sicurezza per continuare.",
+    cloud_unavailable_hint: "L'accesso al cloud non è disponibile su questo host.",
 };
 
 pub(super) static CA: SignInStrings = SignInStrings {
@@ -60,6 +64,10 @@ pub(super) static CA: SignInStrings = SignInStrings {
     sign_in_failed: "No es pot iniciar sessió",
     signed_in: "You have signed in to AFFiNE.",
     close: "Tanca",
+    magic_link_hint: "Obriu l'enllaç d'inici de sessió enviat a {{email}}.",
+    oauth_waiting_hint: "Continueu l'inici de sessió al navegador.",
+    captcha_required_hint: "Completeu la comprovació de seguretat per continuar.",
+    cloud_unavailable_hint: "L'inici de sessió al núvol no està disponible en aquest amfitrió.",
 };
 
 pub(super) static DA: SignInStrings = SignInStrings {
@@ -90,6 +98,10 @@ pub(super) static DA: SignInStrings = SignInStrings {
     sign_in_failed: "Unable to sign in",
     signed_in: "You have signed in to AFFiNE.",
     close: "Close",
+    magic_link_hint: "Åbn login-linket sendt til {{email}}.",
+    oauth_waiting_hint: "Fortsæt login i din browser.",
+    captcha_required_hint: "Gennemfør sikkerhedstjekket for at fortsætte.",
+    cloud_unavailable_hint: "Cloud-login er ikke tilgængeligt på denne vært.",
 };
 
 pub(super) static NB_NO: SignInStrings = SignInStrings {
@@ -120,6 +132,10 @@ pub(super) static NB_NO: SignInStrings = SignInStrings {
     sign_in_failed: "Kan ikke logge inn",
     signed_in: "You have signed in to AFFiNE.",
     close: "Close",
+    magic_link_hint: "Åpne innloggingslenken sendt til {{email}}.",
+    oauth_waiting_hint: "Fortsett innloggingen i nettleseren din.",
+    captcha_required_hint: "Fullfør sikkerhetskontrollen for å fortsette.",
+    cloud_unavailable_hint: "Skyinnlogging er ikke tilgjengelig på denne verten.",
 };
 
 pub(super) static SV_SE: SignInStrings = SignInStrings {
@@ -150,6 +166,10 @@ pub(super) static SV_SE: SignInStrings = SignInStrings {
     sign_in_failed: "Det gick inte att logga in",
     signed_in: "You have signed in to AFFiNE.",
     close: "Stäng",
+    magic_link_hint: "Öppna inloggningslänken som skickades till {{email}}.",
+    oauth_waiting_hint: "Fortsätt inloggningen i din webbläsare.",
+    captcha_required_hint: "Slutför säkerhetskontrollen för att fortsätta.",
+    cloud_unavailable_hint: "Molninloggning är inte tillgänglig på den här värden.",
 };
 
 pub(super) static AR: SignInStrings = SignInStrings {
@@ -180,6 +200,10 @@ pub(super) static AR: SignInStrings = SignInStrings {
     sign_in_failed: "تعذر تسجيل الدخول",
     signed_in: "You have signed in to AFFiNE.",
     close: "إغلاق",
+    magic_link_hint: "افتح رابط تسجيل الدخول المرسل إلى {{email}}.",
+    oauth_waiting_hint: "تابع تسجيل الدخول في متصفحك.",
+    captcha_required_hint: "أكمل التحقق الأمني للمتابعة.",
+    cloud_unavailable_hint: "تسجيل الدخول السحابي غير متاح على هذا المضيف.",
 };
 
 pub(super) static FA: SignInStrings = SignInStrings {
@@ -210,6 +234,10 @@ pub(super) static FA: SignInStrings = SignInStrings {
     sign_in_failed: "عدم توانایی در ورود",
     signed_in: "You have signed in to AFFiNE.",
     close: "بستن",
+    magic_link_hint: "لینک ورود ارسال‌شده به {{email}} را باز کنید.",
+    oauth_waiting_hint: "ورود را در مرورگر خود ادامه دهید.",
+    captcha_required_hint: "برای ادامه، بررسی امنیتی را تکمیل کنید.",
+    cloud_unavailable_hint: "ورود ابری در این میزبان در دسترس نیست.",
 };
 
 pub(super) static TR: SignInStrings = SignInStrings {
@@ -240,6 +268,10 @@ pub(super) static TR: SignInStrings = SignInStrings {
     sign_in_failed: "Oturum açılamıyor",
     signed_in: "AFFiNE'e giriş yaptınız.",
     close: "Kapat",
+    magic_link_hint: "{{email}} adresine gönderilen oturum açma bağlantısını açın.",
+    oauth_waiting_hint: "Oturum açmaya tarayıcınızda devam edin.",
+    captcha_required_hint: "Devam etmek için güvenlik doğrulamasını tamamlayın.",
+    cloud_unavailable_hint: "Bulut oturum açma bu ana bilgisayarda kullanılamıyor.",
 };
 
 pub(super) static HI: SignInStrings = SignInStrings {
@@ -270,6 +302,10 @@ pub(super) static HI: SignInStrings = SignInStrings {
     sign_in_failed: "साइन इन नहीं हो सका",
     signed_in: "आप AFFiNE में साइन इन हो गए हैं।",
     close: "Close",
+    magic_link_hint: "{{email}} पर भेजा गया साइन-इन लिंक खोलें।",
+    oauth_waiting_hint: "अपने ब्राउज़र में साइन इन जारी रखें।",
+    captcha_required_hint: "जारी रखने के लिए सुरक्षा जांच पूरी करें।",
+    cloud_unavailable_hint: "इस होस्ट में क्लाउड साइन-इन उपलब्ध नहीं है।",
 };
 
 pub(super) static KK: SignInStrings = SignInStrings {
@@ -300,6 +336,10 @@ pub(super) static KK: SignInStrings = SignInStrings {
     sign_in_failed: "Жүйеге кіру сәтсіз аяқталды",
     signed_in: "You have signed in to AFFiNE.",
     close: "Жап",
+    magic_link_hint: "{{email}} поштасына жіберілген кіру сілтемесін ашыңыз.",
+    oauth_waiting_hint: "Жүйеге кіруді браузерде жалғастырыңыз.",
+    captcha_required_hint: "Жалғастыру үшін қауіпсіздік тексеруінен өтіңіз.",
+    cloud_unavailable_hint: "Бұл хостта бұлттық кіру қолжетімсіз.",
 };
 
 pub(super) static UR: SignInStrings = SignInStrings {
@@ -330,4 +370,8 @@ pub(super) static UR: SignInStrings = SignInStrings {
     sign_in_failed: "سائن ان کرنے سے قاصر",
     signed_in: "You have signed in to AFFiNE.",
     close: "بند",
+    magic_link_hint: "{{email}} پر بھیجا گیا سائن ان لنک کھولیں۔",
+    oauth_waiting_hint: "اپنے براؤزر میں سائن ان جاری رکھیں۔",
+    captcha_required_hint: "جاری رکھنے کے لیے سیکیورٹی چیک مکمل کریں۔",
+    cloud_unavailable_hint: "اس میزبان میں کلاؤڈ سائن ان دستیاب نہیں ہے۔",
 };

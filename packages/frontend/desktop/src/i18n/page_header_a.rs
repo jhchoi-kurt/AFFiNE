@@ -34,6 +34,17 @@ pub(super) static EN: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Checkbox",
     prop_date: "Date",
     locked: "Locked",
+    bi_directional_links: "Bi-Directional Links",
+    footer_show: "Show",
+    footer_hide: "Hide",
+    backlinks: "Backlinks",
+    outgoing_links: "Outgoing links",
+    no_backlinks: "No backlinks",
+    no_outgoing_links: "No outgoing links",
+    untitled: "Untitled",
+    copied_link_toast: "Copied link to clipboard",
+    sync_reset_toast: "Sync status reset",
+    workspace_move_complete_toast: "Workspace is now on AFFiNE Cloud",
 };
 
 pub(super) static ZH_HANS: PageHeaderStrings = PageHeaderStrings {
@@ -68,6 +79,17 @@ pub(super) static ZH_HANS: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "复选框",
     prop_date: "日期",
     locked: "已锁定",
+    bi_directional_links: "双向链接",
+    footer_show: "展示",
+    footer_hide: "隐藏",
+    backlinks: "反向链接",
+    outgoing_links: "外链",
+    no_backlinks: "暂无反向链接",
+    no_outgoing_links: "暂无外链",
+    untitled: "未命名",
+    copied_link_toast: "复制链接到剪贴板",
+    sync_reset_toast: "同步状态已重置",
+    workspace_move_complete_toast: "工作区已迁移至 AFFiNE Cloud",
 };
 
 pub(super) static ZH_HANT: PageHeaderStrings = PageHeaderStrings {
@@ -102,6 +124,17 @@ pub(super) static ZH_HANT: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "複選框",
     prop_date: "日期",
     locked: "已鎖定",
+    bi_directional_links: "雙向連結",
+    footer_show: "展示",
+    footer_hide: "隱藏",
+    backlinks: "反向連結",
+    outgoing_links: "外鏈",
+    no_backlinks: "暫無反向連結",
+    no_outgoing_links: "暫無外鏈",
+    untitled: "未命名",
+    copied_link_toast: "複製連結到剪貼簿",
+    sync_reset_toast: "同步狀態已重設",
+    workspace_move_complete_toast: "工作區已遷移至 AFFiNE Cloud",
 };
 
 pub(super) static JA: PageHeaderStrings = PageHeaderStrings {
@@ -136,6 +169,17 @@ pub(super) static JA: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "チェックボックス",
     prop_date: "日付",
     locked: "ロック済み",
+    bi_directional_links: "双方向リンク",
+    footer_show: "表示",
+    footer_hide: "非表示",
+    backlinks: "バックリンク",
+    outgoing_links: "発信リンク",
+    no_backlinks: "バックリンクはありません",
+    no_outgoing_links: "発信リンクはありません",
+    untitled: "無題",
+    copied_link_toast: "リンクをクリップボードにコピーしました",
+    sync_reset_toast: "同期ステータスをリセットしました",
+    workspace_move_complete_toast: "ワークスペースが AFFiNE Cloud に移行されました",
 };
 
 pub(super) static KO: PageHeaderStrings = PageHeaderStrings {
@@ -170,6 +214,17 @@ pub(super) static KO: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "체크박스",
     prop_date: "날짜",
     locked: "잠김",
+    bi_directional_links: "양방향 링크",
+    footer_show: "표시",
+    footer_hide: "숨기기",
+    backlinks: "역링크",
+    outgoing_links: "나가는 링크",
+    no_backlinks: "역링크 없음",
+    no_outgoing_links: "나가는 링크 없음",
+    untitled: "제목 없음",
+    copied_link_toast: "링크가 클립보드에 복사되었습니다",
+    sync_reset_toast: "동기화 상태가 재설정되었습니다",
+    workspace_move_complete_toast: "워크스페이스가 이제 AFFiNE 클라우드에 있습니다",
 };
 
 pub(super) static DE: PageHeaderStrings = PageHeaderStrings {
@@ -204,6 +259,17 @@ pub(super) static DE: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Kontrollkästchen",
     prop_date: "Datum",
     locked: "Gesperrt",
+    bi_directional_links: "Bidirektionale Links",
+    footer_show: "Anzeigen",
+    footer_hide: "Verbergen",
+    backlinks: "Rückverweise",
+    outgoing_links: "Ausgehende Links",
+    no_backlinks: "Keine Rückverweise",
+    no_outgoing_links: "Keine ausgehenden Links",
+    untitled: "Unbenannt",
+    copied_link_toast: "Link in die Zwischenablage kopiert",
+    sync_reset_toast: "Synchronisierungsstatus zurückgesetzt",
+    workspace_move_complete_toast: "Der Workspace ist jetzt in AFFiNE Cloud",
 };
 
 pub(super) static FR: PageHeaderStrings = PageHeaderStrings {
@@ -238,6 +304,17 @@ pub(super) static FR: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Case à cocher",
     prop_date: "Date",
     locked: "Verrouillé",
+    bi_directional_links: "Liens bidirectionnels",
+    footer_show: "Afficher",
+    footer_hide: "Cacher",
+    backlinks: "Liens qui redirigent vers cette page",
+    outgoing_links: "Liens sortants",
+    no_backlinks: "Aucun lien entrant",
+    no_outgoing_links: "Aucun lien sortant",
+    untitled: "Sans titre",
+    copied_link_toast: "Lien copié dans le presse-papier",
+    sync_reset_toast: "Statut de synchronisation réinitialisé",
+    workspace_move_complete_toast: "L'espace de travail est maintenant sur AFFiNE Cloud",
 };
 
 pub(super) static ES: PageHeaderStrings = PageHeaderStrings {
@@ -272,6 +349,17 @@ pub(super) static ES: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Casilla de verificación",
     prop_date: "Fecha",
     locked: "Bloqueado",
+    bi_directional_links: "Enlaces bidireccionales",
+    footer_show: "Mostrar",
+    footer_hide: "Ocultar",
+    backlinks: "Enlaces entrantes",
+    outgoing_links: "Enlaces salientes",
+    no_backlinks: "Sin enlaces entrantes",
+    no_outgoing_links: "Sin enlaces salientes",
+    untitled: "Sin título",
+    copied_link_toast: "Enlace copiado al portapapeles",
+    sync_reset_toast: "Estado de sincronización restablecido",
+    workspace_move_complete_toast: "El espacio de trabajo ahora está en AFFiNE Cloud",
 };
 
 pub(super) static PT_BR: PageHeaderStrings = PageHeaderStrings {
@@ -306,6 +394,17 @@ pub(super) static PT_BR: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Caixa de seleção",
     prop_date: "Data",
     locked: "Bloqueado",
+    bi_directional_links: "Links bidirecionais",
+    footer_show: "Mostrar",
+    footer_hide: "Ocultar",
+    backlinks: "Links de retorno",
+    outgoing_links: "Links de saída",
+    no_backlinks: "Sem links de retorno",
+    no_outgoing_links: "Sem links de saída",
+    untitled: "Sem título",
+    copied_link_toast: "Link copiado para a área de transferência",
+    sync_reset_toast: "Status de sincronização redefinido",
+    workspace_move_complete_toast: "O workspace agora está no AFFiNE Cloud",
 };
 
 pub(super) static RU: PageHeaderStrings = PageHeaderStrings {
@@ -340,6 +439,17 @@ pub(super) static RU: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Флажок",
     prop_date: "Дата",
     locked: "Заблокировано",
+    bi_directional_links: "Двунаправленные ссылки",
+    footer_show: "Показать",
+    footer_hide: "Скрыть",
+    backlinks: "Обратные ссылки",
+    outgoing_links: "Исходящие ссылки",
+    no_backlinks: "Нет обратных ссылок",
+    no_outgoing_links: "Нет исходящих ссылок",
+    untitled: "Без названия",
+    copied_link_toast: "Ссылка скопирована в буфер обмена",
+    sync_reset_toast: "Статус синхронизации сброшен",
+    workspace_move_complete_toast: "Рабочее пространство теперь в AFFiNE Cloud",
 };
 
 pub(super) static PL: PageHeaderStrings = PageHeaderStrings {
@@ -374,6 +484,17 @@ pub(super) static PL: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Pole wyboru",
     prop_date: "Data",
     locked: "Zablokowano",
+    bi_directional_links: "Linki dwukierunkowe",
+    footer_show: "Pokaż",
+    footer_hide: "Ukryj",
+    backlinks: "Linki zwrotne",
+    outgoing_links: "Linki wychodzące",
+    no_backlinks: "Brak linków zwrotnych",
+    no_outgoing_links: "Brak linków wychodzących",
+    untitled: "Bez tytułu",
+    copied_link_toast: "Skopiowano link do schowka",
+    sync_reset_toast: "Zresetowano status synchronizacji",
+    workspace_move_complete_toast: "Obszar roboczy jest teraz w AFFiNE Cloud",
 };
 
 pub(super) static UK: PageHeaderStrings = PageHeaderStrings {
@@ -408,4 +529,15 @@ pub(super) static UK: PageHeaderStrings = PageHeaderStrings {
     prop_checkbox: "Чекбокс",
     prop_date: "Дата",
     locked: "Заблоковано",
+    bi_directional_links: "Двонаправлені посилання",
+    footer_show: "Показати",
+    footer_hide: "Приховати",
+    backlinks: "Зворотні посилання",
+    outgoing_links: "Вихідні посилання",
+    no_backlinks: "Немає зворотних посилань",
+    no_outgoing_links: "Немає вихідних посилань",
+    untitled: "Без назви",
+    copied_link_toast: "Посилання скопійовано в буфер обміну",
+    sync_reset_toast: "Статус синхронізації скинуто",
+    workspace_move_complete_toast: "Робочий простір тепер в AFFiNE Cloud",
 };

@@ -30,6 +30,10 @@ pub(super) static EN: SignInStrings = SignInStrings {
     sign_in_failed: "Unable to sign in",
     signed_in: "You have signed in to AFFiNE.",
     close: "Close",
+    magic_link_hint: "Open the sign-in link sent to {{email}}.",
+    oauth_waiting_hint: "Continue sign-in in your browser.",
+    captcha_required_hint: "Complete the security check to continue.",
+    cloud_unavailable_hint: "Cloud sign-in is unavailable in this host.",
 };
 
 pub(super) static ZH_HANS: SignInStrings = SignInStrings {
@@ -60,6 +64,10 @@ pub(super) static ZH_HANS: SignInStrings = SignInStrings {
     sign_in_failed: "无法登录",
     signed_in: "您已登录 AFFiNE，开始同步您的数据！",
     close: "关闭",
+    magic_link_hint: "请打开发送至 {{email}} 的登录链接。",
+    oauth_waiting_hint: "请在浏览器中继续登录。",
+    captcha_required_hint: "请完成安全验证以继续。",
+    cloud_unavailable_hint: "当前宿主环境不支持云端登录。",
 };
 
 pub(super) static ZH_HANT: SignInStrings = SignInStrings {
@@ -90,6 +98,10 @@ pub(super) static ZH_HANT: SignInStrings = SignInStrings {
     sign_in_failed: "無法登入",
     signed_in: "您已登入 AFFiNE。",
     close: "關閉",
+    magic_link_hint: "請開啟傳送至 {{email}} 的登入連結。",
+    oauth_waiting_hint: "請在瀏覽器中繼續登入。",
+    captcha_required_hint: "請完成安全驗證以繼續。",
+    cloud_unavailable_hint: "目前宿主環境不支援雲端登入。",
 };
 
 pub(super) static JA: SignInStrings = SignInStrings {
@@ -120,6 +132,10 @@ pub(super) static JA: SignInStrings = SignInStrings {
     sign_in_failed: "サインインできませんでした",
     signed_in: "AFFiNEにサインインしました。",
     close: "閉じる",
+    magic_link_hint: "{{email}} に送信されたサインインリンクを開いてください。",
+    oauth_waiting_hint: "ブラウザでサインインを続行してください。",
+    captcha_required_hint: "続行するにはセキュリティチェックを完了してください。",
+    cloud_unavailable_hint: "このホストではクラウドサインインを利用できません。",
 };
 
 pub(super) static KO: SignInStrings = SignInStrings {
@@ -150,6 +166,10 @@ pub(super) static KO: SignInStrings = SignInStrings {
     sign_in_failed: "로그인할 수 없습니다",
     signed_in: "You have signed in to AFFiNE.",
     close: "닫기",
+    magic_link_hint: "{{email}}로 전송된 로그인 링크를 열어주세요.",
+    oauth_waiting_hint: "브라우저에서 로그인을 계속하세요.",
+    captcha_required_hint: "계속하려면 보안 확인을 완료하세요.",
+    cloud_unavailable_hint: "이 호스트에서는 클라우드 로그인을 사용할 수 없습니다.",
 };
 
 pub(super) static DE: SignInStrings = SignInStrings {
@@ -180,6 +200,10 @@ pub(super) static DE: SignInStrings = SignInStrings {
     sign_in_failed: "Anmeldung nicht möglich",
     signed_in: "Du hast dich bei AFFiNE eingeloggt.",
     close: "Schließen",
+    magic_link_hint: "Öffne den an {{email}} gesendeten Anmelde-Link.",
+    oauth_waiting_hint: "Setze die Anmeldung in deinem Browser fort.",
+    captcha_required_hint: "Schließe die Sicherheitsprüfung ab, um fortzufahren.",
+    cloud_unavailable_hint: "Die Cloud-Anmeldung ist auf diesem Host nicht verfügbar.",
 };
 
 pub(super) static FR: SignInStrings = SignInStrings {
@@ -210,6 +234,10 @@ pub(super) static FR: SignInStrings = SignInStrings {
     sign_in_failed: "Impossible de vous connecter",
     signed_in: "You have signed in to AFFiNE.",
     close: "Fermer",
+    magic_link_hint: "Ouvrez le lien de connexion envoyé à {{email}}.",
+    oauth_waiting_hint: "Poursuivez la connexion dans votre navigateur.",
+    captcha_required_hint: "Effectuez la vérification de sécurité pour continuer.",
+    cloud_unavailable_hint: "La connexion au cloud n'est pas disponible sur cet hôte.",
 };
 
 pub(super) static ES: SignInStrings = SignInStrings {
@@ -240,6 +268,10 @@ pub(super) static ES: SignInStrings = SignInStrings {
     sign_in_failed: "No se puede iniciar sesión",
     signed_in: "You have signed in to AFFiNE.",
     close: "Cerrar",
+    magic_link_hint: "Abre el enlace de inicio de sesión enviado a {{email}}.",
+    oauth_waiting_hint: "Continúa iniciando sesión en tu navegador.",
+    captcha_required_hint: "Completa la comprobación de seguridad para continuar.",
+    cloud_unavailable_hint: "El inicio de sesión en la nube no está disponible en este host.",
 };
 
 pub(super) static PT_BR: SignInStrings = SignInStrings {
@@ -270,6 +302,10 @@ pub(super) static PT_BR: SignInStrings = SignInStrings {
     sign_in_failed: "Não foi possível entrar",
     signed_in: "You have signed in to AFFiNE.",
     close: "Fechar",
+    magic_link_hint: "Abra o link de acesso enviado para {{email}}.",
+    oauth_waiting_hint: "Continue o login no seu navegador.",
+    captcha_required_hint: "Conclua a verificação de segurança para continuar.",
+    cloud_unavailable_hint: "O login na nuvem não está disponível neste host.",
 };
 
 pub(super) static RU: SignInStrings = SignInStrings {
@@ -300,6 +336,10 @@ pub(super) static RU: SignInStrings = SignInStrings {
     sign_in_failed: "Не удалось войти в систему",
     signed_in: "You have signed in to AFFiNE.",
     close: "Закрыть",
+    magic_link_hint: "Откройте ссылку для входа, отправленную на {{email}}.",
+    oauth_waiting_hint: "Продолжите вход в браузере.",
+    captcha_required_hint: "Пройдите проверку безопасности, чтобы продолжить.",
+    cloud_unavailable_hint: "Облачный вход недоступен на этом хосте.",
 };
 
 pub(super) static PL: SignInStrings = SignInStrings {
@@ -330,6 +370,10 @@ pub(super) static PL: SignInStrings = SignInStrings {
     sign_in_failed: "Nie można zalogować",
     signed_in: "You have signed in to AFFiNE.",
     close: "Zamknij",
+    magic_link_hint: "Otwórz link logowania wysłany na {{email}}.",
+    oauth_waiting_hint: "Kontynuuj logowanie w przeglądarce.",
+    captcha_required_hint: "Ukończ weryfikację bezpieczeństwa, aby kontynuować.",
+    cloud_unavailable_hint: "Logowanie w chmurze jest niedostępne na tym hoście.",
 };
 
 pub(super) static UK: SignInStrings = SignInStrings {
@@ -360,4 +404,8 @@ pub(super) static UK: SignInStrings = SignInStrings {
     sign_in_failed: "Не вдалося увійти в систему",
     signed_in: "You have signed in to AFFiNE.",
     close: "Закрити",
+    magic_link_hint: "Відкрийте посилання для входу, надіслане на {{email}}.",
+    oauth_waiting_hint: "Продовжте вхід у браузері.",
+    captcha_required_hint: "Пройдіть перевірку безпеки, щоб продовжити.",
+    cloud_unavailable_hint: "Хмарний вхід недоступний на цьому хості.",
 };

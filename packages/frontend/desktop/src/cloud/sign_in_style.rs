@@ -1,10 +1,10 @@
 //! Visual tokens, button primitives, dividers, and legal footer for the desktop sign-in modal.
 
 use ui::{
-    AlignItems, App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, HighlightStyle,
-    InteractiveElement, InteractiveText, IntoElement, JustifyContent, MouseButton, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, TextAlign,
-    UnderlineStyle, Window, div, prelude::FluentBuilder as _, px, svg,
+    AlignItems, App, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
+    HighlightStyle, InteractiveElement, InteractiveText, IntoElement, JustifyContent, MouseButton,
+    ParentElement, SharedString, SnapshotId, Stateful, StatefulInteractiveElement, Styled,
+    StyledText, TextAlign, UnderlineStyle, Window, div, prelude::FluentBuilder as _, px, svg,
 };
 use ui_tokens::{
     ThemeMode,
@@ -39,15 +39,33 @@ pub(super) struct SignInTokens {
     pub input_placeholder: ui::Hsla,
 }
 
+fn blend_token_overlay(base: ui_tokens::Rgba, overlay: ui_tokens::Rgba) -> ui::Hsla {
+    let alpha = f32::from(overlay.a) / 255.0;
+    let mix = |b: u8, o: u8| {
+        ((f32::from(b) * (1.0 - alpha)) + (f32::from(o) * alpha))
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    crate::rgba_to_hsla(ui_tokens::Rgba::new(
+        mix(base.r, overlay.r),
+        mix(base.g, overlay.g),
+        mix(base.b, overlay.b),
+        base.a,
+    ))
+}
+
 impl SignInTokens {
     pub(super) fn for_theme(mode: ThemeMode) -> Self {
         let t = crate::theme_tokens_for(mode);
         let dark = mode == ThemeMode::Dark;
-        let black_border = crate::theme_color(
-            t,
-            "--affine-v2-layer-insideBorder-blackBorder",
-            ui_tokens::Rgba::new(0, 0, 0, 26),
-        );
+        let black_border =
+            crate::theme_color(t, "--affine-v2-layer-insideBorder-blackBorder", t.border);
+        let signin_base = t
+            .color("--affine-v2-button-signinbutton-background")
+            .unwrap_or(t.background_primary);
+        let hover_overlay = t
+            .color("--affine-v2-layer-background-hoverOverlay")
+            .unwrap_or(t.hover);
         Self {
             panel_bg: crate::theme_color(
                 t,
@@ -60,21 +78,13 @@ impl SignInTokens {
             primary_fg: crate::theme_color(
                 t,
                 "--affine-v2-button-pureWhiteText",
-                ui_tokens::Rgba::new(255, 255, 255, 255),
-            ),
-            primary_border: black_border,
-            signin_bg: crate::theme_color(
-                t,
-                "--affine-v2-button-signinbutton-background",
                 t.background_primary,
             ),
-            signin_hover_bg: if dark {
-                crate::rgba_to_hsla(ui_tokens::Rgba::new(77, 77, 77, 255))
-            } else {
-                crate::rgba_to_hsla(ui_tokens::Rgba::new(242, 242, 243, 255))
-            },
+            primary_border: black_border,
+            signin_bg: crate::rgba_to_hsla(signin_base),
+            signin_hover_bg: blend_token_overlay(signin_base, hover_overlay),
             signin_border: if dark {
-                ui::hsla(0.0, 0.0, 1.0, 0.14)
+                crate::palette_for(mode).border_strong
             } else {
                 black_border
             },
@@ -115,8 +125,10 @@ pub(super) enum SignInButton {
     LinkBlue,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sign_in_button_view(
-    id: impl Into<SharedString>,
+    id: impl Into<ElementId>,
+    snapshot: SnapshotId,
     label: impl Into<SharedString>,
     icon: Option<IconDef>,
     style: SignInButton,
@@ -124,7 +136,6 @@ pub(super) fn sign_in_button_view(
     palette: DesktopPalette,
     tokens: SignInTokens,
 ) -> Stateful<Div> {
-    let id = id.into();
     let label = label.into();
     let primary = matches!(style, SignInButton::Primary);
     let link = matches!(style, SignInButton::Link | SignInButton::LinkBlue);
@@ -156,8 +167,8 @@ pub(super) fn sign_in_button_view(
     };
     let icon_size = if link { 16.0 } else { 24.0 };
     div()
-        .id(id.clone())
-        .snapshot(id, Some(MODAL_ID))
+        .id(id)
+        .snapshot(snapshot, Some(MODAL_ID))
         .snapshot_text(label.clone())
         .when(!link, |button| button.w_full())
         .min_h(px(if link { 26.0 } else { 40.0 }))
@@ -216,9 +227,11 @@ pub(super) struct SignInCtx<'a> {
 }
 
 impl<'a> SignInCtx<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn action(
         self,
-        id: impl Into<SharedString>,
+        id: impl Into<ElementId>,
+        snapshot: SnapshotId,
         label: impl Into<SharedString>,
         icon: Option<IconDef>,
         style: SignInButton,
@@ -230,6 +243,7 @@ impl<'a> SignInCtx<'a> {
             self.palette,
             self.tokens,
             id,
+            snapshot,
             label,
             icon,
             style,
@@ -240,40 +254,68 @@ impl<'a> SignInCtx<'a> {
 
     pub(super) fn link(
         self,
-        id: impl Into<SharedString>,
+        id: impl Into<ElementId>,
+        snapshot: SnapshotId,
         label: impl Into<SharedString>,
         icon: Option<IconDef>,
         disabled: bool,
         activate: impl Fn(&mut DesktopShellView, &mut Context<DesktopShellView>) + 'static,
     ) -> Stateful<Div> {
-        self.action(id, label, icon, SignInButton::Link, disabled, activate)
+        self.action(
+            id,
+            snapshot,
+            label,
+            icon,
+            SignInButton::Link,
+            disabled,
+            activate,
+        )
     }
 
     pub(super) fn link_blue(
         self,
-        id: impl Into<SharedString>,
+        id: impl Into<ElementId>,
+        snapshot: SnapshotId,
         label: impl Into<SharedString>,
         icon: Option<IconDef>,
         disabled: bool,
         activate: impl Fn(&mut DesktopShellView, &mut Context<DesktopShellView>) + 'static,
     ) -> Stateful<Div> {
-        self.action(id, label, icon, SignInButton::LinkBlue, disabled, activate)
+        self.action(
+            id,
+            snapshot,
+            label,
+            icon,
+            SignInButton::LinkBlue,
+            disabled,
+            activate,
+        )
     }
 
     pub(super) fn button(
         self,
-        id: impl Into<SharedString>,
+        id: impl Into<ElementId>,
+        snapshot: SnapshotId,
         label: impl Into<SharedString>,
         icon: Option<IconDef>,
         style: SignInButton,
         disabled: bool,
     ) -> Stateful<Div> {
-        sign_in_button_view(id, label, icon, style, disabled, self.palette, self.tokens)
+        sign_in_button_view(
+            id,
+            snapshot,
+            label,
+            icon,
+            style,
+            disabled,
+            self.palette,
+            self.tokens,
+        )
     }
 
     pub(super) fn error(self, error: String) -> Div {
         div()
-            .snapshot("desktop.shell.cloud_error", Some(MODAL_ID))
+            .snapshot(ui::snap_id!("desktop.shell.cloud_error"), Some(MODAL_ID))
             .snapshot_text(error.clone())
             .text_size(px(12.0))
             .line_height(px(20.0))
@@ -302,7 +344,10 @@ impl<'a> SignInCtx<'a> {
         let field = input.clone();
         div()
             .id("desktop.shell.cloud_password_visibility")
-            .snapshot("desktop.shell.cloud_password_visibility", Some(MODAL_ID))
+            .snapshot(
+                ui::snap_id!("desktop.shell.cloud_password_visibility"),
+                Some(MODAL_ID),
+            )
             .snapshot_text(label)
             .size(px(40.0))
             .flex_shrink(0.0)
@@ -368,7 +413,8 @@ pub(super) fn sign_in_control(
     shell: &Entity<DesktopShellView>,
     palette: DesktopPalette,
     tokens: SignInTokens,
-    id: impl Into<SharedString>,
+    id: impl Into<ElementId>,
+    snapshot: SnapshotId,
     label: impl Into<SharedString>,
     icon: Option<IconDef>,
     style: SignInButton,
@@ -376,7 +422,7 @@ pub(super) fn sign_in_control(
     activate: impl Fn(&mut DesktopShellView, &mut Context<DesktopShellView>) + 'static,
 ) -> Stateful<Div> {
     let shell = shell.downgrade();
-    sign_in_button_view(id, label, icon, style, disabled, palette, tokens).when(
+    sign_in_button_view(id, snapshot, label, icon, style, disabled, palette, tokens).when(
         !disabled,
         |button| {
             button.on_click(move |_, _, app| {
@@ -386,13 +432,13 @@ pub(super) fn sign_in_control(
     )
 }
 
-pub(super) fn or_divider(snapshot_id: &'static str, tokens: SignInTokens) -> Div {
+pub(super) fn or_divider(snapshot: SnapshotId, tokens: SignInTokens) -> Div {
     let line = || div().h(px(1.0)).flex_1().bg(tokens.divider);
     let mut row = div().flex();
     row.style().align_items = Some(AlignItems::Center);
     row.h(px(20.0))
         .gap(px(12.0))
-        .snapshot(snapshot_id, Some(MODAL_ID))
+        .snapshot(snapshot, Some(MODAL_ID))
         .snapshot_text("or")
         .child(line())
         .child(
@@ -477,23 +523,27 @@ pub(super) fn legal_links_view(
             app.stop_propagation();
         },
     );
-    let hidden_a11y_link =
-        |id, text: &'static str, url: &'static str, focus: FocusHandle, focused: bool| {
-            div()
-                .id(id)
-                .snapshot(id, Some(MODAL_ID))
-                .snapshot_text(text)
-                .snapshot_focused(focused)
-                .track_focus(&focus)
-                .min_w(px(24.0))
-                .min_h(px(24.0))
-                .tab_index(0)
-                .on_click(move |event, _, app| {
-                    if matches!(event, ClickEvent::Keyboard(_)) {
-                        open_legal_url(url, app);
-                    }
-                })
-        };
+    let hidden_a11y_link = |id: &'static str,
+                            snapshot: SnapshotId,
+                            text: &'static str,
+                            url: &'static str,
+                            focus: FocusHandle,
+                            focused: bool| {
+        div()
+            .id(id)
+            .snapshot(snapshot, Some(MODAL_ID))
+            .snapshot_text(text)
+            .snapshot_focused(focused)
+            .track_focus(&focus)
+            .min_w(px(24.0))
+            .min_h(px(24.0))
+            .tab_index(0)
+            .on_click(move |event, _, app| {
+                if matches!(event, ClickEvent::Keyboard(_)) {
+                    open_legal_url(url, app);
+                }
+            })
+    };
     let mut row = div()
         .absolute()
         .bottom(px(0.0))
@@ -504,7 +554,10 @@ pub(super) fn legal_links_view(
     div()
         .relative()
         .w_full()
-        .snapshot("desktop.shell.cloud_legal_text", Some(MODAL_ID))
+        .snapshot(
+            ui::snap_id!("desktop.shell.cloud_legal_text"),
+            Some(MODAL_ID),
+        )
         .snapshot_text(full_text)
         .text_align(TextAlign::Center)
         .text_size(px(12.0))
@@ -513,6 +566,7 @@ pub(super) fn legal_links_view(
         .child(
             row.child(hidden_a11y_link(
                 "desktop.shell.cloud_terms",
+                ui::snap_id!("desktop.shell.cloud_terms"),
                 parsed.terms,
                 "https://affine.pro/terms",
                 terms_focus,
@@ -520,6 +574,7 @@ pub(super) fn legal_links_view(
             ))
             .child(hidden_a11y_link(
                 "desktop.shell.cloud_privacy",
+                ui::snap_id!("desktop.shell.cloud_privacy"),
                 parsed.privacy,
                 "https://affine.pro/privacy",
                 privacy_focus,

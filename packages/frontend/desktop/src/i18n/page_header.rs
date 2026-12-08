@@ -35,6 +35,17 @@ pub struct PageHeaderStrings {
     pub prop_checkbox: &'static str,
     pub prop_date: &'static str,
     pub locked: &'static str,
+    pub bi_directional_links: &'static str,
+    pub footer_show: &'static str,
+    pub footer_hide: &'static str,
+    pub backlinks: &'static str,
+    pub outgoing_links: &'static str,
+    pub no_backlinks: &'static str,
+    pub no_outgoing_links: &'static str,
+    pub untitled: &'static str,
+    pub copied_link_toast: &'static str,
+    pub sync_reset_toast: &'static str,
+    pub workspace_move_complete_toast: &'static str,
 }
 
 /// Return the static page header copy table for `language_code` with zero heap allocations.
@@ -261,6 +272,33 @@ mod tests {
                 ("prop_checkbox", s.prop_checkbox, en.prop_checkbox),
                 ("prop_date", s.prop_date, en.prop_date),
                 ("locked", s.locked, en.locked),
+                (
+                    "bi_directional_links",
+                    s.bi_directional_links,
+                    en.bi_directional_links,
+                ),
+                ("footer_show", s.footer_show, en.footer_show),
+                ("footer_hide", s.footer_hide, en.footer_hide),
+                ("backlinks", s.backlinks, en.backlinks),
+                ("outgoing_links", s.outgoing_links, en.outgoing_links),
+                ("no_backlinks", s.no_backlinks, en.no_backlinks),
+                (
+                    "no_outgoing_links",
+                    s.no_outgoing_links,
+                    en.no_outgoing_links,
+                ),
+                ("untitled", s.untitled, en.untitled),
+                (
+                    "copied_link_toast",
+                    s.copied_link_toast,
+                    en.copied_link_toast,
+                ),
+                ("sync_reset_toast", s.sync_reset_toast, en.sync_reset_toast),
+                (
+                    "workspace_move_complete_toast",
+                    s.workspace_move_complete_toast,
+                    en.workspace_move_complete_toast,
+                ),
             ];
             for (name, val, _) in fields {
                 assert!(!val.is_empty(), "{code}.{name} is empty");
@@ -286,6 +324,32 @@ mod tests {
                     "{code}.config_properties"
                 );
                 assert_ne!(s.locked, en.locked, "{code}.locked");
+                assert_ne!(
+                    s.bi_directional_links, en.bi_directional_links,
+                    "{code}.bi_directional_links"
+                );
+                assert_ne!(s.footer_show, en.footer_show, "{code}.footer_show");
+                assert_ne!(s.footer_hide, en.footer_hide, "{code}.footer_hide");
+                assert_ne!(s.backlinks, en.backlinks, "{code}.backlinks");
+                assert_ne!(s.outgoing_links, en.outgoing_links, "{code}.outgoing_links");
+                assert_ne!(s.no_backlinks, en.no_backlinks, "{code}.no_backlinks");
+                assert_ne!(
+                    s.no_outgoing_links, en.no_outgoing_links,
+                    "{code}.no_outgoing_links"
+                );
+                assert_ne!(s.untitled, en.untitled, "{code}.untitled");
+                assert_ne!(
+                    s.copied_link_toast, en.copied_link_toast,
+                    "{code}.copied_link_toast"
+                );
+                assert_ne!(
+                    s.sync_reset_toast, en.sync_reset_toast,
+                    "{code}.sync_reset_toast"
+                );
+                assert_ne!(
+                    s.workspace_move_complete_toast, en.workspace_move_complete_toast,
+                    "{code}.workspace_move_complete_toast"
+                );
                 assert_ne!(
                     page_header_hide_properties(locale, 1),
                     page_header_hide_properties(Locale::En, 1),
