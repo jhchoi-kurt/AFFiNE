@@ -1,16 +1,19 @@
 use affine_client::remote::{
     AcceptInviteOutcome, CatalogPort, InviteConfirmationReason, InviteEntryStatus, InviteLinkInfo,
     InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken, MemberInviteStatus, MemberPage,
-    MemberQuery, MemberUserId, RemoteError, RemoteFuture, RemoteResult, WorkspaceCapabilities,
-    WorkspaceMember, WorkspaceMembersPort, WorkspaceRole,
+    MemberQuery, MemberUserId, RemoteError, RemoteFuture, RemoteResult, ServerDeployment,
+    WorkspaceCapabilities, WorkspaceMember, WorkspaceMembersPort, WorkspaceRole,
 };
 use affine_store::AccountScope;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::http::{
-    CompatV027Adapter, RawHttpResponse, RawHttpTransport, check_status, decode_graphql, error_name,
-    normalize_error, protocol, query,
+use crate::{
+    http::{
+        CompatV027Adapter, RawHttpResponse, RawHttpTransport, check_status, decode_graphql,
+        error_name, normalize_error, protocol, query,
+    },
+    probe_api::decode_server_deployment,
 };
 
 const CAPABILITIES: &str = "query workspaceCapabilities($id: String!) { serverConfig { type } workspace(id: $id) { role memberCount permissions { Workspace_Users_Read Workspace_Users_Manage Workspace_Administrators_Manage Workspace_TransferOwner } quota { memberLimit } } }";
@@ -345,7 +348,8 @@ impl<T: RawHttpTransport> WorkspaceMembersPort for CompatV027Adapter<T> {
                 is_admin: role == WorkspaceRole::Admin,
                 seat_limit: ws.quota.member_limit.map(count).transpose()?,
                 member_count: count(ws.member_count)?,
-                is_selfhosted: data.server_config.kind == "Selfhosted",
+                is_selfhosted: decode_server_deployment(&data.server_config.kind)?
+                    == ServerDeployment::Selfhosted,
             })
         })
     }

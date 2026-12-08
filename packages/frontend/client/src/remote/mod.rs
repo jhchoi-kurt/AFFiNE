@@ -1,6 +1,7 @@
 //! Device-neutral ports for remote AFFiNE services.
 
 mod account;
+mod billing;
 mod blob;
 mod catalog;
 mod comment_body;
@@ -29,6 +30,11 @@ use affine_store::AccountScope;
 
 pub use account::{
     AccountMail, AccountPort, AccountSecurity, UserSettings, UserSettingsPatch, UserSettingsPort,
+};
+pub use billing::{
+    AccountBilling, BillingInterval, BillingPort, BillingProvider, CloudPlan, InvoiceInfo,
+    InvoicePage, InvoiceStatus, LicenseVariant, MAX_BILLING_INVOICE_PAGE_SIZE, PlanPrice,
+    SubscriptionInfo, SubscriptionStatus, WorkspaceBilling, WorkspaceLicense, sanitize_https_url,
 };
 pub use blob::{
     AuthorizedBlobSource, BlobManagementPort, BlobPort, BlobReceipt, BlobReceiptKind, ManagedBlob,
@@ -63,8 +69,8 @@ pub use opaque::{
     OpaqueReply, ReservedEvent,
 };
 pub use probe::{
-    MIN_SUPPORTED_SERVER_VERSION, ServerProbe, ServerProbePort, ensure_supported_server_version,
-    is_supported_server_version,
+    MIN_SUPPORTED_SERVER_VERSION, ServerCapabilities, ServerDeployment, ServerProbe,
+    ServerProbePort, ensure_supported_server_version, is_supported_server_version,
 };
 pub use public_reader::{PublicDocBlob, PublicDocBundle, PublicDocHead, PublicDocReader};
 pub use publication::{

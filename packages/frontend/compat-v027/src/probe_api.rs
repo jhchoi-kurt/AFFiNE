@@ -1,6 +1,6 @@
 use affine_client::remote::{
-    RemoteError, RemoteFuture, RemoteResult, ServerProbe, ServerProbePort,
-    ensure_supported_server_version,
+    RemoteError, RemoteFuture, RemoteResult, ServerCapabilities, ServerDeployment, ServerProbe,
+    ServerProbePort, ensure_supported_server_version,
 };
 use affine_store::CanonicalOrigin;
 use serde::Deserialize;
@@ -70,6 +70,28 @@ impl<T: RawHttpTransport> CompatV027Adapter<T> {
         let data: ServerConfigData = decode_graphql(&response, self.now_ms)?;
         Ok(data.server_config)
     }
+}
+
+/// Decode `ServerConfigType.type` into a strongly typed deployment mode.
+pub(crate) fn decode_server_deployment(kind: &str) -> RemoteResult<ServerDeployment> {
+    match kind {
+        "Affine" => Ok(ServerDeployment::Cloud),
+        "Selfhosted" => Ok(ServerDeployment::Selfhosted),
+        _ => Err(protocol("Invalid server deployment type")),
+    }
+}
+
+/// Decode `ServerConfigType.{type, features}` into strongly typed server capabilities.
+pub(crate) fn decode_server_capabilities<'a>(
+    kind: &str,
+    features: impl IntoIterator<Item = &'a str>,
+) -> RemoteResult<ServerCapabilities> {
+    let deployment = decode_server_deployment(kind)?;
+    let has_payment = features.into_iter().any(|feature| feature == "Payment");
+    Ok(ServerCapabilities {
+        deployment,
+        has_payment,
+    })
 }
 
 impl<T: RawHttpTransport> ServerProbePort for CompatV027Adapter<T> {
@@ -218,10 +240,41 @@ mod tests {
             json!({ "data": { "serverConfig": config("0.28.0-beta.1", &["Payment"]) } }),
         )])
         .await;
-        let probe = result.unwrap();
-        assert!(!probe.captcha_required);
-        assert_eq!(probe.config.unwrap()["oauthProviders"], json!([]));
+        let probed = result.unwrap();
+        assert!(!probed.captcha_required);
+        assert_eq!(probed.config.unwrap()["oauthProviders"], json!([]));
         assert_eq!(operations, ["serverConfig"]);
+
+        let mut compat_type = config("0.27.5", &["Payment"]);
+        compat_type["type"] = json!("Cloud");
+        let (result, _) = probe(vec![reply(
+            200,
+            json!({ "data": { "serverConfig": compat_type } }),
+        )])
+        .await;
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn decode_server_capabilities_validates_deployment_and_payment_feature() {
+        assert_eq!(
+            decode_server_capabilities("Affine", ["OAuth", "Payment"]),
+            Ok(ServerCapabilities {
+                deployment: ServerDeployment::Cloud,
+                has_payment: true,
+            })
+        );
+        assert_eq!(
+            decode_server_capabilities("Selfhosted", ["Captcha"]),
+            Ok(ServerCapabilities {
+                deployment: ServerDeployment::Selfhosted,
+                has_payment: false,
+            })
+        );
+        assert!(matches!(
+            decode_server_capabilities("UnknownKind", ["Payment"]),
+            Err(RemoteError::Protocol(_))
+        ));
     }
 
     #[test]

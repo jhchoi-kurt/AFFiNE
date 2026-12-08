@@ -364,3 +364,42 @@ void test('the source gate confines account and workspace settings wire syntax t
     assert.equal(errors.length, expectedErrors, source);
   }
 });
+
+void test('the source gate confines billing and license wire syntax to the adapter', () => {
+  for (const [source, expectedErrors] of [
+    ['"query serverCapabilities { serverConfig { type } }"', 1],
+    ['"query prices { prices { plan } }"', 1],
+    ['"query getAccountBilling($take: Int!, $skip: Int!) { id }"', 1],
+    ['"query getWorkspaceBilling($workspaceId: String!) { id }"', 1],
+    ['"query getLicense($workspaceId: String!) { id }"', 1],
+    ['"mutation createCustomerPortal { createCustomerPortal }"', 1],
+    [
+      '"mutation createSelfhostCustomerPortal($workspaceId: String!) { createSelfhostWorkspaceCustomerPortal(workspaceId: $workspaceId) }"',
+      1,
+    ],
+    ['invoices(take: $take, skip: $skip) { amount }', 1],
+    ['invoiceCount', 1],
+    ['nextBillAt', 1],
+    ['iapStore', 1],
+    ['lastPaymentError', 1],
+    ['lifetimeAmount', 1],
+    ['yearlyAmount', 1],
+    ['installedAt', 1],
+    ['validatedAt', 1],
+    ['expiredAt', 1],
+    ['canceledAt', 1],
+    [
+      'fn account_billing(&mut self, scope: &AccountScope, skip: u32, take: u32) {}',
+      0,
+    ],
+    [
+      'fn workspace_license(&mut self, scope: &AccountScope, workspace_id: &str) {}',
+      0,
+    ],
+    ['struct WorkspaceBilling { is_team: bool }', 0],
+    ['struct ServerCapabilities { has_payment: bool }', 0],
+  ]) {
+    const { errors } = checkWireSources([['core.rs', source]], '');
+    assert.equal(errors.length, expectedErrors, source);
+  }
+});

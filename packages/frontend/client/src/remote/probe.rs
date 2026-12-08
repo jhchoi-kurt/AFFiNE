@@ -16,6 +16,21 @@ pub struct ServerProbe {
     pub config: Option<Value>,
 }
 
+/// Whether a server runs as managed AFFiNE Cloud or a self-hosted instance.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ServerDeployment {
+    #[default]
+    Cloud,
+    Selfhosted,
+}
+
+/// Typed deployment and payment capabilities reported by a server.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ServerCapabilities {
+    pub deployment: ServerDeployment,
+    pub has_payment: bool,
+}
+
 pub trait ServerProbePort {
     fn probe<'a>(&'a mut self, origin: &'a CanonicalOrigin) -> RemoteFuture<'a, ServerProbe>;
 }

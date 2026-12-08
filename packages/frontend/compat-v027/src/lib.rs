@@ -3,6 +3,7 @@
 mod account_settings;
 pub mod api_client;
 pub mod auth;
+mod billing;
 pub mod blob_api;
 mod catalog_api;
 pub mod client_auth;

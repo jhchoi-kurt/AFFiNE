@@ -163,6 +163,7 @@ macro_rules! forward {
     (@collab AccountPort) => { true };
     (@collab WorkspaceSettingsPort) => { true };
     (@collab BlobManagementPort) => { true };
+    (@collab BillingPort) => { true };
     (@collab $trait:ident) => { false };
 }
 
@@ -273,4 +274,15 @@ forward! {
     BlobManagementPort;
     list_workspace_blobs(scope: &'a AccountScope, workspace_id: &'a str) -> Vec<ManagedBlob>;
     purge_blob(scope: &'a AccountScope, workspace_id: &'a str, key: &'a str) -> BlobReceipt;
+}
+
+forward! {
+    BillingPort;
+    server_capabilities(origin: &'a CanonicalOrigin) -> ServerCapabilities;
+    plan_prices(origin: &'a CanonicalOrigin) -> Vec<PlanPrice>;
+    account_billing(scope: &'a AccountScope, skip: u32, take: u32) -> AccountBilling;
+    customer_portal_url(scope: &'a AccountScope) -> String;
+    workspace_billing(scope: &'a AccountScope, workspace_id: &'a str, skip: u32, take: u32) -> WorkspaceBilling;
+    workspace_license(scope: &'a AccountScope, workspace_id: &'a str) -> Option<WorkspaceLicense>;
+    selfhost_customer_portal_url(scope: &'a AccountScope, workspace_id: &'a str) -> String;
 }

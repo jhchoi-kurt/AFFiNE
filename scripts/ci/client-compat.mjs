@@ -20,6 +20,9 @@ const forbiddenWire = [
   /\b(?:mutation|query)\s+(?:getUserSettings|updateUserSettings|getAccountSecurity|updateUserProfile|uploadAvatar|removeAvatar|send(?:ChangePassword|SetPassword|Change|Verify)Email|deleteAccount|getWorkspaceQuota|getWorkspaceSharing|updateWorkspaceSharing|listBlobs|deleteBlob)\b/,
   /\b(?:updateSettings|updateProfile|uploadAvatar|updateWorkspace|deleteBlob)\s*\(\s*(?:input|avatar|workspaceId)\s*:/,
   /\b(?:receive(?:Comment|Invitation|Mention)Email|enable(?:Sharing|UrlPreview)|usedStorageQuota|overcapacityMemberCount)\b/,
+  /\b(?:mutation|query)\s+(?:serverCapabilities|prices|getAccountBilling|createCustomerPortal|getWorkspaceBilling|getLicense|createSelfhostCustomerPortal|subscription|invoices|workspaceInvoices|getWorkspaceSubscription)\b/,
+  /\b(?:createCustomerPortal|createSelfhostWorkspaceCustomerPortal)\b|\binvoices\s*\(\s*(?:take|skip)\s*:/,
+  /\b(?:nextBillAt|invoiceCount|iapStore|lastPaymentError|lifetimeAmount|yearlyAmount|installedAt|validatedAt|expiredAt|canceledAt)\b/,
   /"\/api\/copilot\/|\bcopilot\.delegated\./,
   /\b(?:mutation|query|subscription)\s+(?:copilot\w*|\w*Copilot\w*|\w*TranscriptTask|\w*WorkspaceArtifacts?|\w*WorkspaceEmbedding\w*)\b/,
 ];
