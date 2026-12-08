@@ -465,38 +465,93 @@ const WEB_DESKTOP_PENDING_PEER = 'web-desktop-pending';
 /** @typedef {{ docId: string, bin: Uint8Array, pendingWrite?: [string, number] } | { docId: string, delete: true, pendingWrite?: [string, number] } | { docId: string, acknowledgedWrites: [string, number][], deleteReceipt?: true } | { blobKey: string, data: Uint8Array } | { blobKey: string, removed: true }} DocOp */
 
 /**
- * @param {IDBObjectStore} store
- * @param {Map<string, DocOp[]>} byDoc
+ * The part of a `DocOp` that changes the unacknowledged writers of its
+ * document. It holds no frame.
+ * @typedef {{ pendingWrite?: [string, number], delete?: true, acknowledgedWrites?: [string, number][], deleteReceipt?: boolean }} PendingMarkerOp
  */
-function writeDesktopPendingMarkers(store, byDoc) {
-  for (const [docId, ops] of byDoc) {
-    const key = [WEB_DESKTOP_PENDING_PEER, docId];
-    const request = store.get(key);
-    request.onsuccess = () => {
-      const writes = new Map(request.result?.writes ?? []);
-      const deletes = new Map(request.result?.deletes ?? []);
-      for (const op of ops) {
-        if ('delete' in op) {
-          writes.clear();
-          if (op.pendingWrite) deletes.set(...op.pendingWrite);
-        } else if ('acknowledgedWrites' in op) {
-          const pending = op.deleteReceipt ? deletes : writes;
-          for (const [writer, version] of op.acknowledgedWrites) {
-            if (pending.get(writer) === version) pending.delete(writer);
-          }
-        } else if ('bin' in op && op.pendingWrite) {
-          writes.set(...op.pendingWrite);
-        }
-      }
-      if (writes.size || deletes.size) {
-        store.put({
-          ...createPeerClock(WEB_DESKTOP_PENDING_PEER, docId),
-          writes: [...writes],
-          deletes: [...deletes],
-        });
-      } else store.delete(key);
-    };
+
+/**
+ * The unacknowledged writers and deleters of each document in a desktop
+ * replica, as its `peerClocks` records of `WEB_DESKTOP_PENDING_PEER` hold
+ * them. A document without one has no record.
+ * @typedef {Map<string, { writes: Map<string, number>, deletes: Map<string, number> }>} PendingMarkers
+ */
+
+/**
+ * @param {DocOp[]} ops
+ * @returns {Map<string, PendingMarkerOp[]>} The marker changes of each document, in op order.
+ */
+function pendingMarkerOps(ops) {
+  /** @type {Map<string, PendingMarkerOp[]>} */
+  const byDoc = new Map();
+  for (const op of ops) {
+    if (!('docId' in op) || ('bin' in op && !op.pendingWrite)) continue;
+    const changes = byDoc.get(op.docId) ?? [];
+    if ('acknowledgedWrites' in op) {
+      changes.push({
+        acknowledgedWrites: op.acknowledgedWrites,
+        deleteReceipt: op.deleteReceipt === true,
+      });
+    } else {
+      changes.push({
+        ...('delete' in op ? { delete: true } : {}),
+        ...(op.pendingWrite ? { pendingWrite: op.pendingWrite } : {}),
+      });
+    }
+    byDoc.set(op.docId, changes);
   }
+  return byDoc;
+}
+
+/**
+ * @param {PendingMarkers} markers
+ * @param {Iterable<[string, PendingMarkerOp[]]>} byDoc
+ */
+function applyPendingMarkerOps(markers, byDoc) {
+  for (const [docId, ops] of byDoc) {
+    const { writes, deletes } = markers.get(docId) ?? {
+      writes: new Map(),
+      deletes: new Map(),
+    };
+    for (const op of ops) {
+      if (op.delete) {
+        writes.clear();
+        if (op.pendingWrite) deletes.set(...op.pendingWrite);
+      } else if (op.acknowledgedWrites) {
+        const pending = op.deleteReceipt ? deletes : writes;
+        for (const [writer, version] of op.acknowledgedWrites) {
+          if (pending.get(writer) === version) pending.delete(writer);
+        }
+      } else if (op.pendingWrite) {
+        writes.set(...op.pendingWrite);
+      }
+    }
+    if (writes.size || deletes.size) markers.set(docId, { writes, deletes });
+    else markers.delete(docId);
+  }
+}
+
+/**
+ * @param {IDBDatabase} conn
+ * @returns {Promise<PendingMarkers>}
+ */
+async function readPendingMarkers(conn) {
+  const tx = conn.transaction('peerClocks', 'readonly');
+  const [records] = await Promise.all([
+    requestToPromise(
+      tx
+        .objectStore('peerClocks')
+        .index('peer')
+        .getAll(WEB_DESKTOP_PENDING_PEER)
+    ),
+    transactionDone(tx),
+  ]);
+  return new Map(
+    records.map(({ docId, writes, deletes }) => [
+      docId,
+      { writes: new Map(writes ?? []), deletes: new Map(deletes ?? []) },
+    ])
+  );
 }
 
 /** Delay between attempts of a `writeDocOpsNow` write that failed twice in a row. */
@@ -859,6 +914,14 @@ export function createIdbWorkspaceStorage(options) {
   let delayRetry = false;
   /** @type {Error | null} */
   let quotaError = null;
+  /**
+   * The pending markers of a desktop replica, read at each open. A write
+   * changes them and stores the result in its own transaction, so the
+   * transaction reads nothing. The other connections post the marker changes
+   * of their committed writes, and this object applies them.
+   * @type {PendingMarkers}
+   */
+  let pendingMarkers = new Map();
 
   /** @param {MessageEvent} event */
   function handleChannelMessage(event) {
@@ -879,6 +942,18 @@ export function createIdbWorkspaceStorage(options) {
         if (typeof docId === 'string' && Number.isFinite(ms)) {
           noteClock(docId, ms);
         }
+      }
+    } else if (data.type === 'pendingMarkers' && Array.isArray(data.markers)) {
+      if (options.desktopReplica) {
+        applyPendingMarkerOps(
+          pendingMarkers,
+          data.markers.filter(
+            entry =>
+              Array.isArray(entry) &&
+              typeof entry[0] === 'string' &&
+              Array.isArray(entry[1])
+          )
+        );
       }
     } else if (data.type === 'changes') {
       /** @param {unknown} list */
@@ -952,9 +1027,24 @@ export function createIdbWorkspaceStorage(options) {
     if (!db) {
       if (!openPromise) {
         const gen = openGen;
-        const attempt = openWorkspaceIdb(options, {
+        /** @type {PendingMarkers | undefined} */
+        let stored;
+        const opened = openWorkspaceIdb(options, {
           indexedDB: options.indexedDB,
-        })
+        });
+        const attempt = (
+          options.desktopReplica
+            ? opened.then(async conn => {
+                try {
+                  stored = await readPendingMarkers(conn);
+                } catch (error) {
+                  conn.close();
+                  throw error;
+                }
+                return conn;
+              })
+            : opened
+        )
           .then(conn => {
             if (gen !== openGen || versionError) {
               conn.close();
@@ -964,6 +1054,7 @@ export function createIdbWorkspaceStorage(options) {
               throw versionError || new Error('IndexedDB storage was closed');
             }
             db = conn;
+            pendingMarkers = stored ?? new Map();
             if (typeof db.addEventListener === 'function') {
               db.addEventListener('versionchange', handleVersionChange);
             }
@@ -1008,12 +1099,23 @@ export function createIdbWorkspaceStorage(options) {
         indexedDB: options.indexedDB,
         createIfMissing: false,
       });
+      /** @type {PendingMarkers | undefined} */
+      let stored;
+      if (options.desktopReplica) {
+        try {
+          stored = await readPendingMarkers(conn);
+        } catch (error) {
+          conn.close();
+          throw error;
+        }
+      }
       if (gen !== openGen || versionError) {
         conn.close();
         throw versionError || new Error('IndexedDB storage was closed');
       }
       if (!db) {
         db = conn;
+        pendingMarkers = stored ?? new Map();
         if (typeof db.addEventListener === 'function') {
           db.addEventListener('versionchange', handleVersionChange);
         }
@@ -1200,8 +1302,10 @@ export function createIdbWorkspaceStorage(options) {
    * this call, so the write completes even when the page unloads right after
    * it. A request issued from a request callback does not run once the page
    * unloads, and a transaction that waits for one holds back every later
-   * transaction of the database, so the transaction reads nothing. The
-   * connection must be open (`open()` resolved).
+   * transaction of the database, so the transaction reads nothing. A desktop
+   * replica also stores the pending markers of the changed documents from the
+   * markers that it read at `open()`, and posts the marker changes after the
+   * commit. The connection must be open (`open()` resolved).
    *
    * Each update gets the time after the newest time that this object knows
    * for its document: the times it read (`getDocRaw`, `getDocTimestamps`, the
@@ -1280,10 +1384,11 @@ export function createIdbWorkspaceStorage(options) {
     if (ops.some(op => 'blobKey' in op)) dropStaleBlobs();
     /** @type {Map<string, number>} */
     const written = new Map();
+    const markers = options.desktopReplica ? pendingMarkerOps(ops) : new Map();
     /** @type {Promise<void>} */
     let committed;
     try {
-      const tx = beginDocWrite(ops, written);
+      const tx = beginDocWrite(ops, written, markers);
       committed = new Promise((resolve, reject) => {
         // Report the ops in the `complete` event itself, before any read
         // transaction that started after this one can complete.
@@ -1320,6 +1425,16 @@ export function createIdbWorkspaceStorage(options) {
             channel?.postMessage({ type: 'clocks', clocks: [...written] });
           } catch {
             // Broadcast errors must not cause committed writes to be retried.
+          }
+        }
+        if (markers.size) {
+          try {
+            channel?.postMessage({
+              type: 'pendingMarkers',
+              markers: [...markers],
+            });
+          } catch {
+            // A broadcast error must not start a retry of a committed write.
           }
         }
         postChanges({
@@ -1467,25 +1582,16 @@ export function createIdbWorkspaceStorage(options) {
   /**
    * @param {DocOp[]} ops
    * @param {Map<string, number>} written The time of each written document.
+   * @param {Map<string, PendingMarkerOp[]>} markers The marker changes of `ops`.
    * @returns {IDBTransaction}
    */
-  function beginDocWrite(ops, written) {
+  function beginDocWrite(ops, written, markers) {
     if (!db) {
       throw new Error('IndexedDB storage is not open');
     }
     const stores = ['updates', 'snapshots', 'clocks'];
     if (ops.some(op => 'blobKey' in op)) stores.push('blobs', 'blobData');
-    /** @type {Map<string, DocOp[]>} */
-    const markers = new Map();
-    if (options.desktopReplica) {
-      for (const op of ops) {
-        if (!('docId' in op) || ('bin' in op && !op.pendingWrite)) continue;
-        const changes = markers.get(op.docId) ?? [];
-        changes.push(op);
-        markers.set(op.docId, changes);
-      }
-      if (markers.size) stores.push('peerClocks');
-    }
+    if (markers.size) stores.push('peerClocks');
     const tx = db.transaction(stores, 'readwrite');
     const updatesStore = tx.objectStore('updates');
     const snapshotsStore = tx.objectStore('snapshots');
@@ -1529,8 +1635,22 @@ export function createIdbWorkspaceStorage(options) {
         clocksStore.put({ docId: op.docId, timestamp });
       }
       if (markers.size) {
-        writeDesktopPendingMarkers(tx.objectStore('peerClocks'), markers);
-      } else if (typeof tx.commit === 'function') {
+        applyPendingMarkerOps(pendingMarkers, markers);
+        const markersStore = tx.objectStore('peerClocks');
+        for (const docId of markers.keys()) {
+          const pending = pendingMarkers.get(docId);
+          if (pending) {
+            markersStore.put({
+              ...createPeerClock(WEB_DESKTOP_PENDING_PEER, docId),
+              writes: [...pending.writes],
+              deletes: [...pending.deletes],
+            });
+          } else {
+            markersStore.delete([WEB_DESKTOP_PENDING_PEER, docId]);
+          }
+        }
+      }
+      if (typeof tx.commit === 'function') {
         tx.commit();
       }
     } catch (error) {

@@ -3405,3 +3405,177 @@ void test('frame reads return each requested document once', async () => {
   }
   assert.deepEqual((await storage.listDocIds()).sort(), ['page', 'ws-dupes']);
 });
+
+function openDesktopReplica(idb, BroadcastChannelImpl, id) {
+  return createIdbWorkspaceStorage({
+    flavour: 'affine-cloud',
+    type: 'workspace',
+    id,
+    indexedDB: idb,
+    BroadcastChannelImpl,
+    desktopReplica: true,
+  });
+}
+
+void test('a desktop replica write with pending markers reads nothing and commits in the call', async t => {
+  const storage = openDesktopReplica(
+    createMemoryIdbFactory(),
+    createBroadcastBus(),
+    'ws-marker-unload'
+  );
+  t.after(() => storage.close());
+  const db = await storage.open();
+  const transaction = db.transaction.bind(db);
+  const reads = [];
+  let commits = 0;
+  let committedInCall = false;
+  t.mock.method(db, 'transaction', (stores, mode) => {
+    const tx = transaction(stores, mode);
+    if (mode !== 'readwrite') return tx;
+    const objectStore = tx.objectStore.bind(tx);
+    tx.objectStore = name => {
+      const store = objectStore(name);
+      for (const read of ['get', 'getAll', 'getAllKeys', 'openCursor']) {
+        const request = store[read]?.bind(store);
+        if (!request) continue;
+        store[read] = (...args) => {
+          reads.push(`${name}.${read}`);
+          return request(...args);
+        };
+      }
+      return store;
+    };
+    const commit = tx.commit.bind(tx);
+    tx.commit = () => {
+      commits += 1;
+      commit();
+    };
+    return tx;
+  });
+
+  const written = storage.writeDocOpsNow([
+    { docId: 'page', bin: Uint8Array.of(1), pendingWrite: ['tab', 1] },
+  ]);
+  committedInCall = commits === 1;
+  await written;
+
+  assert.deepEqual(reads, []);
+  assert.equal(committedInCall, true);
+  const { pending } = await storage.readDesktopReplica();
+  assert.deepEqual([...pending], [['page', [['tab', 1]]]]);
+});
+
+void test('pending markers of a desktop replica merge across a reopen, a deletion, and connections', async () => {
+  const idb = createMemoryIdbFactory();
+  const bus = createBroadcastBus();
+  const open = async () => {
+    const storage = openDesktopReplica(idb, bus, 'ws-marker-merge');
+    await storage.open();
+    return storage;
+  };
+  const write = (docId, writer, version) => ({
+    docId,
+    bin: Uint8Array.of(version),
+    pendingWrite: [writer, version],
+  });
+  const tabs = { first: await open(), second: await open() };
+
+  for (const [name, tab, ops, pending, deleted] of [
+    ['a first write', 'first', [write('page', 'a', 1)], [['a', 1]], undefined],
+    [
+      'a write of another connection keeps the marker of the first',
+      'second',
+      [write('page', 'b', 1)],
+      [
+        ['a', 1],
+        ['b', 1],
+      ],
+      undefined,
+    ],
+    [
+      'the first connection keeps the marker that the other posted',
+      'first',
+      [write('page', 'a', 2)],
+      [
+        ['a', 2],
+        ['b', 1],
+      ],
+      undefined,
+    ],
+    [
+      'a new connection merges with the stored markers',
+      'reopened',
+      [write('page', 'c', 1)],
+      [
+        ['a', 2],
+        ['b', 1],
+        ['c', 1],
+      ],
+      undefined,
+    ],
+    [
+      'an acknowledgement removes only its writers',
+      'reopened',
+      [
+        {
+          docId: 'page',
+          acknowledgedWrites: [
+            ['a', 2],
+            ['b', 1],
+          ],
+        },
+      ],
+      [['c', 1]],
+      undefined,
+    ],
+    [
+      'a deletion drops the write markers',
+      'reopened',
+      [{ docId: 'page', delete: true, pendingWrite: ['c', 2] }],
+      undefined,
+      [['c', 2]],
+    ],
+    [
+      'a delete receipt removes the record',
+      'reopened',
+      [{ docId: 'page', acknowledgedWrites: [['c', 2]], deleteReceipt: true }],
+      undefined,
+      undefined,
+    ],
+    [
+      'a write after the deletion starts from no marker in each connection',
+      'second',
+      [write('page', 'b', 2)],
+      [['b', 2]],
+      undefined,
+    ],
+  ]) {
+    if (!tabs[tab]) {
+      tabs.first.close();
+      tabs[tab] = await open();
+    }
+    await tabs[tab].writeDocOpsNow(ops);
+    const stored = await tabs[tab].readDesktopReplica();
+    assert.deepEqual(stored.pending.get('page'), pending, name);
+    assert.deepEqual(stored.deleted.get('page'), deleted, name);
+  }
+  const db = await tabs.second.open();
+  const records = await new Promise(resolve => {
+    const request = db
+      .transaction('peerClocks', 'readonly')
+      .objectStore('peerClocks')
+      .getAll();
+    request.onsuccess = () => resolve(request.result);
+  });
+  assert.deepEqual(
+    records.map(({ peer, docId, writes, deletes }) => [
+      peer,
+      docId,
+      writes,
+      deletes,
+    ]),
+    [['web-desktop-pending', 'page', [['b', 2]], []]]
+  );
+  tabs.second.close();
+  tabs.reopened.close();
+});

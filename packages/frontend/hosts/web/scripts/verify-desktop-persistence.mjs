@@ -550,6 +550,11 @@ async function createPage(page, workspaceId, title, body) {
     async () => (await page.evaluate(IME_STATE))?.value === ''
   );
   await page.send('Input.insertText', { text: body });
+  // A reload right after this call must not unload the page before the editor has the text.
+  await waitFor(
+    'the typed paragraph',
+    async () => (await page.evaluate(IME_STATE))?.value === body
+  );
   return docId;
 }
 

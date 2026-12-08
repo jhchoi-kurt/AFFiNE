@@ -440,8 +440,9 @@ impl DesktopShellView {
         workspaces
     }
 
+    /// Take the media and the document edits of the mounted editors, then save.
     pub(crate) fn save_mounted_local_media(&mut self, cx: &mut Context<Self>, flush: bool) {
-        self.editor_host.sync_blobs(&self.state.store, cx);
+        self.sync_editors(cx);
         self.save_local_workspaces_with(flush);
     }
 
@@ -1714,6 +1715,74 @@ mod tests {
                 })
                 .unwrap();
         });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn flush_in_the_turn_of_an_editor_edit_stores_the_edit_for_cold_reopen() {
+        use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+
+        use crate::{editor_host::tests::open_test_shell, split_view::DocViewMode};
+
+        const DOC: &str = "doc-arch";
+        const BODY: &str = "Typed right before the page unloads";
+
+        let local = Rc::new(MemoryStore::default());
+        let (state, sessions) = open(&local);
+        let (_, app, window, _) = open_test_shell(state, 1280, 800);
+        app.update(|cx| {
+            window
+                .update(cx, |shell, _, cx| {
+                    shell.bind_local_workspaces(sessions, local.clone(), NOW_MS, cx);
+                    let editor = shell
+                        .editor_host
+                        .ensure_pane_editor(
+                            shell.state.split.active().id,
+                            DOC,
+                            DocViewMode::Page,
+                            ThemeMode::Light,
+                            0.0,
+                            0.0,
+                            1280.0,
+                            800.0,
+                            &mut shell.state.store,
+                            cx,
+                        )
+                        .unwrap();
+                    editor.update(cx, |editor, cx| {
+                        editor.edit_document(cx, |doc| {
+                            let page = doc.workspace.page_mut(DOC).unwrap();
+                            let note = page
+                                .read_page_snapshot()
+                                .unwrap()
+                                .root
+                                .unwrap()
+                                .walk()
+                                .find(|node| matches!(node.content, BlockContent::Note { .. }))
+                                .unwrap()
+                                .id
+                                .clone();
+                            page.add_block(
+                                "flushed-paragraph",
+                                BlockSpec::Paragraph {
+                                    paragraph_type: ParagraphType::Text,
+                                    text: BODY.into(),
+                                },
+                                Some(&note),
+                                None,
+                                9_000_000,
+                            )
+                            .unwrap();
+                        });
+                    });
+                    // No editor observer has run yet in this turn.
+                    shell.save_mounted_local_media(cx, true);
+                })
+                .unwrap();
+        });
+
+        let (reopened, _) = open(&local);
+        assert!(body_texts(&reopened.store, DOC).contains(&BODY.to_owned()));
     }
 
     #[cfg(not(target_family = "wasm"))]
