@@ -243,6 +243,7 @@ impl DesktopShellView {
         let expected_generation = self.cloud.auth_generation(&scope);
         cx.notify();
         let task_scope = scope.clone();
+        self.cloud.background_read = true;
         self.run_cloud(
             async move |cloud| {
                 let quota = if need_quota {
@@ -263,6 +264,7 @@ impl DesktopShellView {
                 Ok((quota, sessions, sign_in))
             },
             move |this, (quota, sessions, sign_in), cx| {
+                this.cloud.background_read = false;
                 this.apply_account_security_result(
                     scope,
                     expected_generation,
@@ -271,9 +273,44 @@ impl DesktopShellView {
                     sign_in,
                     cx,
                 );
+                if let Some(scope) = this.deferred_sign_out().cloned() {
+                    this.sign_out_cloud(scope, None, cx);
+                }
+                this.cloud.deferred_sign_out = None;
             },
             cx,
         );
+    }
+
+    /// Whether an account action that the user starts has to wait for another one. The read of
+    /// the account settings facts makes no action wait.
+    pub(crate) fn cloud_action_busy(&self) -> bool {
+        (self.cloud.busy && !self.cloud.background_read) || self.deferred_sign_out().is_some()
+    }
+
+    /// The account of the sign-out that waits for the runtime, while that account stays signed in
+    /// with the same sign-in. An expired session or a new sign-in drops the sign-out.
+    fn deferred_sign_out(&self) -> Option<&AccountScope> {
+        self.cloud
+            .deferred_sign_out
+            .as_ref()
+            .filter(|(scope, generation)| {
+                self.cloud.access(scope) == AccountAccess::Active
+                    && self.cloud.auth_generation(scope) == *generation
+            })
+            .map(|(scope, _)| scope)
+    }
+
+    /// Sign `scope` out now, or as soon as the read of the account settings facts gives the
+    /// runtime back.
+    pub(crate) fn request_sign_out(&mut self, scope: AccountScope, cx: &mut Context<Self>) {
+        if self.cloud_runtime.is_none() && self.cloud.background_read {
+            let generation = self.cloud.auth_generation(&scope);
+            self.cloud.deferred_sign_out = Some((scope, generation));
+            cx.notify();
+        } else {
+            self.sign_out_cloud(scope, None, cx);
+        }
     }
 
     /// Load storage quota for `scope` unless it is already loading.
@@ -295,7 +332,7 @@ impl DesktopShellView {
         cx: &mut Context<Self>,
     ) {
         if self.cloud.current_session_id(&scope) == Some(session_id.as_str()) {
-            self.sign_out_cloud(scope, None, cx);
+            self.request_sign_out(scope, cx);
             return;
         }
         if !self.cloud_available() || self.cloud.access(&scope) != AccountAccess::Active {

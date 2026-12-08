@@ -1,35 +1,33 @@
 //! Unused blob management of the workspace storage settings.
 //!
-//! The list holds the blobs of the workspace that no document refers to. Each delete checks the
-//! references again just before it runs, so a blob that a document took up in the meantime
-//! stays. The check fails closed: when the content of a document is not known in full, the list
-//! shows the reason and offers nothing to delete.
+//! The list holds the blobs of a local workspace that no document refers to. Each delete of the
+//! selected blobs checks the references once more before its first blob goes, so a blob that a
+//! document took up after the list stays. The check fails closed: when the content of a
+//! document is not known in full, the list shows the reason and offers nothing to delete.
+//!
+//! A cloud workspace lists and deletes nothing. A synced replica holds the server state of the
+//! documents that this run opened only, so a copy of another document can miss a reference that
+//! a collaborator added, and a delete would remove a blob that is in use.
 
 use std::collections::BTreeSet;
 
-use affine_client::{
-    AccountAccess,
-    remote::{BlobReceiptKind, RemoteError},
-};
-use affine_store::AccountScope;
 use ui::{App, AsyncWindowContext, Entity, WeakEntity, Window};
 
-use crate::{WorkspaceKind, doc_store::DesktopDocStore, workbench::DesktopShellView};
+use crate::{
+    WorkspaceKind,
+    doc_store::{BlobCheckBlocked, DesktopDocStore},
+    settings_modal::i18n::StorageStrings,
+    workbench::DesktopShellView,
+};
 
 pub(super) const PAGE_SIZE: usize = 9;
-const CHANGED: &str = "The workspace changed. Try again.";
-pub(super) const NO_PORT: &str = "This server cannot manage the files of this workspace.";
 
-/// The workspace whose blobs the list shows, with the account generation of a cloud workspace.
+/// The workspace whose blobs the list shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum BlobOwner {
     Local(String),
-    Cloud {
-        scope: AccountScope,
-        remote: String,
-        shell_id: String,
-        generation: Option<u64>,
-    },
+    /// A cloud workspace, whose blobs the list never shows.
+    Cloud,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,19 +86,14 @@ impl UnusedBlobs {
     }
 }
 
-fn remote_message(error: &RemoteError) -> String {
-    match error {
-        RemoteError::TransientNetwork | RemoteError::RateLimited { .. } => {
-            "The server is not available. Try again.".to_owned()
-        }
-        RemoteError::SessionExpired | RemoteError::AccountDeleted => {
-            "Sign in again to manage the files of this workspace.".to_owned()
-        }
-        RemoteError::PermissionRevoked | RemoteError::ReadOnly => {
-            "You cannot manage the files of this workspace.".to_owned()
-        }
-        RemoteError::Protocol(_) => "The server sent a response that is not valid.".to_owned(),
-        other => other.to_string(),
+/// The message of a failed blob reference check: the reason that the workspace content is not
+/// known in full, or the error with `template` around it.
+fn check_message(t: &StorageStrings, template: &str, error: &anyhow::Error) -> String {
+    match error.downcast_ref::<BlobCheckBlocked>() {
+        Some(BlobCheckBlocked::NotSynced) => t.not_synced.to_owned(),
+        Some(BlobCheckBlocked::Loading(count)) => t.docs_loading.replace("{n}", &count.to_string()),
+        Some(BlobCheckBlocked::Missing(count)) => t.docs_missing.replace("{n}", &count.to_string()),
+        None => template.replace("{reason}", &error.to_string()),
     }
 }
 
@@ -110,73 +103,50 @@ impl DesktopShellView {
         let workspace = self.state().store.active_workspace();
         match workspace.kind {
             WorkspaceKind::Local => Some(BlobOwner::Local(workspace.id.clone())),
-            WorkspaceKind::Cloud => {
-                let (scope, remote, shell_id, _) = self.active_cloud_workspace()?;
-                let generation = self.cloud.auth_generation(&scope);
-                Some(BlobOwner::Cloud {
-                    scope,
-                    remote,
-                    shell_id,
-                    generation,
-                })
-            }
+            WorkspaceKind::Cloud => Some(BlobOwner::Cloud),
         }
     }
 
     /// Why the list cannot show the blobs of `owner`, if it cannot.
-    pub(super) fn blob_list_blocker(&self, owner: &BlobOwner) -> Option<&'static str> {
+    pub(super) fn blob_list_blocker(
+        &self,
+        t: &'static StorageStrings,
+        owner: &BlobOwner,
+    ) -> Option<&'static str> {
         match owner {
             BlobOwner::Local(_) => None,
-            BlobOwner::Cloud { scope, .. } => {
-                if self.cloud.access(scope) != AccountAccess::Active {
-                    Some("Sign in again to manage the files of this workspace.")
-                } else if self.collab_runtime.blob_management.is_none() {
-                    Some(NO_PORT)
-                } else {
-                    None
-                }
-            }
+            BlobOwner::Cloud => Some(t.cloud_unavailable),
         }
     }
 
     /// Why the blobs of `owner` cannot be deleted now, if they cannot.
-    pub(super) fn blob_delete_blocker(&self, owner: &BlobOwner) -> Option<&'static str> {
+    pub(super) fn blob_delete_blocker(
+        &self,
+        t: &'static StorageStrings,
+        owner: &BlobOwner,
+    ) -> Option<&'static str> {
         if self.blob_owner().as_ref() != Some(owner) {
-            return Some(CHANGED);
+            return Some(t.changed);
         }
         if self.state().store.is_readonly_sqlite() {
-            return Some("This workspace is read-only.");
+            return Some(t.read_only);
         }
         match owner {
-            BlobOwner::Local(_) => {
-                (!self.has_local_store()).then_some("This storage cannot delete files.")
-            }
-            BlobOwner::Cloud { scope, remote, .. } => {
-                if let Some(blocker) = self.blob_list_blocker(owner) {
-                    return Some(blocker);
-                }
-                if self.cloud.is_workspace_write_fenced(scope, remote) {
-                    return Some("This workspace is read-only.");
-                }
-                let panel = &self.collab.members;
-                let role = panel
-                    .capabilities()
-                    .filter(|_| panel.workspace.as_ref() == Some(&(scope.clone(), remote.clone())));
-                match role {
-                    None => Some("Checking your workspace role…"),
-                    Some(caps) if caps.is_owner || caps.is_admin => None,
-                    Some(_) => Some("Only the owner or an admin can delete files."),
-                }
-            }
+            BlobOwner::Local(_) => (!self.has_local_store()).then_some(t.cannot_delete),
+            BlobOwner::Cloud => Some(t.cloud_unavailable),
         }
     }
 
     /// The key and size of each blob that the local store and the editors keep for
     /// `workspace_id`. It reads no blob bytes.
-    fn local_blobs(&self, workspace_id: &str) -> Result<Vec<UnusedBlob>, String> {
+    fn local_blobs(
+        &self,
+        t: &StorageStrings,
+        workspace_id: &str,
+    ) -> Result<Vec<UnusedBlob>, String> {
         let stored = self
             .stored_blob_metadata(workspace_id)
-            .map_err(|error| format!("Cannot list the files of this workspace. {error}"))?;
+            .map_err(|error| t.list_failed.replace("{reason}", &error.to_string()))?;
         let mut blobs = std::collections::BTreeMap::new();
         let editors = self.editor_host().workspace_blob_sizes(workspace_id);
         for (key, size) in editors
@@ -197,60 +167,28 @@ impl DesktopShellView {
     }
 }
 
-/// Read the blobs of `owner` from the local store or the server.
+/// Read the blobs of the local workspace `owner` from the local store.
 async fn list_blobs(
+    t: &'static StorageStrings,
     shell: &WeakEntity<DesktopShellView>,
     owner: &BlobOwner,
     cx: &mut AsyncWindowContext,
 ) -> Result<Vec<UnusedBlob>, String> {
-    match owner {
-        BlobOwner::Local(workspace_id) => cx
-            .update(|_, app| shell.read_with(app, |shell, _| shell.local_blobs(workspace_id)))
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_else(|| Err(CHANGED.to_owned())),
-        BlobOwner::Cloud { scope, remote, .. } => {
-            let listed = blob_port(shell, cx)?
-                .list_workspace_blobs(scope, remote)
-                .await;
-            let listed = listed.map_err(|error| remote_message(&error))?;
-            Ok(listed
-                .into_iter()
-                .map(|blob| UnusedBlob {
-                    key: blob.key,
-                    mime: blob.mime,
-                    size: blob.size_bytes,
-                })
-                .collect())
-        }
-    }
-}
-
-/// A new blob management port for one request, so a request that a closed window drops
-/// takes no port from the others.
-fn blob_port(
-    shell: &WeakEntity<DesktopShellView>,
-    cx: &mut AsyncWindowContext,
-) -> Result<Box<dyn affine_client::remote::BlobManagementPort>, String> {
-    cx.update(|_, app| {
-        shell.read_with(app, |shell, _| {
-            shell
-                .collab_runtime
-                .blob_management
-                .as_ref()
-                .map(|ports| ports())
-        })
-    })
-    .ok()
-    .and_then(Result::ok)
-    .flatten()
-    .ok_or_else(|| NO_PORT.to_owned())
+    let BlobOwner::Local(workspace_id) = owner else {
+        return Err(t.cloud_unavailable.to_owned());
+    };
+    cx.update(|_, app| shell.read_with(app, |shell, _| shell.local_blobs(t, workspace_id)))
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_else(|| Err(t.changed.to_owned()))
 }
 
 /// Keep the blobs of `blobs` that no document of the workspace of `owner` refers to.
 ///
-/// The shell reads every document at once; the decode runs on the background executor.
+/// The shell syncs the editors and reads every document at once; the decode runs on the
+/// background executor.
 async fn keep_unused(
+    t: &'static StorageStrings,
     shell: &WeakEntity<DesktopShellView>,
     owner: &BlobOwner,
     blobs: Vec<UnusedBlob>,
@@ -263,78 +201,68 @@ async fn keep_unused(
         .update(|_, app| {
             shell.update(app, |shell, cx| {
                 if shell.blob_owner().as_ref() != Some(owner) {
-                    return Err(CHANGED.to_owned());
+                    return Err(t.changed.to_owned());
                 }
                 shell.sync_editors(cx);
                 shell
                     .state_mut()
                     .store
                     .blob_reference_sources()
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| check_message(t, t.check_failed, &error))
             })
         })
         .ok()
         .and_then(Result::ok)
-        .ok_or_else(|| CHANGED.to_owned())??;
+        .ok_or_else(|| t.changed.to_owned())??;
     let candidates: BTreeSet<String> = blobs.iter().map(|blob| blob.key.clone()).collect();
     let executor = cx
         .update(|_, app| app.background_executor().clone())
-        .map_err(|_| CHANGED.to_owned())?;
+        .map_err(|_| t.changed.to_owned())?;
     let referenced = executor
         .spawn(async move { DesktopDocStore::referenced_blob_keys(&sources, &candidates) })
         .await
-        .map_err(|error| format!("Cannot check which blobs are in use. {error}"))?;
+        .map_err(|error| check_message(t, t.check_failed, &error))?;
     Ok(blobs
         .into_iter()
         .filter(|blob| !referenced.contains(&blob.key))
         .collect())
 }
 
-/// Delete the blob `key` of `owner` for good.
+/// Delete the blob `key` of the local workspace `owner` for good.
 async fn purge(
+    t: &'static StorageStrings,
     shell: &WeakEntity<DesktopShellView>,
     owner: &BlobOwner,
     key: &str,
     cx: &mut AsyncWindowContext,
 ) -> Result<(), String> {
     let blocker = cx
-        .update(|_, app| shell.read_with(app, |shell, _| shell.blob_delete_blocker(owner)))
+        .update(|_, app| shell.read_with(app, |shell, _| shell.blob_delete_blocker(t, owner)))
         .ok()
         .and_then(Result::ok)
-        .unwrap_or(Some(CHANGED));
+        .unwrap_or(Some(t.changed));
     if let Some(blocker) = blocker {
         return Err(blocker.to_owned());
     }
-    match owner {
-        BlobOwner::Local(workspace_id) => cx
-            .update(|_, app| {
-                shell.update(app, |shell, _| {
-                    shell
-                        .delete_stored_blob(workspace_id, key)
-                        .map_err(|error| error.to_string())
-                })
-            })
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_else(|| Err(CHANGED.to_owned())),
-        BlobOwner::Cloud { scope, remote, .. } => {
-            let receipt = blob_port(shell, cx)?.purge_blob(scope, remote, key).await;
-            let receipt = receipt.map_err(|error| remote_message(&error))?;
-            if receipt.kind == BlobReceiptKind::Deleted
-                && &receipt.scope == scope
-                && &receipt.workspace_id == remote
-                && receipt.key == key
-            {
-                Ok(())
-            } else {
-                Err("The server confirmed another file.".to_owned())
-            }
-        }
-    }
+    // The delete blocker refuses a cloud workspace first.
+    let BlobOwner::Local(workspace_id) = owner else {
+        return Err(t.cloud_unavailable.to_owned());
+    };
+    cx.update(|_, app| {
+        shell.update(app, |shell, _| {
+            shell
+                .delete_stored_blob(workspace_id, key)
+                .map_err(|error| error.to_string())
+        })
+    })
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_else(|| Err(t.changed.to_owned()))
 }
 
 /// Read the unused blobs of `owner` again and show them in `state`.
 pub(super) fn reload(
+    t: &'static StorageStrings,
     state: &Entity<UnusedBlobs>,
     shell: &Entity<DesktopShellView>,
     owner: BlobOwner,
@@ -349,8 +277,10 @@ pub(super) fn reload(
             };
         }
         blobs.owner = Some(owner.clone());
+        // The answer of a delete that runs is dropped from here on.
         blobs.request = blobs.request.wrapping_add(1);
         blobs.loading = true;
+        blobs.deleting = false;
         blobs.error = None;
         cx.notify();
         blobs.request
@@ -359,9 +289,9 @@ pub(super) fn reload(
     let shell = shell.downgrade();
     window
         .spawn(app, async move |cx| {
-            let listed = list_blobs(&shell, &owner, cx).await;
+            let listed = list_blobs(t, &shell, &owner, cx).await;
             let result = match listed {
-                Ok(blobs) => keep_unused(&shell, &owner, blobs, cx).await,
+                Ok(blobs) => keep_unused(t, &shell, &owner, blobs, cx).await,
                 Err(error) => Err(error),
             };
             let _ = cx.update(|_, app| {
@@ -402,12 +332,13 @@ pub(super) fn reload(
 
 /// Delete the selected blobs that a fresh check still finds unused.
 pub(super) fn delete_selected(
+    t: &'static StorageStrings,
     state: &Entity<UnusedBlobs>,
     shell: &Entity<DesktopShellView>,
     window: &mut Window,
     app: &mut App,
 ) {
-    let Some((owner, selected)) = state.update(app, |blobs, cx| {
+    let Some((owner, request, selected)) = state.update(app, |blobs, cx| {
         let owner = blobs.owner.clone()?;
         if blobs.deleting || blobs.loading {
             return None;
@@ -426,7 +357,7 @@ pub(super) fn delete_selected(
         blobs.deleting = true;
         blobs.notice = None;
         cx.notify();
-        Some((owner, selected))
+        Some((owner, blobs.request, selected))
     }) else {
         return;
     };
@@ -439,10 +370,10 @@ pub(super) fn delete_selected(
             let mut deleted = BTreeSet::new();
             let mut failed = BTreeSet::new();
             let mut error = None;
-            match keep_unused(&shell, &owner, selected, cx).await {
+            match keep_unused(t, &shell, &owner, selected, cx).await {
                 Ok(unused) => {
                     for blob in unused {
-                        match purge(&shell, &owner, &blob.key, cx).await {
+                        match purge(t, &shell, &owner, &blob.key, cx).await {
                             Ok(()) => {
                                 deleted.insert(blob.key);
                             }
@@ -461,8 +392,9 @@ pub(super) fn delete_selected(
             let kept = requested.len() - deleted.len() - failed.len();
             let _ = cx.update(|_, app| {
                 let _ = target.update(app, |blobs, cx| {
-                    // A list of another workspace or sign-in replaced this one meanwhile.
-                    if blobs.owner.as_ref() != Some(&owner) {
+                    // A reset or a list of another workspace or sign-in replaced this one
+                    // meanwhile.
+                    if blobs.owner.as_ref() != Some(&owner) || blobs.request != request {
                         return;
                     }
                     blobs.deleting = false;
@@ -471,16 +403,17 @@ pub(super) fn delete_selected(
                             && (failed.contains(&blob.key) || !requested.contains(&blob.key))
                     });
                     blobs.page = blobs.page.min(blobs.page_count() - 1);
+                    let deleted_count = deleted.len().to_string();
                     blobs.notice = Some(match error {
-                        Some(message) => Err(format!(
-                            "Could not delete {} blobs. {message}",
-                            failed.len()
-                        )),
-                        None if kept > 0 => Ok(format!(
-                            "Deleted {} blobs. {kept} blobs are in use again and stay.",
-                            deleted.len()
-                        )),
-                        None => Ok(format!("Deleted {} blobs.", deleted.len())),
+                        Some(message) => Err(t
+                            .delete_failed
+                            .replace("{n}", &failed.len().to_string())
+                            .replace("{reason}", &message)),
+                        None if kept > 0 => Ok(t
+                            .deleted_kept
+                            .replace("{n}", &deleted_count)
+                            .replace("{kept}", &kept.to_string())),
+                        None => Ok(t.deleted.replace("{n}", &deleted_count)),
                     });
                     blobs.selected = failed;
                     cx.notify();

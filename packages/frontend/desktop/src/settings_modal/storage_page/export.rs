@@ -11,7 +11,7 @@ use crate::{
         MODAL_ID, SettingsModal,
         controls::{FocusStops, control_row, section},
         file_save::replace_file,
-        i18n::SettingsStrings,
+        i18n::{SettingsStrings, StorageStrings},
         navigation::action,
     },
     workbench::DesktopShellView,
@@ -19,9 +19,6 @@ use crate::{
 
 const EXPORT_FULL: &str = "desktop.settings.storage.export";
 const EXPORT_QUICK: &str = "desktop.settings.storage.export_quick";
-const QUICK_LABEL: &str = "Quick Export";
-const QUICK_DESCRIPTION: &str =
-    "Export every document of this workspace without its files. The backup is smaller.";
 
 /// What a `.affine` backup holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,14 +99,23 @@ impl SettingsModal {
             (
                 BackupKind::Quick,
                 EXPORT_QUICK,
-                QUICK_LABEL,
-                QUICK_DESCRIPTION,
-                QUICK_LABEL,
+                t.storage.quick_export,
+                t.storage.quick_export_desc,
+                t.storage.quick_export,
             ),
         ]
         .map(|(kind, id, label, description, button_label)| {
             let button = self
-                .export_button(kind, id, workspace_id, &feedback, stops, window, app)
+                .export_button(
+                    kind,
+                    id,
+                    workspace_id,
+                    t.storage,
+                    &feedback,
+                    stops,
+                    window,
+                    app,
+                )
                 .h(px(32.0))
                 .px(px(14.0))
                 .flex_shrink(0.0)
@@ -125,7 +131,7 @@ impl SettingsModal {
                     1.0
                 })
                 .child(if busy == Some(kind) {
-                    "Exporting…"
+                    t.storage.exporting
                 } else {
                     button_label
                 });
@@ -156,6 +162,7 @@ impl SettingsModal {
         kind: BackupKind,
         id: &'static str,
         workspace_id: &str,
+        strings: &'static StorageStrings,
         feedback: &ui::Entity<ExportFeedback>,
         stops: &mut FocusStops,
         window: &mut Window,
@@ -204,7 +211,7 @@ impl SettingsModal {
                             match produced {
                                 Ok(Ok(Ok(Some(backup)))) => Some(
                                     executor
-                                        .spawn(async move { save_backup(&path, &backup) })
+                                        .spawn(async move { save_backup(strings, &path, &backup) })
                                         .await,
                                 ),
                                 Ok(Ok(Err(err))) => Some(Err(err.to_string())),
@@ -229,16 +236,15 @@ impl SettingsModal {
 
 /// Write `backup` to `path` in full or keep the previous file.
 pub(super) fn save_backup(
+    t: &StorageStrings,
     path: &std::path::Path,
     backup: &WorkspaceBackup,
 ) -> Result<String, String> {
     replace_file(path, |file| file.write_all(&backup.bytes))
         .map(|()| {
-            format!(
-                "Exported {} ({})",
-                path.display(),
-                format_bytes(backup.bytes.len())
-            )
+            t.exported
+                .replace("{path}", &path.display().to_string())
+                .replace("{size}", &format_bytes(backup.bytes.len()))
         })
-        .map_err(|err| format!("Could not save the backup. {err}"))
+        .map_err(|err| t.save_failed.replace("{reason}", &err.to_string()))
 }

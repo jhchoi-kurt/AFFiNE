@@ -1,6 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! Unused blob management of a cloud workspace on the Storage settings page.
+//! The Storage settings page of a cloud workspace: it lists and deletes no blob.
 
 use std::{
     cell::RefCell,
@@ -9,7 +9,7 @@ use std::{
 };
 
 use affine_client::{
-    HostKind, WorkspaceSession,
+    HostKind, WorkspaceSession, WorkspaceSyncStatus,
     auth::AccountAccess,
     remote::{
         BlobManagementPort, BlobReceipt, BlobReceiptKind, DocumentPeer, ManagedBlob, PeerInput,
@@ -20,9 +20,7 @@ use affine_store::{AccountScope, DocAddress, PeerSyncEvent, PeerSyncState};
 use ui_tokens::ThemeMode;
 use y_octo::Any;
 
-use super::tests::{
-    NOW, ROWS, has_element, listed_rows, notice, open_session, reference_update, scroll_to_end,
-};
+use super::tests::{NOW, has_element, listed_rows, open_session, reference_update, scroll_to_end};
 use crate::{
     DesktopAppState, WorkspaceKind,
     cloud::{CloudBinding, DesktopCollabPorts},
@@ -83,29 +81,6 @@ struct ServerBlobs {
     listed: Vec<ManagedBlob>,
     lists: usize,
     purged: Vec<String>,
-    /// Holds each purge answer until the test clears it.
-    held: bool,
-    waker: Option<std::task::Waker>,
-}
-
-/// Resolves once the test stops holding the purge answers.
-struct Held(Rc<RefCell<ServerBlobs>>);
-
-impl std::future::Future for Held {
-    type Output = ();
-
-    fn poll(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<()> {
-        let mut server = self.0.borrow_mut();
-        if server.held {
-            server.waker = Some(cx.waker().clone());
-            std::task::Poll::Pending
-        } else {
-            std::task::Poll::Ready(())
-        }
-    }
 }
 
 struct FakeBlobPort(Rc<RefCell<ServerBlobs>>);
@@ -128,12 +103,8 @@ impl BlobManagementPort for FakeBlobPort {
         workspace_id: &'a str,
         key: &'a str,
     ) -> RemoteFuture<'a, BlobReceipt> {
-        let mut server = self.0.borrow_mut();
-        server.purged.push(key.to_owned());
-        server.listed.retain(|blob| blob.key != key);
-        let held = Held(self.0.clone());
+        self.0.borrow_mut().purged.push(key.to_owned());
         Box::pin(async move {
-            held.await;
             Ok(BlobReceipt {
                 scope: scope.clone(),
                 workspace_id: workspace_id.to_owned(),
@@ -153,9 +124,13 @@ fn managed(key: &str) -> ManagedBlob {
     }
 }
 
-/// A synced cloud workspace whose server lists `used`, `unused-1`, and `unused-2`, with a
-/// document that uses `used`, and the Storage settings page open.
-fn cloud_storage_session() -> (Session, Rc<RefCell<ServerBlobs>>, AccountScope) {
+const NOTE: &str =
+    "This device cannot confirm that its copy of each document of a cloud workspace is current";
+
+/// A synced cloud workspace owned by the account, whose server lists `used`, `unused-1`, and
+/// `unused-2`, with every document hydrated and one that uses `used`, and the Storage settings
+/// page open. `blob_ports` says whether the server manages the files of its workspaces.
+fn cloud_storage_session(blob_ports: bool) -> (Session, Rc<RefCell<ServerBlobs>>) {
     const REMOTE: &str = "remote-ws";
     let scope = AccountScope {
         origin: "https://example.com".parse().unwrap(),
@@ -183,9 +158,11 @@ fn cloud_storage_session() -> (Session, Rc<RefCell<ServerBlobs>>, AccountScope) 
         )
         .unwrap();
         replica.bind_document_peer(Box::new(ReadyPeer)).unwrap();
+        assert_eq!(replica.sync_status(), WorkspaceSyncStatus::Synced);
         let replica = Arc::new(Mutex::new(replica));
         let editor_updates = crate::doc_store::PendingUpdates::default();
         let store = &mut view.state_mut().store;
+        // Every page holds a copy, also the ones that no editor shows.
         for entry in store.docs.values_mut() {
             entry.hydration = DocHydrationState::Hydrated;
         }
@@ -230,14 +207,14 @@ fn cloud_storage_session() -> (Session, Rc<RefCell<ServerBlobs>>, AccountScope) 
             member_count: 1,
             is_selfhosted: false,
         });
+        let blob_management = blob_ports.then(|| {
+            let server = server.clone();
+            Rc::new(move || Box::new(FakeBlobPort(server.clone())) as Box<dyn BlobManagementPort>)
+                as Rc<dyn Fn() -> Box<dyn BlobManagementPort>>
+        });
         view.attach_collab_ports(
             DesktopCollabPorts {
-                blob_management: Some({
-                    let server = server.clone();
-                    Rc::new(move || {
-                        Box::new(FakeBlobPort(server.clone())) as Box<dyn BlobManagementPort>
-                    })
-                }),
+                blob_management,
                 ..Default::default()
             },
             cx,
@@ -247,115 +224,45 @@ fn cloud_storage_session() -> (Session, Rc<RefCell<ServerBlobs>>, AccountScope) 
     session.click(Page::Storage.id());
     session.run_until_parked();
     scroll_to_end(&session);
-    (session, server, scope)
+    (session, server)
 }
 
+const BLOCKED: &str = "desktop.settings.storage.unused_blobs.blocked";
+
 #[test]
-fn cloud_unused_blobs_list_purge_and_stop_after_the_account_generation_changes() {
-    let (session, server, scope) = cloud_storage_session();
-    assert_eq!(listed_rows(&session), ["unused-1", "unused-2"]);
-
-    session.click(&format!("{ROWS}.0"));
-    session.click("desktop.settings.storage.unused_blobs.delete");
-    scroll_to_end(&session);
-    session.click("desktop.settings.storage.unused_blobs.confirm_delete");
-    session.run_until_parked();
-    assert_eq!(server.borrow().purged, ["unused-1"]);
-    assert_eq!(notice(&session).as_deref(), Some("Deleted 1 blobs."));
-    assert_eq!(listed_rows(&session), ["unused-2"]);
-
-    // A sign-out and a new sign-in of the account between the list and the delete.
-    session.click(&format!("{ROWS}.0"));
-    session.click("desktop.settings.storage.unused_blobs.delete");
-    scroll_to_end(&session);
-    let lists = server.borrow().lists;
-    session.shell(|view, _, _| {
-        view.cloud.auth_generations.insert(scope.clone(), 2);
+fn a_synced_cloud_workspace_never_lists_or_purges_blobs() {
+    let (session, server) = cloud_storage_session(true);
+    let note = session.shell(|_, window, _| {
+        let elements = &window.frame_snapshot().elements;
+        elements.get(BLOCKED).and_then(|note| note.text.clone())
     });
-    session.click("desktop.settings.storage.unused_blobs.confirm_delete");
-    session.run_until_parked();
-    assert_eq!(server.borrow().purged, ["unused-1"]);
-    // The list of the earlier sign-in is dropped and read again.
-    assert!(server.borrow().lists > lists);
-    assert_eq!(listed_rows(&session), ["unused-2"]);
-}
-
-#[test]
-fn a_delete_that_ends_after_a_new_sign_in_leaves_the_new_list_alone() {
-    let (session, server, scope) = cloud_storage_session();
-    server.borrow_mut().held = true;
-    session.click(&format!("{ROWS}.0"));
-    session.click("desktop.settings.storage.unused_blobs.delete");
-    scroll_to_end(&session);
-    session.click("desktop.settings.storage.unused_blobs.confirm_delete");
-    session.run_until_parked();
-    assert_eq!(server.borrow().purged, ["unused-1"]);
-    // The list and its delete button stay while the server holds the answer.
-    assert_eq!(listed_rows(&session), ["unused-1", "unused-2"]);
-    assert!(has_element(
-        &session,
-        "desktop.settings.storage.unused_blobs.delete"
-    ));
-    // The account signs in again while the server still holds the answer.
+    assert!(
+        note.as_ref().is_some_and(|note| note.starts_with(NOTE)),
+        "{note:?}"
+    );
+    assert!(listed_rows(&session).is_empty());
+    for control in ["delete", "confirm", "confirm_delete", "select_all", "retry"] {
+        assert!(!has_element(
+            &session,
+            &format!("desktop.settings.storage.unused_blobs.{control}")
+        ));
+    }
+    // More frames and an account change read nothing and delete nothing either.
     session.shell(|view, window, _| {
-        view.cloud.auth_generations.insert(scope.clone(), 2);
+        view.cloud
+            .auth_generations
+            .insert(view.cloud.active_scope.clone().unwrap(), 2);
         window.refresh();
     });
     session.run_until_parked();
-    let waker = {
-        let mut server = server.borrow_mut();
-        server.held = false;
-        server.waker.take()
-    };
-    waker.unwrap().wake();
-    session.run_until_parked();
     scroll_to_end(&session);
-    assert_eq!(notice(&session), None);
-    assert_eq!(listed_rows(&session), ["unused-2"]);
-    session.click(&format!("{ROWS}.0"));
-    session.click("desktop.settings.storage.unused_blobs.delete");
-    scroll_to_end(&session);
-    session.click("desktop.settings.storage.unused_blobs.confirm_delete");
-    session.run_until_parked();
-    assert_eq!(server.borrow().purged, ["unused-1", "unused-2"]);
-    assert_eq!(notice(&session).as_deref(), Some("Deleted 1 blobs."));
+    assert_eq!(server.borrow().lists, 0);
+    assert!(server.borrow().purged.is_empty());
 }
 
 #[test]
-fn a_blocked_cloud_workspace_drops_the_selection_and_reads_the_list_again() {
-    let (session, server, scope) = cloud_storage_session();
-    session.click(&format!("{ROWS}.0"));
-    session.click("desktop.settings.storage.unused_blobs.delete");
-    scroll_to_end(&session);
-    assert!(has_element(
-        &session,
-        "desktop.settings.storage.unused_blobs.confirm"
-    ));
-    let set_access = |access| {
-        session.shell(|view, window, _| {
-            view.cloud.access.insert(scope.clone(), access);
-            window.refresh();
-        });
-        session.run_until_parked();
-        scroll_to_end(&session);
-    };
-    set_access(AccountAccess::SignedOut);
-    assert!(listed_rows(&session).is_empty());
-    assert!(!has_element(
-        &session,
-        "desktop.settings.storage.unused_blobs.confirm"
-    ));
-    let lists = server.borrow().lists;
-    set_access(AccountAccess::Active);
-    assert_eq!(server.borrow().lists, lists + 1);
-    assert_eq!(listed_rows(&session), ["unused-1", "unused-2"]);
-    assert!(!has_element(
-        &session,
-        "desktop.settings.storage.unused_blobs.delete"
-    ));
-    assert!(!has_element(
-        &session,
-        "desktop.settings.storage.unused_blobs.confirm"
-    ));
-    assert!(server.borrow().purged.is_empty());
+fn a_cloud_workspace_without_blob_management_shows_no_unused_blob_section() {
+    let (session, server) = cloud_storage_session(false);
+    assert!(!has_element(&session, BLOCKED));
+    assert_eq!(server.borrow().lists, 0);
 }

@@ -404,29 +404,15 @@ impl WorkspaceSummary {
     }
 
     fn new_with_strings(name: &str, storage: WorkspaceStorage, t: &i18n::SettingsStrings) -> Self {
+        let s = t.storage;
         let (sync, storage, detail) = match storage {
-            WorkspaceStorage::Backup => (
-                t.sync_readonly,
-                "Read-only SQLite backup".to_owned(),
-                "This workspace opens from a backup file. Changes are not saved to it.",
-            ),
+            WorkspaceStorage::Backup => (t.sync_readonly, s.backup_title, s.backup_detail),
             // The session has a server, but the shell does not know if a sync completed.
-            WorkspaceStorage::Server => (
-                t.sync_server,
-                format!("{name} is configured for server sync"),
-                "Local changes are saved on this device and sync with the configured server when connected.",
-            ),
-            WorkspaceStorage::Device => (
-                t.sync_local,
-                format!("{name} is saved on this device"),
-                "Changes are saved on this device only. They do not sync to AFFiNE Cloud.",
-            ),
-            WorkspaceStorage::Memory => (
-                t.sync_memory,
-                format!("{name} is an in-memory session"),
-                "This session is not connected to storage. When it ends, your changes are lost.",
-            ),
+            WorkspaceStorage::Server => (t.sync_server, s.server_title, s.server_detail),
+            WorkspaceStorage::Device => (t.sync_local, s.device_title, s.device_detail),
+            WorkspaceStorage::Memory => (t.sync_memory, s.memory_title, s.memory_detail),
         };
+        let storage = storage.replace("{name}", name);
         Self {
             sync,
             storage: (storage, detail),

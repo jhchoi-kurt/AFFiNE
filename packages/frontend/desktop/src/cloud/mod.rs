@@ -137,6 +137,12 @@ pub struct DesktopCloudState {
     pub(crate) dialog_revision: u64,
     pub(crate) move_request: Option<CloudMoveRequest>,
     pub(crate) busy: bool,
+    /// The runtime runs only the read of the account settings facts, which no user action waits
+    /// for.
+    pub(crate) background_read: bool,
+    /// A sign-out that waits for the read of the account settings facts to give the runtime back,
+    /// with the sign-in generation of the account when the user asked for it.
+    pub(crate) deferred_sign_out: Option<(AccountScope, Option<u64>)>,
     pub(super) sign_in_pending: bool,
     pub(super) cancel_provider_probe: Option<Box<dyn FnOnce()>>,
     pub(crate) error: Option<String>,

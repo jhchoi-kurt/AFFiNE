@@ -20,6 +20,7 @@ use affine_store::{
 };
 use serde::{Deserialize, Serialize};
 
+pub(crate) use backup::BlobCheckBlocked;
 pub use backup::WorkspaceBackup;
 use blocksuite_playground_doc::{
     read::PageSnapshot, session::PageDocSession, try_random_client_id,

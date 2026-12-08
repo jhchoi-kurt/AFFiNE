@@ -43,7 +43,7 @@ impl SettingsModal {
             super::account_security::ensure_loaded(&self.shell, scope, app);
         }
         let view = self.shell.read(app);
-        let busy = view.cloud.busy;
+        let busy = view.cloud_action_busy();
         let palette = self.palette;
         let mut card = div()
             .w_full()
@@ -138,7 +138,7 @@ impl SettingsModal {
             let activate = move |app: &mut App| {
                 let _ = weak.update(app, |shell, cx| match (&active_for_btn, access) {
                     (Some(scope), AccountAccess::Active) => {
-                        shell.sign_out_cloud(scope.clone(), None, cx)
+                        shell.request_sign_out(scope.clone(), cx)
                     }
                     (Some(scope), AccountAccess::ReauthRequired) => {
                         shell.open_cloud_sign_in(None, Some(scope.clone()), String::new(), cx)
@@ -297,15 +297,18 @@ impl AccountCard {
             Self::SignIn(scope) => (
                 crate::i18n::settings_sign(locale).to_owned(),
                 crate::i18n::sync_affine_cloud(locale).to_owned(),
+                // The signed-out avatar of `0.27.5`: `--affine-white` behind the logo, and the
+                // logo and the outline in `--affine-icon-secondary`.
                 div()
-                    .bg(ui::white())
+                    .bg(palette.white)
                     .border_1()
-                    .border_color(palette.border)
+                    .border_color(palette.icon_secondary)
+                    .pb(px(2.0))
                     .child(
                         ui::svg()
                             .data(ui_tokens::icons::LOGO_1.svg.as_bytes())
                             .size(px(20.0))
-                            .text_color(ui::black()),
+                            .text_color(palette.icon_secondary),
                     ),
                 scope,
             ),

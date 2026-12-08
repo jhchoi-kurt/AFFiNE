@@ -67,11 +67,11 @@ impl SettingsModal {
         let storage = WorkspaceStorage::of(shell);
         let web = cfg!(target_family = "wasm") || state.web_chrome;
         let ls = crate::i18n::local_share(crate::i18n::Locale::parse(&state.display_language));
-        #[cfg(not(target_arch = "wasm32"))]
         let settings_strings = super::i18n::strings_for(&state.display_language);
+        let t = settings_strings.storage;
         let (title, detail) = WorkspaceSummary::of(shell).storage;
         let detail = if web && storage == WorkspaceStorage::Device {
-            "This workspace is saved in IndexedDB in this browser. It does not sync to AFFiNE Cloud."
+            t.browser_storage
         } else {
             detail
         };
@@ -102,7 +102,7 @@ impl SettingsModal {
                 None,
                 [control_row(
                     ls.sync_affine_cloud,
-                    "Access this workspace from your other devices.",
+                    t.sync_cloud_desc,
                     button,
                     stacked,
                     palette,
@@ -114,7 +114,7 @@ impl SettingsModal {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if !web {
-            sections.push(self.native_usage(window, app));
+            sections.push(self.native_usage(t, window, app));
             if export_allowed {
                 sections.push(self.backup_section(
                     &workspace.id,
@@ -159,7 +159,12 @@ struct UsageKey {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl SettingsModal {
-    fn native_usage(&self, window: &mut Window, app: &mut App) -> Div {
+    fn native_usage(
+        &self,
+        t: &super::i18n::StorageStrings,
+        window: &mut Window,
+        app: &mut App,
+    ) -> Div {
         let shell = self.shell.read(app);
         let store = &shell.state().store;
         let workspace = store.active_workspace();
@@ -240,27 +245,25 @@ impl SettingsModal {
         }
         let usage = state.read(app);
         let palette = self.palette;
-        let count = format!("{docs} documents");
+        let count = t.documents.replace("{n}", &docs.to_string());
         let label = if key_requires_disk(usage) {
-            "Blobs"
+            t.blobs
         } else {
-            "Loaded blobs"
+            t.loaded_blobs
         };
         let bytes = if usage.loading {
-            "Loading…".to_owned()
+            t.loading.to_owned()
         } else if !usage.complete && key_requires_disk(usage) {
-            "Storage use unavailable".to_owned()
+            t.usage_unavailable.to_owned()
         } else {
-            format!(
-                "{} blobs, {}",
-                usage.blob_count,
-                format_bytes(usage.blob_bytes)
-            )
+            t.blob_usage
+                .replace("{n}", &usage.blob_count.to_string())
+                .replace("{size}", &format_bytes(usage.blob_bytes))
         };
         section(
-            Some("Storage use"),
+            Some(t.storage_use),
             [
-                setting_row("Workspace", count.clone(), palette)
+                setting_row(t.workspace, count.clone(), palette)
                     .snapshot("desktop.settings.storage.documents", Some(MODAL_ID))
                     .snapshot_text(count),
                 setting_row(label, bytes.clone(), palette)

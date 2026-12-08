@@ -29,7 +29,35 @@ const DATE_FORMAT_TRIGGER_ID: &str = "desktop.settings.editor.date_format";
 #[derive(Default)]
 pub(super) struct DateFormatMenuState {
     pub(super) open: bool,
+    /// The item that the keyboard marks while the menu is open.
+    highlight: usize,
     trigger_bottom_left: Option<ui::Point<ui::Pixels>>,
+}
+
+/// What a key on the date format trigger does to the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuKey {
+    /// Open the menu on the current format.
+    Open,
+    /// Mark another item.
+    Highlight(usize),
+    /// Select the marked item and close the menu.
+    Select(usize),
+}
+
+/// The effect of `key` on a menu that is `open` with `highlight` marked, as the language menu
+/// reads its keys.
+fn date_format_menu_key(key: &str, open: bool, highlight: usize) -> Option<MenuKey> {
+    let last = NewDocDateTitleFormat::ALL.len() - 1;
+    match (open, key) {
+        (false, "enter" | "space" | "down") => Some(MenuKey::Open),
+        (true, "enter" | "space") => Some(MenuKey::Select(highlight.min(last))),
+        (true, "down") => Some(MenuKey::Highlight((highlight + 1).min(last))),
+        (true, "up") => Some(MenuKey::Highlight(highlight.saturating_sub(1))),
+        (true, "home") => Some(MenuKey::Highlight(0)),
+        (true, "end") => Some(MenuKey::Highlight(last)),
+        _ => None,
+    }
 }
 
 pub(super) fn date_format_menu_state(
@@ -67,18 +95,19 @@ fn update_editor_setting(
     });
 }
 
-fn date_format_label(format: NewDocDateTitleFormat) -> &'static str {
+fn date_format_label(format: NewDocDateTitleFormat, journal: &'static str) -> &'static str {
     match format {
         NewDocDateTitleFormat::DayMonthYear => "DD-MM-YYYY",
         NewDocDateTitleFormat::MonthDayYear => "MM-DD-YYYY",
         NewDocDateTitleFormat::YearMonthDay => "YYYY-MM-DD",
-        NewDocDateTitleFormat::Journal => "Journal",
+        NewDocDateTitleFormat::Journal => journal,
     }
 }
 
 fn date_format_selector(
     shell: &Entity<DesktopShellView>,
     current: NewDocDateTitleFormat,
+    journal: &'static str,
     palette: DesktopPalette,
     mode: ThemeMode,
     menu: &Entity<DateFormatMenuState>,
@@ -91,25 +120,32 @@ fn date_format_selector(
     let keyboard = window.last_input_was_keyboard();
     let menu_state = menu.read(app);
     let open = menu_state.open;
+    let highlight = menu_state.highlight;
     let trigger_bottom_left = menu_state.trigger_bottom_left;
 
+    let current_index = NewDocDateTitleFormat::ALL
+        .iter()
+        .position(|format| *format == current)
+        .unwrap_or(0);
     let toggle_menu = {
         let menu = menu.clone();
         move |app: &mut App| {
             menu.update(app, |state, cx| {
                 state.open = !state.open;
+                state.highlight = current_index;
                 cx.notify();
             });
         }
     };
-    let key_toggle = toggle_menu.clone();
+    let key_menu = menu.clone();
+    let key_shell = shell.downgrade();
     let down_focus = stop.handle.clone();
     let probe_menu = menu.clone();
     let trigger = div()
         .id(DATE_FORMAT_TRIGGER_ID)
         .snapshot(DATE_FORMAT_TRIGGER_ID, Some(MODAL_ID))
         .snapshot_focused(focused)
-        .snapshot_text(date_format_label(current))
+        .snapshot_text(date_format_label(current, journal))
         .track_focus(&stop.handle)
         .h(px(32.0))
         .min_w(px(150.0))
@@ -134,15 +170,36 @@ fn date_format_selector(
         })
         .on_click(move |_, _, app| toggle_menu(app))
         .on_key_down(move |event, window, app| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                && !event.keystroke.modifiers.modified()
-            {
-                key_toggle(app);
-                window.prevent_default();
-                app.stop_propagation();
+            if event.keystroke.modifiers.modified() {
+                return;
             }
+            let state = key_menu.read(app);
+            let Some(effect) =
+                date_format_menu_key(event.keystroke.key.as_str(), state.open, state.highlight)
+            else {
+                return;
+            };
+            match effect {
+                MenuKey::Open | MenuKey::Highlight(_) => key_menu.update(app, |state, cx| {
+                    state.open = true;
+                    state.highlight = match effect {
+                        MenuKey::Highlight(index) => index,
+                        _ => current_index,
+                    };
+                    cx.notify();
+                }),
+                MenuKey::Select(index) => {
+                    let format = NewDocDateTitleFormat::ALL[index];
+                    update_editor_setting(&key_shell, app, |state| {
+                        state.editor_settings.new_doc_date_title_format = format;
+                    });
+                    close_date_format_if_open(&key_menu, app);
+                }
+            }
+            window.prevent_default();
+            app.stop_propagation();
         })
-        .child(date_format_label(current))
+        .child(date_format_label(current, journal))
         .child(
             svg()
                 .data(icons::ARROW_DOWN_SMALL.svg.as_bytes())
@@ -171,65 +228,73 @@ fn date_format_selector(
         let tokens = crate::theme_tokens_for(mode);
         let bg = crate::rgba_to_hsla(tokens.background_overlay_panel);
         let weak_shell = shell.downgrade();
-        let panel = div()
-            .id("desktop.settings.editor.date_format.menu")
-            .snapshot("desktop.settings.editor.date_format.menu", Some(MODAL_ID))
-            .occlude()
-            .w(px(176.0))
-            .p(px(6.0))
-            .rounded(px(8.0))
-            .bg(bg)
-            .border_1()
-            .border_color(palette.border)
-            .shadow(crate::theme_shadow(mode, "--affine-menu-shadow"))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .children(NewDocDateTitleFormat::ALL.into_iter().map(|format| {
-                let selected = format == current;
-                let item_id = format!("desktop.settings.editor.date_format.{}", format.as_str());
-                let label = date_format_label(format);
-                let item_shell = weak_shell.clone();
-                let item_menu = menu.clone();
-                div()
-                    .id(SharedString::from(item_id.clone()))
-                    .snapshot(SharedString::from(item_id), Some(MODAL_ID))
-                    .snapshot_text(label)
-                    .h(px(30.0))
-                    .px(px(8.0))
-                    .rounded(px(6.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(13.0))
-                    .font_weight(if selected {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .bg(if selected {
-                        palette.hover_color
-                    } else {
-                        ui::transparent_black()
-                    })
-                    .hover(move |s| s.bg(palette.hover_overlay))
-                    .cursor_pointer()
-                    .on_click(move |_, _, app| {
-                        update_editor_setting(&item_shell, app, |state| {
-                            state.editor_settings.new_doc_date_title_format = format;
-                        });
-                        close_date_format_if_open(&item_menu, app);
-                    })
-                    .child(label)
-                    .when(selected, |el| {
-                        el.child(
-                            svg()
-                                .data(icons::DONE.svg.as_bytes())
-                                .size(px(14.0))
-                                .text_color(palette.accent),
-                        )
-                    })
-            }));
+        let panel =
+            div()
+                .id("desktop.settings.editor.date_format.menu")
+                .snapshot("desktop.settings.editor.date_format.menu", Some(MODAL_ID))
+                .occlude()
+                .w(px(176.0))
+                .p(px(6.0))
+                .rounded(px(8.0))
+                .bg(bg)
+                .border_1()
+                .border_color(palette.border)
+                .shadow(crate::theme_shadow(mode, "--affine-menu-shadow"))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .children(NewDocDateTitleFormat::ALL.into_iter().enumerate().map(
+                    |(index, format)| {
+                        let selected = format == current;
+                        let marked = index == highlight;
+                        let item_id =
+                            format!("desktop.settings.editor.date_format.{}", format.as_str());
+                        let label = date_format_label(format, journal);
+                        let item_shell = weak_shell.clone();
+                        let item_menu = menu.clone();
+                        div()
+                            .id(SharedString::from(item_id.clone()))
+                            .snapshot(SharedString::from(item_id), Some(MODAL_ID))
+                            .snapshot_focused(marked)
+                            .snapshot_text(label)
+                            .h(px(30.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(13.0))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .bg(if marked {
+                                palette.hover_overlay
+                            } else if selected {
+                                palette.hover_color
+                            } else {
+                                ui::transparent_black()
+                            })
+                            .hover(move |s| s.bg(palette.hover_overlay))
+                            .cursor_pointer()
+                            .on_click(move |_, _, app| {
+                                update_editor_setting(&item_shell, app, |state| {
+                                    state.editor_settings.new_doc_date_title_format = format;
+                                });
+                                close_date_format_if_open(&item_menu, app);
+                            })
+                            .child(label)
+                            .when(selected, |el| {
+                                el.child(
+                                    svg()
+                                        .data(icons::DONE.svg.as_bytes())
+                                        .size(px(14.0))
+                                        .text_color(palette.accent),
+                                )
+                            })
+                    },
+                ));
 
         let menu_layer = deferred(
             div()
@@ -303,9 +368,9 @@ impl SettingsModal {
                     &self.shell,
                     palette,
                     [
-                        ("desktop.settings.font.sans", "Sans", Sans),
-                        ("desktop.settings.font.serif", "Serif", Serif),
-                        ("desktop.settings.font.mono", "Mono", Mono),
+                        ("desktop.settings.font.sans", t.rows.font_sans, Sans),
+                        ("desktop.settings.font.serif", t.rows.font_serif, Serif),
+                        ("desktop.settings.font.mono", t.rows.font_mono, Mono),
                     ],
                     font_style,
                     |state, style| state.editor_font.style = style,
@@ -324,8 +389,8 @@ impl SettingsModal {
                 palette,
             ),
             control_row(
-                "Auto-title new doc with current date",
-                "Automatically set the current date as the title of newly created docs.",
+                t.rows.auto_title,
+                t.rows.auto_title_desc,
                 {
                     let auto_title_shell = weak_shell.clone();
                     toggle_switch(
@@ -351,11 +416,12 @@ impl SettingsModal {
         if editor_settings.auto_title_new_doc {
             let menu = date_format_menu_state(window, app);
             general_rows.push(control_row(
-                "New doc date format",
-                "Date format used when creating auto-titled docs.",
+                t.rows.date_format,
+                t.rows.date_format_desc,
                 date_format_selector(
                     &self.shell,
                     editor_settings.new_doc_date_title_format,
+                    t.rows.journal,
                     palette,
                     mode,
                     &menu,
@@ -369,8 +435,8 @@ impl SettingsModal {
         }
 
         general_rows.push(control_row(
-            "Show line numbers in code blocks by default",
-            "Display line numbers automatically for code blocks.",
+            t.rows.line_numbers,
+            t.rows.line_numbers_desc,
             {
                 let line_numbers_shell = weak_shell.clone();
                 toggle_switch(
@@ -417,8 +483,8 @@ impl SettingsModal {
                 palette,
             ),
             control_row(
-                "Display doc info",
-                "Show document properties below the page title.",
+                t.rows.doc_info,
+                t.rows.doc_info_desc,
                 {
                     let doc_info_shell = weak_shell.clone();
                     toggle_switch(
@@ -440,8 +506,8 @@ impl SettingsModal {
                 palette,
             ),
             control_row(
-                "Display bi-directional links",
-                "Show linked pages panel at the bottom of page documents.",
+                t.rows.bi_links,
+                t.rows.bi_links_desc,
                 {
                     let backlinks_shell = weak_shell;
                     toggle_switch(
@@ -468,5 +534,36 @@ impl SettingsModal {
             section(Some(t.editor_general_section), general_rows, palette),
             section(Some(t.page_section), page_rows, palette),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MenuKey, date_format_menu_key};
+
+    #[test]
+    fn date_format_menu_keys_open_move_and_select_like_the_language_menu() {
+        let last = 3;
+        for (key, open, highlight, effect) in [
+            ("enter", false, 0, Some(MenuKey::Open)),
+            ("space", false, 2, Some(MenuKey::Open)),
+            ("down", false, 1, Some(MenuKey::Open)),
+            ("up", false, 1, None),
+            ("down", true, 0, Some(MenuKey::Highlight(1))),
+            ("down", true, last, Some(MenuKey::Highlight(last))),
+            ("up", true, 2, Some(MenuKey::Highlight(1))),
+            ("up", true, 0, Some(MenuKey::Highlight(0))),
+            ("home", true, 2, Some(MenuKey::Highlight(0))),
+            ("end", true, 0, Some(MenuKey::Highlight(last))),
+            ("enter", true, 2, Some(MenuKey::Select(2))),
+            ("space", true, 1, Some(MenuKey::Select(1))),
+            ("a", true, 1, None),
+        ] {
+            assert_eq!(
+                date_format_menu_key(key, open, highlight),
+                effect,
+                "{key} open={open} highlight={highlight}"
+            );
+        }
     }
 }

@@ -108,7 +108,7 @@ impl DesktopShellView {
                     this.begin_reopened_sign_in(&mut cloud);
                 }
                 this.cloud_runtime = Some(cloud);
-                this.cloud.busy = false;
+                (this.cloud.busy, this.cloud.background_read) = (false, false);
                 if current_dialog
                     && let Some(CloudDialog::SignIn { step, methods, .. }) = &mut this.cloud.dialog
                     && let Some((current_step, current_methods)) = this

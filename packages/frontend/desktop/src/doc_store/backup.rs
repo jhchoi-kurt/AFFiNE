@@ -224,14 +224,15 @@ impl DesktopDocStore {
     /// Read the stored state of every document of the active workspace: the root, the `db$*`
     /// and `userdata$*` tables, and each page, trashed pages included.
     ///
-    /// Fails when the content of a document is not known in full: a cloud workspace that is
-    /// not synced, a document that still loads, or a document without stored state.
+    /// Fails with a [`BlobCheckBlocked`] when the content of a document is not known in full: a
+    /// cloud workspace that is not synced, a document that the session still loads, or a page
+    /// without stored state.
     pub(crate) fn blob_reference_sources(&mut self) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
         let cloud = self.active_workspace().kind == super::WorkspaceKind::Cloud;
         let space_id = self.active_workspace().id.clone();
         let mut ids: BTreeSet<String> = self.docs.keys().cloned().collect();
         let mut sources = BTreeMap::new();
-        let mut unproven = 0usize;
+        let mut loading = 0usize;
         let now = self.writer_now();
         let bound = self.with_session(now, |session| {
             if cloud && session.sync_status() != affine_client::WorkspaceSyncStatus::Synced {
@@ -248,7 +249,7 @@ impl DesktopDocStore {
             ids.extend(session.open_doc_revisions().map(|(id, _)| id.to_owned()));
             ids.retain(|id| {
                 if session.is_doc_loading(id) {
-                    unproven += 1;
+                    loading += 1;
                     return false;
                 }
                 match session.doc_update_v1(id) {
@@ -263,7 +264,7 @@ impl DesktopDocStore {
         });
         let bound = match bound {
             Some(Ok(true)) => true,
-            Some(Ok(false)) => anyhow::bail!(NOT_SYNCED),
+            Some(Ok(false)) => return Err(BlobCheckBlocked::NotSynced.into()),
             Some(Err(err)) => return Err(anyhow::anyhow!("{err}")),
             None => {
                 let db = self.directory.db();
@@ -273,16 +274,19 @@ impl DesktopDocStore {
                 false
             }
         };
-        anyhow::ensure!(!cloud || bound, NOT_SYNCED);
+        if cloud && !bound {
+            return Err(BlobCheckBlocked::NotSynced.into());
+        }
+        if loading > 0 {
+            return Err(BlobCheckBlocked::Loading(loading).into());
+        }
+        let mut missing = 0usize;
         for id in ids {
-            let Some(entry) = self.docs.get(&id) else {
-                unproven += 1;
-                continue;
-            };
-            if entry.is_hydrated()
-                || (!bound
-                    && entry.hydration == super::DocHydrationState::Unchecked
-                    && !self.has_readonly_sqlite_backing())
+            if let Some(entry) = self.docs.get(&id)
+                && (entry.is_hydrated()
+                    || (!bound
+                        && entry.hydration == super::DocHydrationState::Unchecked
+                        && !self.has_readonly_sqlite_backing()))
             {
                 sources.insert(id, entry.session.encode_update_v1()?);
                 continue;
@@ -294,19 +298,40 @@ impl DesktopDocStore {
                 sources.insert(id, bytes);
                 continue;
             }
-            unproven += 1;
+            missing += 1;
         }
-        anyhow::ensure!(
-            unproven == 0,
-            "{unproven} documents have not finished loading. Open them or wait for sync, and then try again."
-        );
+        if missing > 0 {
+            return Err(BlobCheckBlocked::Missing(missing).into());
+        }
         let mut sources: Vec<_> = sources.into_iter().collect();
         self.append_sqlite_backing_records(&mut sources)?;
         Ok(sources)
     }
 }
 
-const NOT_SYNCED: &str = "This workspace is not synced. Wait for sync, and then try again.";
+/// Why the content of the workspace is not known in full, so that no blob reference check can
+/// run now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BlobCheckBlocked {
+    /// The cloud workspace is not synced.
+    NotSynced,
+    /// The session still loads this many documents.
+    Loading(usize),
+    /// This many pages have no stored state.
+    Missing(usize),
+}
+
+impl std::fmt::Display for BlobCheckBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotSynced => f.write_str("This workspace is not synced."),
+            Self::Loading(count) => write!(f, "{count} documents are still loading."),
+            Self::Missing(count) => write!(f, "{count} documents have no stored state yet."),
+        }
+    }
+}
+
+impl std::error::Error for BlobCheckBlocked {}
 
 impl DesktopDocStore {
     /// Return the keys of `candidates` that a document of `sources` refers to.
@@ -337,11 +362,18 @@ impl DesktopDocStore {
                 "Document {doc_id} is not complete"
             );
             for root in doc.keys() {
-                if let Ok(map) = doc.get_map(&root) {
-                    for value in map.values() {
-                        collect_candidate_strings(&value, candidates, &mut found, 0)
-                            .with_context(|| format!("Cannot read document {doc_id}"))?;
-                    }
+                // A root keeps keyed values or a sequence. A root that reads as neither fails
+                // the check, so no reference stays hidden.
+                let values = if doc.root_has_sequence_content(&root) {
+                    doc.get_or_create_array(&root).map(|array| array.iter())
+                } else {
+                    doc.get_map(&root).map(|map| map.values())
+                };
+                let values =
+                    values.with_context(|| format!("Cannot read {root} of document {doc_id}"))?;
+                for value in values {
+                    collect_candidate_strings(&value, candidates, &mut found, 0)
+                        .with_context(|| format!("Cannot read document {doc_id}"))?;
                 }
             }
         }

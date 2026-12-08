@@ -88,7 +88,7 @@ fn failed_backup_preserves_the_previous_file_and_removes_the_temp_file() {
 }
 
 #[test]
-fn blob_references_cover_trash_meta_tables_and_nested_props_and_fail_closed() {
+fn blob_references_cover_every_root_and_fail_closed() {
     let mut store = DesktopDocStore::seed_showcase("2026-12-02");
     let live = store.create_doc("Live", DocMode::Page, None, NOW);
     let trashed = store.create_doc("Trashed", DocMode::Page, None, NOW);
@@ -151,10 +151,25 @@ fn blob_references_cover_trash_meta_tables_and_nested_props_and_fail_closed() {
         "avatar",
         "meta-cover",
         "in-table",
+        "in-sequence",
+        "in-text",
         "orphan",
     ]);
     let mut sources = store.blob_reference_sources().unwrap();
     sources.push(("db$custom".into(), table.encode_update_v1().unwrap()));
+    let sequence = DocOptions::from_identity(78, String::new()).build();
+    sequence
+        .get_or_create_array("list")
+        .unwrap()
+        .push(Any::String("in-sequence".into()))
+        .unwrap();
+    sequence
+        .get_or_create_text("text")
+        .unwrap()
+        .insert(0, "in-text")
+        .unwrap();
+    // A root that keeps a sequence, not keyed values, counts with each string in it.
+    sources.push(("sequence".into(), sequence.encode_update_v1().unwrap()));
     assert_eq!(
         DesktopDocStore::referenced_blob_keys(&sources, &candidates).unwrap(),
         keys(&[
@@ -163,15 +178,18 @@ fn blob_references_cover_trash_meta_tables_and_nested_props_and_fail_closed() {
             "nested",
             "avatar",
             "meta-cover",
-            "in-table"
+            "in-table",
+            "in-sequence",
+            "in-text"
         ]),
     );
 
+    // A page without stored state fails the check.
     store.docs.get_mut(&trashed).unwrap().hydration = DocHydrationState::DocumentLoading;
-    let error = store.blob_reference_sources().unwrap_err().to_string();
-    assert!(
-        error.contains("1 documents have not finished loading"),
-        "{error}"
+    let error = store.blob_reference_sources().unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<crate::doc_store::BlobCheckBlocked>(),
+        Some(&crate::doc_store::BlobCheckBlocked::Missing(1))
     );
 
     let partial = {
@@ -449,6 +467,42 @@ fn local_unused_blob_list_reads_no_bytes_and_delete_keeps_a_blob_taken_up_meanwh
         Some("Deleted 1 blobs. 1 blobs are in use again and stay.")
     );
     assert!(listed_rows(&session).is_empty());
+}
+
+#[test]
+fn a_delete_that_ends_after_the_list_of_its_workspace_was_read_again_leaves_the_new_list_alone() {
+    let (session, store, workspace_id, _) = local_storage_session(ThemeMode::Light);
+    scroll_to_end(&session);
+    session.click(&format!("{ROWS}.0"));
+    session.click("desktop.settings.storage.unused_blobs.delete");
+    scroll_to_end(&session);
+    session.click("desktop.settings.storage.unused_blobs.confirm_delete");
+    // Before the delete runs, the page shows another workspace and then this one again, so it
+    // reads the list of this workspace again.
+    let (first, second) = session.shell(|view, window, _| {
+        let first = view.state().store.active_workspace_idx;
+        let second = view
+            .state_mut()
+            .store
+            .append_local_workspace("Second".into());
+        view.state_mut().switch_workspace(second);
+        window.refresh();
+        (first, second)
+    });
+    session.window.request_frame();
+    assert_ne!(first, second);
+    session.shell(|view, window, _| {
+        view.state_mut().switch_workspace(first);
+        window.refresh();
+    });
+    session.window.request_frame();
+    session.run_until_parked();
+    scroll_to_end(&session);
+    // The delete ran, and its answer changed neither the new list nor the notice.
+    assert_eq!(*store.deleted.borrow(), ["orphan-a"]);
+    assert!(!store.blobs.borrow()[&workspace_id].contains_key("orphan-a"));
+    assert_eq!(notice(&session), None);
+    assert_eq!(listed_rows(&session), ["orphan-b"]);
 }
 
 /// Writes the Storage page in both themes to the directory of `STORAGE_GALLERY_DIR`:

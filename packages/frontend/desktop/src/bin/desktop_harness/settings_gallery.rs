@@ -7,11 +7,11 @@ use affine_client::{
     host::PlatformKind,
     remote::{
         AcceptInviteOutcome, AccountMail, AccountPort, AccountProfile, AccountSecurity,
-        InviteLinkInfo, InviteLinkTtl, InviteOutcome, InvitePreview, InviteToken,
-        MemberInviteStatus, MemberPage, MemberQuery, MemberUserId, RemoteError, RemoteFuture,
-        UserSettings, UserSettingsPatch, UserSettingsPort, WorkspaceCapabilities,
-        WorkspaceMembersPort, WorkspaceQuota, WorkspaceRole, WorkspaceSettingsPort,
-        WorkspaceSharing, WorkspaceSharingPatch,
+        BlobManagementPort, BlobReceipt, InviteLinkInfo, InviteLinkTtl, InviteOutcome,
+        InvitePreview, InviteToken, ManagedBlob, MemberInviteStatus, MemberPage, MemberQuery,
+        MemberUserId, RemoteError, RemoteFuture, UserSettings, UserSettingsPatch, UserSettingsPort,
+        WorkspaceCapabilities, WorkspaceMembersPort, WorkspaceQuota, WorkspaceRole,
+        WorkspaceSettingsPort, WorkspaceSharing, WorkspaceSharingPatch,
     },
 };
 use affine_desktop::{
@@ -151,6 +151,29 @@ impl WorkspaceSettingsPort for GalleryCloud {
                 url_preview_enabled: patch.url_preview_enabled.unwrap_or(false),
             })
         })
+    }
+}
+
+/// A server that manages the files of its workspaces. The Storage page of a cloud workspace
+/// asks it for nothing.
+struct GalleryBlobs;
+
+impl BlobManagementPort for GalleryBlobs {
+    fn list_workspace_blobs<'a>(
+        &'a mut self,
+        _: &'a AccountScope,
+        _: &'a str,
+    ) -> RemoteFuture<'a, Vec<ManagedBlob>> {
+        Box::pin(async { Err(RemoteError::ReadOnly) })
+    }
+
+    fn purge_blob<'a>(
+        &'a mut self,
+        _: &'a AccountScope,
+        _: &'a str,
+        _: &'a str,
+    ) -> RemoteFuture<'a, BlobReceipt> {
+        Box::pin(async { Err(RemoteError::ReadOnly) })
     }
 }
 
@@ -390,6 +413,9 @@ fn cloud_session(
                     } else {
                         Box::new(GalleryMembers)
                     }),
+                    blob_management: Some(std::rc::Rc::new(|| {
+                        Box::new(GalleryBlobs) as Box<dyn BlobManagementPort>
+                    })),
                     ..Default::default()
                 },
                 cx,
@@ -491,6 +517,16 @@ pub(super) fn run_settings_gallery(out_dir: PathBuf) -> Result<()> {
             &format!("settings-preference-owner-{tag}"),
             &mut violations,
         )?;
+        // The Storage page of a cloud workspace lists and deletes no blob.
+        click_snap(&owner, "desktop.settings.storage")?;
+        owner.platform.run_until_parked();
+        reveal(&owner, "desktop.settings.storage.unused_blobs.blocked")?;
+        capture(
+            &owner,
+            &out_dir,
+            &format!("settings-storage-cloud-{tag}"),
+            &mut violations,
+        )?;
 
         // 3. Local Workspace Preference page (Enable AFFiNE Cloud)
         let local = start_session(
@@ -511,6 +547,29 @@ pub(super) fn run_settings_gallery(out_dir: PathBuf) -> Result<()> {
             &local,
             &out_dir,
             &format!("settings-preference-local-{tag}"),
+            &mut violations,
+        )?;
+        // The storage of a local workspace: its use, the backup export, and the unused blobs.
+        click_snap(&local, "desktop.settings.storage")?;
+        local.platform.run_until_parked();
+        capture(
+            &local,
+            &out_dir,
+            &format!("settings-storage-local-{tag}"),
+            &mut violations,
+        )?;
+        // The same page in Simplified Chinese.
+        local.app.update(|cx| {
+            local.window_handle.update(cx, |view, _, cx| {
+                view.state_mut().display_language = "zh-Hans".to_owned();
+                cx.notify();
+            })
+        })?;
+        local.platform.run_until_parked();
+        capture(
+            &local,
+            &out_dir,
+            &format!("settings-storage-local-zh-hans-{tag}"),
             &mut violations,
         )?;
     }

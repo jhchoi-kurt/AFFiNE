@@ -3,8 +3,12 @@
 mod cjk;
 mod cloud;
 mod european;
+mod rows;
+mod storage;
 
 pub(super) use cloud::CloudStrings;
+pub(super) use rows::RowStrings;
+pub(super) use storage::StorageStrings;
 
 /// Localized strings rendered by the settings modal for a single display language.
 #[derive(Clone, Copy)]
@@ -22,6 +26,8 @@ pub(super) struct SettingsStrings {
     pub nav_members: &'static str,
     pub account: [&'static str; 9],
     pub cloud: &'static CloudStrings,
+    pub storage: &'static StorageStrings,
+    pub rows: &'static RowStrings,
     pub nav_about: &'static str,
 
     pub appearance_title: &'static str,
@@ -197,6 +203,8 @@ pub(super) const EN: SettingsStrings = SettingsStrings {
         "Server",
     ],
     cloud: &cloud::EN,
+    storage: &storage::EN,
+    rows: &rows::EN,
     settings: "Settings",
     general_group: "General",
     workspace_group: "Workspace",
@@ -401,6 +409,12 @@ mod tests {
             ("cloud/mod.rs", include_str!("cloud/mod.rs")),
             ("cloud/cjk.rs", include_str!("cloud/cjk.rs")),
             ("cloud/european.rs", include_str!("cloud/european.rs")),
+            ("rows/mod.rs", include_str!("rows/mod.rs")),
+            ("rows/cjk.rs", include_str!("rows/cjk.rs")),
+            ("rows/european.rs", include_str!("rows/european.rs")),
+            ("storage/mod.rs", include_str!("storage/mod.rs")),
+            ("storage/cjk.rs", include_str!("storage/cjk.rs")),
+            ("storage/european.rs", include_str!("storage/european.rs")),
         ];
         // Built at run time, so that this test does not find its own patterns.
         let entities = ["#", "amp;", "lt;", "gt;", "quot;", "apos;"].map(|tail| format!("&{tail}"));
@@ -412,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn translated_languages_have_localized_delete_confirm_and_sync_copy() {
+    fn translated_languages_have_localized_delete_confirm_sync_storage_and_row_copy() {
         for lang in super::super::language::supported_languages() {
             let t = strings_for(lang.code);
             if !has_translation(lang.code) {
@@ -442,6 +456,18 @@ mod tests {
                     "missing delete confirm copy for {}",
                     lang.code
                 );
+                for (copy, en, what) in [
+                    (t.storage.unused_blobs, EN.storage.unused_blobs, "storage"),
+                    (
+                        t.storage.docs_missing,
+                        EN.storage.docs_missing,
+                        "storage check",
+                    ),
+                    (t.rows.auto_title, EN.rows.auto_title, "editor rows"),
+                    (t.rows.devices, EN.rows.devices, "account devices"),
+                ] {
+                    assert_ne!(copy, en, "missing {what} copy for {}", lang.code);
+                }
             }
         }
     }

@@ -17,6 +17,7 @@ use ui_tokens::ThemeMode;
 use super::{
     MODAL_ID, SettingsModal,
     controls::{FocusStops, focus_stop, focus_stop_named, section},
+    i18n::RowStrings,
 };
 use crate::{
     DesktopFlexExt, DesktopPalette,
@@ -108,16 +109,19 @@ pub(super) fn format_quota_bytes(bytes: u64) -> String {
     }
 }
 
-fn format_session_expiry(expires_at_ms: Option<i64>) -> String {
+fn format_session_expiry(t: &RowStrings, expires_at_ms: Option<i64>) -> String {
     let Some(ms) = expires_at_ms else {
-        return "Active session".to_owned();
+        return t.active_session.to_owned();
     };
     let day = ms.div_euclid(86_400_000);
     let rem_ms = ms.rem_euclid(86_400_000);
     let hour = rem_ms / 3_600_000;
     let minute = (rem_ms % 3_600_000) / 60_000;
     let (year, month, dom) = civil_from_days(day);
-    format!("Expires {year:04}-{month:02}-{dom:02} {hour:02}:{minute:02} UTC")
+    t.expires.replace(
+        "{date}",
+        &format!("{year:04}-{month:02}-{dom:02} {hour:02}:{minute:02}"),
+    )
 }
 
 /// Kick off initial quota and session fetches once per active account while inside Account page.
@@ -198,9 +202,8 @@ impl SettingsModal {
         app: &mut App,
     ) -> Div {
         let palette = self.palette;
-        let retry_label = super::i18n::strings_for(&self.shell.read(app).state().display_language)
-            .cloud
-            .retry;
+        let strings = super::i18n::strings_for(&self.shell.read(app).state().display_language);
+        let (t, retry_label) = (strings.rows, strings.cloud.retry);
         let loading = sec.is_some_and(|s| s.quota_loading);
         let error = sec.and_then(|s| s.quota_error.as_deref());
         let quota = sec.and_then(|s| s.quota.as_ref());
@@ -210,7 +213,7 @@ impl SettingsModal {
                 .snapshot("desktop.settings.account.quota.loading", Some(MODAL_ID))
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
-                .child("Loading storage usage…")
+                .child(t.quota_loading)
         } else if let Some(err) = error.filter(|_| quota.is_none()) {
             let weak = self.shell.downgrade();
             let retry_scope = scope.clone();
@@ -226,7 +229,7 @@ impl SettingsModal {
                         .flex_1()
                         .text_size(px(13.0))
                         .text_color(palette.danger)
-                        .child(format!("Could not load storage quota: {err}")),
+                        .child(t.quota_failed.replace("{reason}", err)),
                 )
                 .child(retry_button(
                     "desktop.settings.account.quota.retry",
@@ -254,7 +257,7 @@ impl SettingsModal {
                         pct as f32,
                     )
                 }
-                _ => (format!("{used_label} used"), 0.0_f32),
+                _ => (t.used.replace("{used}", &used_label), 0.0_f32),
             };
             let bar_fill = if ratio >= 0.9 {
                 palette.danger
@@ -273,7 +276,7 @@ impl SettingsModal {
                         .items_center()
                         .justify_between()
                         .gap(px(8.0))
-                        .child(div().font_weight(FontWeight::MEDIUM).child("Cloud storage"))
+                        .child(div().font_weight(FontWeight::MEDIUM).child(t.cloud_storage))
                         .child(
                             div()
                                 .text_size(px(12.0))
@@ -301,10 +304,10 @@ impl SettingsModal {
             div()
                 .text_size(px(13.0))
                 .text_color(palette.text_secondary)
-                .child("Storage quota unavailable.")
+                .child(t.quota_unavailable)
         };
 
-        section(Some("Storage"), [content], palette)
+        section(Some(t.storage), [content], palette)
     }
 
     pub(super) fn account_devices_section(
@@ -317,9 +320,8 @@ impl SettingsModal {
         app: &mut App,
     ) -> Div {
         let palette = self.palette;
-        let retry_label = super::i18n::strings_for(&self.shell.read(app).state().display_language)
-            .cloud
-            .retry;
+        let strings = super::i18n::strings_for(&self.shell.read(app).state().display_language);
+        let (t, retry_label) = (strings.rows, strings.cloud.retry);
         let loading = sec.is_some_and(|s| s.sessions_loading);
         let error = sec.and_then(|s| s.sessions_error.as_deref());
         let sessions = sec.map(|s| s.sessions.as_slice()).unwrap_or(&[]);
@@ -333,7 +335,7 @@ impl SettingsModal {
                     .snapshot("desktop.settings.account.devices.loading", Some(MODAL_ID))
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
-                    .child("Loading active devices…"),
+                    .child(t.devices_loading),
             );
         } else if let Some(err) = error {
             let weak = self.shell.downgrade();
@@ -351,7 +353,7 @@ impl SettingsModal {
                             .flex_1()
                             .text_size(px(13.0))
                             .text_color(palette.danger)
-                            .child(format!("Could not load devices: {err}")),
+                            .child(t.devices_failed.replace("{reason}", err)),
                     )
                     .child(retry_button(
                         "desktop.settings.account.devices.retry",
@@ -371,17 +373,21 @@ impl SettingsModal {
                 div()
                     .text_size(px(13.0))
                     .text_color(palette.text_secondary)
-                    .child("No active device sessions."),
+                    .child(t.no_devices),
             );
         }
 
         let prompt = RevokeSessionPrompt::keyed(window, app);
+        // The row of this device signs the account out, as the account action does.
+        let sign_out_busy = self.shell.read(app).cloud_action_busy();
         for (idx, session) in sessions.iter().enumerate() {
+            let is_current = current_session_id == Some(session.id.as_str());
             rows.push(self.device_row(
+                t,
                 idx,
                 session,
-                current_session_id == Some(session.id.as_str()),
-                revoking == Some(session.id.as_str()) || revoking.is_some(),
+                is_current,
+                revoking.is_some() || (is_current && sign_out_busy),
                 scope,
                 &prompt,
                 stops,
@@ -390,12 +396,13 @@ impl SettingsModal {
             ));
         }
 
-        section(Some("Devices"), rows, palette).pb(px(4.0))
+        section(Some(t.devices), rows, palette).pb(px(4.0))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn device_row(
         &self,
+        t: &'static RowStrings,
         idx: usize,
         session: &SessionInfo,
         is_current: bool,
@@ -411,9 +418,9 @@ impl SettingsModal {
             .device_name
             .as_deref()
             .filter(|name| !name.trim().is_empty())
-            .unwrap_or("Unknown device")
+            .unwrap_or(t.unknown_device)
             .to_owned();
-        let expiry = format_session_expiry(session.expires_at_ms);
+        let expiry = format_session_expiry(t, session.expires_at_ms);
 
         let btn_id: SharedString = format!("desktop.settings.account.device_sign_out.{idx}").into();
         let stop = focus_stop_named(ui::ElementId::Name(btn_id.clone()), stops, window, app);
@@ -451,11 +458,11 @@ impl SettingsModal {
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.text_primary)
-                    .child("Current"),
+                    .child(t.current),
             );
         }
 
-        let mut button = action_button(btn_id, "Sign out", palette, false, busy)
+        let mut button = action_button(btn_id, t.sign_out, palette, false, busy)
             .track_focus(&stop.handle)
             .snapshot_focused(focused)
             .relative()
@@ -611,12 +618,11 @@ pub(super) fn render_revoke_session_overlay(
     };
 
     let viewport = window.viewport_size();
+    let t = super::i18n::strings_for(lang).rows;
     let description = if is_current {
-        format!(
-            "Sign out from this device ({device_label})? Any synced workspace credentials will be removed."
-        )
+        t.sign_out_this_device.replace("{device}", &device_label)
     } else {
-        format!("Sign out {device_label}? This session will lose access immediately.")
+        t.sign_out_other_device.replace("{device}", &device_label)
     };
     let card = ConfirmModal {
         ids: ConfirmIds {
@@ -629,9 +635,9 @@ pub(super) fn render_revoke_session_overlay(
             body: ui::snap_id!("desktop.settings.account.revoke_confirm.body"),
             description: ui::snap_id!("desktop.settings.account.revoke_confirm.description"),
         },
-        title: "Sign out device?".into(),
+        title: t.sign_out_title.into(),
         description: description.into(),
-        confirm_label: "Sign out",
+        confirm_label: t.sign_out,
         language: lang,
         writable: true,
         focus: &state.buttons,

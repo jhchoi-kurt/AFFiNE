@@ -7,7 +7,7 @@ use ui::{
 use ui_tokens::icons;
 
 use super::{
-    blobs::{NO_PORT, UnusedBlob, UnusedBlobs, delete_selected, reload},
+    blobs::{BlobOwner, UnusedBlob, UnusedBlobs, delete_selected, reload},
     format_bytes,
 };
 use crate::{
@@ -15,6 +15,7 @@ use crate::{
     settings_modal::{
         MODAL_ID, SettingsModal,
         controls::{FocusStop, FocusStops, focus_stop_named, section},
+        i18n::{StorageStrings, strings_for},
         navigation::action,
     },
 };
@@ -22,6 +23,8 @@ use crate::{
 const STATE: &str = "desktop.settings.storage.unused_blobs.state";
 const SECTION: &str = "desktop.settings.storage.unused_blobs";
 const RETRY: &str = "desktop.settings.storage.unused_blobs.retry";
+const ERROR: &str = "desktop.settings.storage.unused_blobs.error";
+const BLOCKED: &str = "desktop.settings.storage.unused_blobs.blocked";
 const SELECT_ALL: &str = "desktop.settings.storage.unused_blobs.select_all";
 const DELETE: &str = "desktop.settings.storage.unused_blobs.delete";
 const CONFIRM: &str = "desktop.settings.storage.unused_blobs.confirm";
@@ -29,7 +32,6 @@ const CONFIRM_DELETE: &str = "desktop.settings.storage.unused_blobs.confirm_dele
 const CANCEL_DELETE: &str = "desktop.settings.storage.unused_blobs.cancel_delete";
 const PREVIOUS: &str = "desktop.settings.storage.unused_blobs.previous";
 const NEXT: &str = "desktop.settings.storage.unused_blobs.next";
-const TITLE: &str = "Unused blobs";
 
 /// A focusable button whose ID the caller makes, for the rows of the list.
 fn row_button(
@@ -81,12 +83,14 @@ impl SettingsModal {
     ) -> Option<Div> {
         let palette = self.palette;
         let shell = self.shell.read(app);
+        let t = strings_for(&shell.state().display_language).storage;
         let owner = shell.blob_owner()?;
-        let list_blocker = shell.blob_list_blocker(&owner);
-        if list_blocker == Some(NO_PORT) {
+        // A server that cannot manage the files of its workspaces gets no section.
+        if owner == BlobOwner::Cloud && shell.collab_runtime.blob_management.is_none() {
             return None;
         }
-        let delete_blocker = shell.blob_delete_blocker(&owner);
+        let list_blocker = shell.blob_list_blocker(t, &owner);
+        let delete_blocker = shell.blob_delete_blocker(t, &owner);
         let state = window.use_keyed_state(STATE, app, |_, _| UnusedBlobs::default());
         if list_blocker.is_some() {
             state.update(app, |blobs, _| {
@@ -100,7 +104,7 @@ impl SettingsModal {
             blobs.owner.as_ref() != Some(&owner) && !blobs.loading
         };
         if stale && list_blocker.is_none() {
-            reload(&state, &self.shell, owner.clone(), window, app);
+            reload(t, &state, &self.shell, owner.clone(), window, app);
         }
         let blobs = state.read(app);
         let count = blobs.blobs.len();
@@ -113,13 +117,13 @@ impl SettingsModal {
         let header = if selected == 0 {
             div()
                 .text_color(palette.text_secondary)
-                .child(format!("{TITLE} ({count})"))
+                .child(format!("{} ({count})", t.unused_blobs))
         } else {
             let mut header = div().flex().flex_wrap().items_center().gap(px(8.0)).child(
                 div()
                     .flex_1()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(format!("{selected} selected")),
+                    .child(t.selected.replace("{n}", &selected.to_string())),
             );
             if selected < count {
                 let select_state = state.clone();
@@ -136,7 +140,7 @@ impl SettingsModal {
                     .h(px(28.0))
                     .px(px(10.0))
                     .bg(palette.accent_soft)
-                    .child(format!("Select all ({count})")),
+                    .child(t.select_all.replace("{n}", &count.to_string())),
                 );
             }
             let delete_state = state.clone();
@@ -155,15 +159,22 @@ impl SettingsModal {
                 .text_color(palette.danger)
                 .border_color(palette.border)
                 .opacity(if allowed { 1.0 } else { 0.5 })
-                .child(if deleting { "Deleting…" } else { "Delete" }),
+                .child(if deleting { t.deleting } else { t.delete }),
             )
         };
-        rows.push(header.min_h(px(28.0)));
+        // A blocked list has no count to show.
+        if list_blocker.is_none() {
+            rows.push(header.min_h(px(28.0)));
+        }
 
         if let Some(reason) = list_blocker {
-            rows.push(self.blob_note(reason, false));
+            rows.push(
+                self.blob_note(reason, false)
+                    .snapshot(BLOCKED, Some(MODAL_ID))
+                    .snapshot_text(reason),
+            );
         } else if loading && count == 0 {
-            rows.push(self.blob_note("Checking which blobs are in use…", false));
+            rows.push(self.blob_note(t.checking, false));
         } else if let Some(error) = error {
             let retry_state = state.clone();
             let retry_shell = self.shell.clone();
@@ -174,21 +185,33 @@ impl SettingsModal {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.0))
-                    .child(self.blob_note(error, true).flex_1())
+                    .child(
+                        self.blob_note(error.clone(), true)
+                            .flex_1()
+                            .snapshot(ERROR, Some(MODAL_ID))
+                            .snapshot_text(error),
+                    )
                     .child(
                         action(RETRY, palette, stops, window, app, move |window, app| {
-                            reload(&retry_state, &retry_shell, retry_owner.clone(), window, app);
+                            reload(
+                                t,
+                                &retry_state,
+                                &retry_shell,
+                                retry_owner.clone(),
+                                window,
+                                app,
+                            );
                         })
                         .h(px(28.0))
                         .px(px(10.0))
                         .bg(palette.accent_soft)
-                        .child("Retry"),
+                        .child(t.retry),
                     ),
             );
         } else if count == 0 {
-            rows.push(self.blob_note("There are no unused blobs.", false));
+            rows.push(self.blob_note(t.empty, false));
         } else {
-            rows.push(self.blob_rows(&state, stops, window, app));
+            rows.push(self.blob_rows(t, &state, stops, window, app));
         }
 
         if selected > 0
@@ -198,7 +221,7 @@ impl SettingsModal {
         }
         let confirming = state.read(app).confirming;
         if confirming && !deleting {
-            rows.push(self.blob_confirm(&state, selected, stops, window, app));
+            rows.push(self.blob_confirm(t, &state, selected, stops, window, app));
         }
         if let Some(notice) = state.read(app).notice.clone() {
             let (text, failed) = match notice {
@@ -212,7 +235,7 @@ impl SettingsModal {
                     .child(self.blob_note(text, failed)),
             );
         }
-        Some(section(Some(TITLE), rows, palette))
+        Some(section(Some(t.unused_blobs), rows, palette))
     }
 
     fn blob_note(&self, text: impl Into<SharedString>, failed: bool) -> Div {
@@ -230,6 +253,7 @@ impl SettingsModal {
 
     fn blob_rows(
         &self,
+        t: &'static StorageStrings,
         state: &Entity<UnusedBlobs>,
         stops: &mut FocusStops,
         window: &mut Window,
@@ -336,7 +360,7 @@ impl SettingsModal {
                         .h(px(28.0))
                         .px(px(10.0))
                         .opacity(if page == 0 { 0.5 } else { 1.0 })
-                        .child("Previous"),
+                        .child(t.previous),
                     )
                     .child(
                         div()
@@ -354,7 +378,7 @@ impl SettingsModal {
                         .h(px(28.0))
                         .px(px(10.0))
                         .opacity(if page + 1 == pages { 0.5 } else { 1.0 })
-                        .child("Next"),
+                        .child(t.next),
                     ),
             );
         }
@@ -363,6 +387,7 @@ impl SettingsModal {
 
     fn blob_confirm(
         &self,
+        t: &'static StorageStrings,
         state: &Entity<UnusedBlobs>,
         selected: usize,
         stops: &mut FocusStops,
@@ -388,12 +413,9 @@ impl SettingsModal {
                 div()
                     .text_size(px(13.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Delete blob files ({selected})")),
+                    .child(t.delete_title.replace("{n}", &selected.to_string())),
             )
-            .child(self.blob_note(
-                "Deleted blobs cannot be restored. Make sure that no document needs them.",
-                false,
-            ))
+            .child(self.blob_note(t.delete_warning, false))
             .child(
                 div()
                     .flex()
@@ -410,7 +432,7 @@ impl SettingsModal {
                         .h(px(28.0))
                         .px(px(12.0))
                         .border_color(palette.border)
-                        .child("Cancel"),
+                        .child(t.cancel),
                     )
                     .child(
                         action(
@@ -420,14 +442,14 @@ impl SettingsModal {
                             window,
                             app,
                             move |window, app| {
-                                delete_selected(&delete_state, &shell, window, app);
+                                delete_selected(t, &delete_state, &shell, window, app);
                             },
                         )
                         .h(px(28.0))
                         .px(px(12.0))
                         .bg(palette.danger)
                         .text_color(ui::white())
-                        .child("Delete"),
+                        .child(t.delete),
                     ),
             )
     }

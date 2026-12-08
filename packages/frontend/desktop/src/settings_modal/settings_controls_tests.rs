@@ -59,6 +59,10 @@ pub(super) struct MockState {
     pub(super) protocol_error_quota: bool,
     pub(super) fail_sessions: bool,
     pub(super) quota: Option<Quota>,
+    /// Holds each quota answer while it is `true`, with the waker of the held answer.
+    pub(super) quota_held: Rc<RefCell<(bool, Option<std::task::Waker>)>>,
+    /// The changes of the account that no server has yet, which a sign-out asks about.
+    pub(super) unsynced: usize,
     pub(super) sessions: Vec<SessionInfo>,
     pub(super) revoked_sessions: Vec<String>,
     pub(super) left_workspaces: Vec<String>,
@@ -80,6 +84,8 @@ impl Default for MockState {
                 storage_used_bytes: 1_556_925_644,
                 storage_limit_bytes: Some(10_737_418_240),
             }),
+            quota_held: Default::default(),
+            unsynced: 0,
             sessions: vec![
                 SessionInfo {
                     id: "sess-1".into(),
@@ -266,7 +272,20 @@ impl CatalogPort for MockCloud {
         } else {
             s.quota.clone().ok_or(RemoteError::ReadOnly)
         };
-        Box::pin(async move { res })
+        let held = s.quota_held.clone();
+        Box::pin(async move {
+            std::future::poll_fn(|cx| {
+                let mut held = held.borrow_mut();
+                if held.0 {
+                    held.1 = Some(cx.waker().clone());
+                    std::task::Poll::Pending
+                } else {
+                    std::task::Poll::Ready(())
+                }
+            })
+            .await;
+            res
+        })
     }
 }
 
@@ -331,7 +350,8 @@ impl DesktopCloudHost for MockCloud {
         Box::pin(async { Ok(()) })
     }
     fn pending_changes<'a>(&'a mut self, _: &'a AccountScope) -> SourceFuture<'a, usize> {
-        Box::pin(async { Ok(0) })
+        let unsynced = self.0.borrow().unsynced;
+        Box::pin(async move { Ok(unsynced) })
     }
     fn open_workspace<'a>(
         &'a mut self,
@@ -797,7 +817,8 @@ mod cases {
     }
 
     #[test]
-    fn editor_settings_persist_and_drive_auto_title_code_line_numbers_doc_info_and_backlinks() {
+    fn editor_settings_persist_and_drive_auto_title_keyboard_date_format_code_line_numbers_doc_info_and_backlinks()
+     {
         let nonce = blocksuite_playground_doc::try_random_client_id().expect("nonce");
         let prefs_path =
             std::env::temp_dir().join(format!("affine-settings-editor-prefs-{nonce:x}.json"));
@@ -854,8 +875,20 @@ mod cases {
         session.click(Page::Editor.id());
 
         session.click("desktop.settings.editor.auto_title_new_doc");
+        // The date format menu takes the keyboard: End marks the last item, Up the one before
+        // it, and Enter selects it and closes the menu.
         session.click("desktop.settings.editor.date_format");
-        session.click("desktop.settings.editor.date_format.YYYY-MM-DD");
+        press_key(&session, "end");
+        press_key(&session, "up");
+        session.shell(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            assert!(elements["desktop.settings.editor.date_format.YYYY-MM-DD"].focused);
+        });
+        press_key(&session, "enter");
+        session.shell(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            assert!(!elements.contains_key("desktop.settings.editor.date_format.menu"));
+        });
         session.click("desktop.settings.editor.code_line_numbers");
         scroll_settings_down(&session);
         session.click("desktop.settings.editor.display_doc_info");
@@ -948,6 +981,90 @@ mod cases {
             press_key(session, "tab");
         }
         panic!("could not focus {id} with Tab");
+    }
+
+    #[test]
+    fn sign_out_during_the_account_facts_read_asks_about_unsynced_changes_after_the_read() {
+        let shared = Rc::new(RefCell::new(MockState {
+            unsynced: 2,
+            ..Default::default()
+        }));
+        shared.borrow().quota_held.borrow_mut().0 = true;
+        let session = Session::new(1280, 800, ThemeMode::Light);
+        attach_mock_cloud(&session, &shared);
+        session.click(Page::Account.id());
+        session.run_until_parked();
+        session.shell(|view, _, _| {
+            assert!(view.cloud.busy && view.cloud.background_read);
+            assert!(!view.cloud_action_busy());
+        });
+
+        // The read holds the runtime, so the sign-out waits for it and the button shows busy.
+        session.click("desktop.settings.account.action");
+        session.run_until_parked();
+        session.shell(|view, _, _| {
+            let deferred = view.cloud.deferred_sign_out.as_ref();
+            assert_eq!(deferred.map(|(scope, _)| scope), Some(&test_scope()));
+            assert!(view.cloud_action_busy());
+            assert!(view.cloud.dialog.is_none());
+        });
+        let waker = {
+            let held = shared.borrow().quota_held.clone();
+            let mut held = held.borrow_mut();
+            held.0 = false;
+            held.1.take()
+        };
+        waker.expect("held quota answer").wake();
+        session.run_until_parked();
+        session.shell(|view, _, _| {
+            assert_eq!(view.cloud.deferred_sign_out, None);
+            assert!(matches!(
+                view.cloud.dialog,
+                Some(crate::cloud::CloudDialog::SignOut {
+                    pending_count: 2,
+                    ..
+                })
+            ));
+        });
+    }
+
+    #[test]
+    fn an_expired_session_during_a_waiting_sign_out_leaves_sign_in_usable() {
+        let shared = Rc::new(RefCell::new(MockState {
+            unsynced: 2,
+            ..Default::default()
+        }));
+        shared.borrow().quota_held.borrow_mut().0 = true;
+        let session = Session::new(1280, 800, ThemeMode::Light);
+        attach_mock_cloud(&session, &shared);
+        session.click(Page::Account.id());
+        session.run_until_parked();
+        session.click("desktop.settings.account.action");
+        session.run_until_parked();
+        session.shell(|view, _, cx| {
+            assert!(view.cloud_action_busy());
+            // The session expires while the read still holds the runtime.
+            view.cloud_remote_error(test_scope(), None, RemoteError::SessionExpired, cx);
+            assert_eq!(
+                view.cloud.access(&test_scope()),
+                AccountAccess::ReauthRequired
+            );
+            assert!(view.cloud.background_read);
+            assert!(!view.cloud_action_busy(), "the Sign in button stays usable");
+        });
+        let waker = {
+            let held = shared.borrow().quota_held.clone();
+            let mut held = held.borrow_mut();
+            held.0 = false;
+            held.1.take()
+        };
+        waker.expect("held quota answer").wake();
+        session.run_until_parked();
+        session.shell(|view, _, _| {
+            assert_eq!(view.cloud.deferred_sign_out, None);
+            assert!(!view.cloud.background_read);
+            assert!(!view.cloud_action_busy());
+        });
     }
 
     #[test]
