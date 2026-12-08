@@ -49,8 +49,11 @@ impl PlaygroundView {
         let selected_callout_block = self.selected_callout_block_id(layout);
         let selected_latex_block = self.selected_latex_block_id(layout);
         let topbar_height = self.topbar_height();
-        let avail_win_h = (self.window_size.1 - self.ime_insets.last_bottom).max(topbar_height);
-        let bottom_toolbar_inset = self.overlays.keyboard_toolbar_reserved_height(avail_win_h);
+        let bottom_toolbar_inset = self.overlays.keyboard_toolbar_extra_inset(
+            self.window_size.1,
+            topbar_height,
+            self.ime_insets.last_bottom,
+        );
         let (dx, dy) = self.view_window_offset();
         let screen_transform = screen_transform.map(|t| OverlayScreenTransform {
             origin: (t.origin.0 - dx, t.origin.1 - dy),

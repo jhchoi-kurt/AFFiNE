@@ -170,7 +170,6 @@ impl PlaygroundView {
         let bottom_inset = self
             .effective_ime_bottom(window)
             .max(self.ime_insets.last_bottom);
-        let avail_win_h = (vh - bottom_inset).max(vis_top);
         let is_touch_or_mobile = self.is_touch_host()
             || matches!(
                 self.form_factor,
@@ -180,11 +179,13 @@ impl PlaygroundView {
             && self
                 .flow_layout()
                 .is_some_and(|layout| self.focused_code_block_id(&layout).is_some());
-        let toolbar_h = self.overlays.keyboard_toolbar_reserved_height(avail_win_h)
-            + self
-                .overlays
-                .touch_code_toolbar_reserved_height(is_touch_or_mobile, has_focused_code);
-        let vis_bottom = (vh - bottom_inset - toolbar_h).max(vis_top);
+        let bottom_occlusion =
+            self.overlays
+                .keyboard_toolbar_bottom_occlusion(vh, vis_top, bottom_inset)
+                + self
+                    .overlays
+                    .touch_code_toolbar_reserved_height(is_touch_or_mobile, has_focused_code);
+        let vis_bottom = (vh - bottom_occlusion).max(vis_top);
         (vw, vis_top, vis_bottom)
     }
 

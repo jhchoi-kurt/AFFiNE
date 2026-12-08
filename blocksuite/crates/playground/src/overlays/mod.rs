@@ -3420,12 +3420,21 @@ mod tests {
             Some("doc:linked-target".to_string())
         );
 
-        // Dismiss hides the keyboard toolbar.
+        // Dismiss toggles only the software keyboard while keeping KeyboardToolbar mounted;
+        // clicking it again requests the keyboard, and clearing selection closes the bar.
         session.overlay(OverlayEvent::KeyboardToolbar(
             KeyboardToolbarAction::Dismiss,
         ));
         let dismissed = session.frame();
-        assert!(!dismissed.elements.contains_key("overlay.keyboard_toolbar"));
+        assert!(dismissed.elements.contains_key("overlay.keyboard_toolbar"));
+        assert!(!session.view(|v, _| v.wants_software_keyboard()));
+        session.overlay(OverlayEvent::KeyboardToolbar(
+            KeyboardToolbarAction::Dismiss,
+        ));
+        assert!(session.view(|v, _| v.wants_software_keyboard()));
+        session.overlay(OverlayEvent::SetSelection(None));
+        let cleared = session.frame();
+        assert!(!cleared.elements.contains_key("overlay.keyboard_toolbar"));
     }
 
     #[test]
@@ -3545,10 +3554,14 @@ mod tests {
                 .contains_key("overlay.keyboard_toolbar.strike")
         );
 
-        // Dismiss hides the bar cleanly.
+        // Dismiss toggles software keyboard while keeping KeyboardToolbar; SetSelection(None) closes it.
         session.click(&aa_frame, "overlay.keyboard_toolbar.dismiss");
         let dismissed = session.frame();
-        assert!(!dismissed.elements.contains_key("overlay.keyboard_toolbar"));
+        assert!(dismissed.elements.contains_key("overlay.keyboard_toolbar"));
+        assert!(!session.view(|v, _| v.wants_software_keyboard()));
+        session.overlay(OverlayEvent::SetSelection(None));
+        let cleared = session.frame();
+        assert!(!cleared.elements.contains_key("overlay.keyboard_toolbar"));
     }
 
     #[test]

@@ -324,12 +324,10 @@ impl PlaygroundView {
             self.caption_editor = Some(ed);
             self.mark_caption_dirty(block_id);
         }
-        self.keyboard_toolbar_dismissed = false;
         self.reset_caret_blink(cx);
         self.editor_focus.focus(window, cx);
-        window.request_virtual_keyboard();
+        self.restore_software_keyboard(window);
         window.notify_text_input_changed(&self.editor_focus);
-        window.notify_text_selection_changed(&self.editor_focus);
         cx.notify();
     }
 

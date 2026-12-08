@@ -367,7 +367,6 @@ impl PlaygroundView {
             return None;
         }
         let pt = self.hit_test_selection_viewport_point(x, y, window)?;
-        self.keyboard_toolbar_dismissed = false;
         if self
             .editor
             .selection
@@ -385,6 +384,7 @@ impl PlaygroundView {
         } else {
             self.editor_focus.focus(window, cx);
         }
+        self.restore_software_keyboard(window);
         let text = self.block_text(&pt.block_id)?;
         Some((pt.offset() as usize).min(text.encode_utf16().count()))
     }
@@ -402,7 +402,6 @@ impl PlaygroundView {
         };
         let text = self.block_text(&pt.block_id).unwrap_or("");
         let r = word_range(text, pt.offset());
-        self.keyboard_toolbar_dismissed = false;
         self.select_document_range(
             DocumentSelection {
                 anchor: DocPoint::new(&pt.block_id, r.start),
@@ -411,6 +410,7 @@ impl PlaygroundView {
             window,
             cx,
         );
+        self.restore_software_keyboard(window);
         if self.document_selection_geometry(window).action_mask != 0 {
             self.bump_selection_menu_request_seq();
         }
@@ -590,7 +590,7 @@ impl PlaygroundView {
     /// Re-enable software keyboard requests after explicit dismissal when native `UITextInput`
     /// focuses or updates editable selection.
     pub fn restore_software_keyboard_on_focus(&mut self) {
-        self.keyboard_toolbar_dismissed = false;
+        self.clear_keyboard_dismissed_state();
     }
 
     /// Restore or update document-level selection directly between two interned
@@ -603,7 +603,6 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.keyboard_toolbar_dismissed = false;
         match (start, end) {
             (SelectionEndpointAnchor::TableCell(a), SelectionEndpointAnchor::TableCell(b)) => {
                 let Some(cell) = self.table_cell.as_mut() else {
@@ -613,6 +612,7 @@ impl PlaygroundView {
                 let lo = a.min(b).min(max);
                 let hi = a.max(b).min(max);
                 cell.input.selection = lo..hi;
+                self.restore_software_keyboard(window);
                 cx.notify();
                 true
             }
@@ -634,6 +634,7 @@ impl PlaygroundView {
                     return false;
                 };
                 self.select_document_range(DocumentSelection { anchor, focus }, window, cx);
+                self.restore_software_keyboard(window);
                 true
             }
             _ => false,

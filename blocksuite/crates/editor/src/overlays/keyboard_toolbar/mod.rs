@@ -10,6 +10,7 @@
 mod config;
 mod panels;
 mod render;
+mod types;
 
 use std::rc::Rc;
 
@@ -20,9 +21,14 @@ pub use config::{
     TURN_INTO_PANEL_ITEMS, ToolPanelGroupSpec, ToolbarActionSpec, ToolbarItemSpec,
     document_group_frame_tiles, is_flavour_supported,
 };
+pub use types::{
+    HighlightColor, KeyboardToolbarAction, KeyboardToolbarDateKind, KeyboardToolbarLevel,
+    KeyboardToolbarPanel,
+};
 
 use super::{
-    Overlays, SlashCommand,
+    MarkState, OverlayEvent, OverlayHost, OverlayScene, Overlays, SlashCommand,
+    paint_page::{emit, icon, place},
     slash::{SurfaceRefFrameOrder, registered_surface_refs, surface_ref_key},
     slash_item_const,
 };
@@ -32,328 +38,9 @@ use config::{more_tool_groups, panel_layout};
 pub const KEYBOARD_TOOLBAR_BUTTON: f32 = 44.0;
 /// Total height of the docked mobile keyboard toolbar strip.
 pub const KEYBOARD_TOOLBAR_HEIGHT: f32 = 52.0;
-/// Preferred height of the docked mobile keyboard tool panel below the toolbar strip
-/// (tall enough for 3 rows + row labels in `+` without bottom-row clipping).
-pub const KEYBOARD_TOOL_PANEL_HEIGHT: f32 = 344.0;
-
-/// Highlight palette matching `0.27.5` `highlightToolPanel` (Default + 8 semantic colors).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum HighlightColor {
-    Default,
-    Red,
-    Orange,
-    Yellow,
-    Green,
-    Teal,
-    Blue,
-    Purple,
-    Grey,
-}
-
-impl HighlightColor {
-    pub const ALL: [Self; 9] = [
-        Self::Default,
-        Self::Red,
-        Self::Orange,
-        Self::Yellow,
-        Self::Green,
-        Self::Teal,
-        Self::Blue,
-        Self::Purple,
-        Self::Grey,
-    ];
-
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::Red => "red",
-            Self::Orange => "orange",
-            Self::Yellow => "yellow",
-            Self::Green => "green",
-            Self::Teal => "teal",
-            Self::Blue => "blue",
-            Self::Purple => "purple",
-            Self::Grey => "grey",
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Default => "Default",
-            Self::Red => "Red",
-            Self::Orange => "Orange",
-            Self::Yellow => "Yellow",
-            Self::Green => "Green",
-            Self::Teal => "Teal",
-            Self::Blue => "Blue",
-            Self::Purple => "Purple",
-            Self::Grey => "Grey",
-        }
-    }
-
-    /// Foreground text highlight CSS variable (`var(--affine-v2-text-highlight-fg-*)`),
-    /// or `None` for Default (clears the `color` mark).
-    pub const fn fg_css_var(self) -> Option<&'static str> {
-        match self {
-            Self::Default => None,
-            Self::Red => Some("var(--affine-v2-text-highlight-fg-red)"),
-            Self::Orange => Some("var(--affine-v2-text-highlight-fg-orange)"),
-            Self::Yellow => Some("var(--affine-v2-text-highlight-fg-yellow)"),
-            Self::Green => Some("var(--affine-v2-text-highlight-fg-green)"),
-            Self::Teal => Some("var(--affine-v2-text-highlight-fg-teal)"),
-            Self::Blue => Some("var(--affine-v2-text-highlight-fg-blue)"),
-            Self::Purple => Some("var(--affine-v2-text-highlight-fg-purple)"),
-            Self::Grey => Some("var(--affine-v2-text-highlight-fg-grey)"),
-        }
-    }
-
-    /// Background highlight CSS variable (`var(--affine-v2-text-highlight-bg-*)`),
-    /// or `None` for Default (clears the `background` mark).
-    pub const fn bg_css_var(self) -> Option<&'static str> {
-        match self {
-            Self::Default => None,
-            Self::Red => Some("var(--affine-v2-text-highlight-bg-red)"),
-            Self::Orange => Some("var(--affine-v2-text-highlight-bg-orange)"),
-            Self::Yellow => Some("var(--affine-v2-text-highlight-bg-yellow)"),
-            Self::Green => Some("var(--affine-v2-text-highlight-bg-green)"),
-            Self::Teal => Some("var(--affine-v2-text-highlight-bg-teal)"),
-            Self::Blue => Some("var(--affine-v2-text-highlight-bg-blue)"),
-            Self::Purple => Some("var(--affine-v2-text-highlight-bg-purple)"),
-            Self::Grey => Some("var(--affine-v2-text-highlight-bg-grey)"),
-        }
-    }
-}
-
-/// Date insertion presets matching `0.27.5` `dateToolGroup`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum KeyboardToolbarDateKind {
-    Today,
-    Tomorrow,
-    Yesterday,
-    Now,
-}
-
-impl KeyboardToolbarDateKind {
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Today => "date_today",
-            Self::Tomorrow => "date_tomorrow",
-            Self::Yesterday => "date_yesterday",
-            Self::Now => "date_now",
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Today => "Today",
-            Self::Tomorrow => "Tomorrow",
-            Self::Yesterday => "Yesterday",
-            Self::Now => "Now",
-        }
-    }
-
-    pub const fn badge(self) -> &'static str {
-        match self {
-            Self::Today => "0d",
-            Self::Tomorrow => "+1",
-            Self::Yesterday => "-1",
-            Self::Now => "Now",
-        }
-    }
-}
-
-/// Active docked bottom panel of `KeyboardToolbar`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum KeyboardToolbarPanel {
-    /// `+` (`moreToolPanel`): 8-group block insert panel.
-    More,
-    /// `Turn into` (`textToolPanel`): block conversion panel inside `Aa`.
-    TurnInto,
-    /// `Highlight` (`highlightToolPanel`): 9-color fg + 9-color bg panel inside `Aa`.
-    Highlight,
-}
-
-/// Active navigation level of `KeyboardToolbar`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum KeyboardToolbarLevel {
-    #[default]
-    Main,
-    /// `Aa` (`textSubToolbarConfig`).
-    TextStyle,
-}
-
-/// Actions exposed by the mobile `KeyboardToolbar` and its panels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyboardToolbarAction {
-    /// Toggle `+` (`moreToolPanel`).
-    ToggleMorePanel,
-    /// Enter `Aa` (`textSubToolbarConfig`).
-    OpenTextSubToolbar,
-    /// Return from `Aa` sub-toolbar to top-level toolbar.
-    BackToMainToolbar,
-    /// Toggle `Turn into` panel inside `Aa`.
-    ToggleTurnIntoPanel,
-    /// Toggle `Highlight` panel inside `Aa`.
-    ToggleHighlightPanel,
-    /// Reuse `SlashCommand` for block conversions & inserts (`Text`, `H1..H6`, `Code`,
-    /// `Quote`, `Divider`, `Bulleted`, `Numbered`, `Todo`, `Toggle`, `NewDoc`, `LinkedDoc`).
-    Slash(SlashCommand),
-    /// Insert a block LaTeX equation and open the equation editor.
-    EquationBlock,
-    /// Insert a 2x2 table block.
-    Table,
-    /// Insert a callout block with a child paragraph.
-    Callout,
-    /// Insert an image block.
-    Image,
-    /// Insert a bookmark card block.
-    Bookmark,
-    /// Open the host attachment picker.
-    Attachment,
-    /// Open the URL prompt for an external embed.
-    EmbedIframe,
-    EmbedYoutube,
-    EmbedGithub,
-    EmbedFigma,
-    EmbedLoom,
-    /// Insert a database with a table or Kanban view.
-    DatabaseTableView,
-    DatabaseKanbanView,
-    /// Insert formatted date/time text using the deterministic scheduler clock.
-    Date(KeyboardToolbarDateKind),
-    Undo,
-    Redo,
-    Indent,
-    Outdent,
-    Copy,
-    Duplicate,
-    Delete,
-    Bold,
-    Italic,
-    Underline,
-    Strike,
-    InlineCode,
-    Link,
-    InlineMath,
-    SetTextColor(HighlightColor),
-    SetBgColor(HighlightColor),
-    Dismiss,
-}
-
-impl KeyboardToolbarAction {
-    /// Whether this action requires an active body `EditorSession` selection.
-    /// When a table cell is focused without a body selection, these buttons render disabled.
-    pub fn requires_body_selection(self) -> bool {
-        !matches!(self, Self::Undo | Self::Redo | Self::Dismiss)
-    }
-
-    /// Stable snapshot id suffix for `overlay.keyboard_toolbar.<id>`.
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::ToggleMorePanel => "more_panel",
-            Self::OpenTextSubToolbar => "text_style",
-            Self::BackToMainToolbar => "back",
-            Self::ToggleTurnIntoPanel => "turn_into",
-            Self::ToggleHighlightPanel => "highlight",
-            Self::Slash(cmd) => match cmd {
-                SlashCommand::Paragraph(p) => match p {
-                    blocksuite_playground_doc::schema::ParagraphType::Text => "text",
-                    blocksuite_playground_doc::schema::ParagraphType::H1 => "h1",
-                    blocksuite_playground_doc::schema::ParagraphType::H2 => "h2",
-                    blocksuite_playground_doc::schema::ParagraphType::H3 => "h3",
-                    blocksuite_playground_doc::schema::ParagraphType::H4 => "h4",
-                    blocksuite_playground_doc::schema::ParagraphType::H5 => "h5",
-                    blocksuite_playground_doc::schema::ParagraphType::H6 => "h6",
-                    blocksuite_playground_doc::schema::ParagraphType::Quote => "quote",
-                },
-                SlashCommand::List(l) => match l {
-                    blocksuite_playground_doc::schema::ListType::Bulleted => "bullet",
-                    blocksuite_playground_doc::schema::ListType::Numbered => "numbered",
-                    blocksuite_playground_doc::schema::ListType::Todo => "todo",
-                    blocksuite_playground_doc::schema::ListType::Toggle => "toggle",
-                },
-                SlashCommand::Divider => "divider",
-                SlashCommand::Code => "code_block",
-                SlashCommand::NewDoc => "new_page",
-                SlashCommand::LinkedDoc => "linked_page",
-                SlashCommand::Table => "table",
-                SlashCommand::Equation => "equation",
-                SlashCommand::Database => "database",
-                SlashCommand::Image => "image",
-                SlashCommand::Bookmark => "bookmark",
-                SlashCommand::Attachment => "attachment",
-                SlashCommand::InlineEquation => "inline_equation",
-                SlashCommand::Callout => "callout",
-                SlashCommand::Align(_) => "align",
-                SlashCommand::Style(_) => "style",
-                SlashCommand::Pdf => "pdf",
-                SlashCommand::Embed(_) => "embed",
-                SlashCommand::EdgelessFrame => "edgeless_frame",
-                SlashCommand::EdgelessMindMap => "edgeless_mindmap",
-                SlashCommand::SurfaceRef(_) => "surface_ref",
-                SlashCommand::Date(_) => "date",
-                SlashCommand::DatabaseKanban => "database_kanban",
-                SlashCommand::DatabaseCalendar => "database_calendar",
-                SlashCommand::MoveUp => "move_up",
-                SlashCommand::MoveDown => "move_down",
-                SlashCommand::Copy => "copy",
-                SlashCommand::Duplicate => "duplicate",
-                SlashCommand::Delete => "delete",
-            },
-            Self::EquationBlock => "equation_block",
-            Self::Table => "table",
-            Self::Callout => "callout",
-            Self::Image => "image",
-            Self::Bookmark => "bookmark",
-            Self::Attachment => "attachment",
-            Self::EmbedIframe => "embed_iframe",
-            Self::EmbedYoutube => "embed_youtube",
-            Self::EmbedGithub => "embed_github",
-            Self::EmbedFigma => "embed_figma",
-            Self::EmbedLoom => "embed_loom",
-            Self::DatabaseTableView => "database_table",
-            Self::DatabaseKanbanView => "database_kanban",
-            Self::Date(kind) => kind.id(),
-            Self::Undo => "undo",
-            Self::Redo => "redo",
-            Self::Indent => "indent",
-            Self::Outdent => "outdent",
-            Self::Copy => "copy",
-            Self::Duplicate => "duplicate",
-            Self::Delete => "delete",
-            Self::Bold => "bold",
-            Self::Italic => "italic",
-            Self::Underline => "underline",
-            Self::Strike => "strike",
-            Self::InlineCode => "inline_code",
-            Self::Link => "link",
-            Self::InlineMath => "inline_math",
-            Self::SetTextColor(c) => match c {
-                HighlightColor::Default => "fg_default",
-                HighlightColor::Red => "fg_red",
-                HighlightColor::Orange => "fg_orange",
-                HighlightColor::Yellow => "fg_yellow",
-                HighlightColor::Green => "fg_green",
-                HighlightColor::Teal => "fg_teal",
-                HighlightColor::Blue => "fg_blue",
-                HighlightColor::Purple => "fg_purple",
-                HighlightColor::Grey => "fg_grey",
-            },
-            Self::SetBgColor(c) => match c {
-                HighlightColor::Default => "bg_default",
-                HighlightColor::Red => "bg_red",
-                HighlightColor::Orange => "bg_orange",
-                HighlightColor::Yellow => "bg_yellow",
-                HighlightColor::Green => "bg_green",
-                HighlightColor::Teal => "bg_teal",
-                HighlightColor::Blue => "bg_blue",
-                HighlightColor::Purple => "bg_purple",
-                HighlightColor::Grey => "bg_grey",
-            },
-            Self::Dismiss => "dismiss",
-        }
-    }
-}
+/// Preferred height of the docked mobile keyboard tool panel when the host has not
+/// yet reported a software keyboard height (`0.27.5` `keyboard-toolbar.ts:60` `330`).
+pub const KEYBOARD_TOOL_PANEL_HEIGHT: f32 = 330.0;
 
 /// Per-frame dynamic editor capabilities fed to `KeyboardToolbar` and `SlashMenu`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -366,6 +53,7 @@ pub struct KeyboardToolbarCapabilities {
     pub can_pick_attachments: bool,
     pub has_body_selection: bool,
     pub has_non_collapsed_selection: bool,
+    pub title_focused: bool,
     /// Host revision of the shown `PageSnapshot`. With `PageSnapshot::doc_id` it keys the
     /// cached `Document Group&Frame` items, so a new revision or document reads them again.
     pub snapshot_rev: u64,
@@ -390,14 +78,37 @@ pub struct KeyboardToolbarState {
     pub strip_scroll: f32,
     pub panel_scroll: f32,
     pub marks_disabled: bool,
+    pub last_keyboard_height: Option<f32>,
     pub capabilities: KeyboardToolbarCapabilities,
     doc_targets: Option<DocTargetsCache>,
 }
 
-/// Height of the docked tool panel in a window `win_h` tall above the keyboard.
-fn tool_panel_height(win_h: f32) -> f32 {
-    let max_panel = (win_h - crate::TOPBAR_HEIGHT - KEYBOARD_TOOLBAR_HEIGHT - 16.0).max(120.0);
-    KEYBOARD_TOOL_PANEL_HEIGHT.min(max_panel).floor()
+/// Resolved screen-space geometry of the docked mobile `KeyboardToolbar` and its tool panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct KeyboardToolbarLayout {
+    pub bar_rect: crate::block_flow::FlowRect,
+    pub panel_rect: Option<crate::block_flow::FlowRect>,
+    pub total_bottom_occlusion: f32,
+}
+
+/// Height of the docked tool panel in a window `win_h` tall below `topbar_h`,
+/// matching `0.27.5` `staticHeight || 330` clamped safely to available height.
+pub(super) fn tool_panel_height(
+    win_h: f32,
+    topbar_h: f32,
+    last_keyboard_height: Option<f32>,
+) -> f32 {
+    let budget = (win_h - topbar_h - KEYBOARD_TOOLBAR_HEIGHT - 16.0).max(0.0);
+    let max_panel = if budget >= 120.0 {
+        budget
+    } else {
+        (win_h - topbar_h - KEYBOARD_TOOLBAR_HEIGHT).max(80.0)
+    };
+    let min_panel = 120.0_f32.min(max_panel);
+    let desired = last_keyboard_height
+        .filter(|h| h.is_finite() && *h > 0.0)
+        .unwrap_or(KEYBOARD_TOOL_PANEL_HEIGHT);
+    desired.clamp(min_panel, max_panel).floor()
 }
 
 impl KeyboardToolbarState {
@@ -446,6 +157,11 @@ impl Overlays {
         }
     }
 
+    /// Record the most recent non-zero software keyboard height (logical px).
+    pub fn set_keyboard_toolbar_last_keyboard_height(&mut self, height: Option<f32>) {
+        self.keyboard_toolbar.last_keyboard_height = height.filter(|h| h.is_finite() && *h > 0.0);
+    }
+
     /// Sync per-frame undo/redo/indent/dedent and `autoShow` selection capabilities.
     pub fn set_keyboard_toolbar_capabilities(&mut self, caps: KeyboardToolbarCapabilities) {
         let prev_non_collapsed = self
@@ -457,6 +173,21 @@ impl Overlays {
             self.keyboard_toolbar.active_panel = None;
             self.keyboard_toolbar.level = KeyboardToolbarLevel::Main;
             self.keyboard_toolbar.manual_text_subtoolbar = false;
+            return;
+        }
+        if caps.title_focused {
+            if self.keyboard_toolbar.level == KeyboardToolbarLevel::TextStyle {
+                self.keyboard_toolbar.level = KeyboardToolbarLevel::Main;
+                self.keyboard_toolbar.manual_text_subtoolbar = false;
+                self.keyboard_toolbar.strip_scroll = 0.0;
+            }
+            if matches!(
+                self.keyboard_toolbar.active_panel,
+                Some(KeyboardToolbarPanel::TurnInto | KeyboardToolbarPanel::Highlight)
+            ) {
+                self.keyboard_toolbar.active_panel = None;
+                self.keyboard_toolbar.panel_scroll = 0.0;
+            }
             return;
         }
         // `textSubToolbarConfig.autoShow`: switch to `Aa` when a non-collapsed text selection
@@ -551,6 +282,59 @@ impl Overlays {
         true
     }
 
+    /// Resolve screen-space strip & docked panel rects (`panel_rect` replaces the software
+    /// keyboard area at the bottom of the window instead of stacking above `bottom_inset`).
+    pub(super) fn keyboard_toolbar_layout(
+        &self,
+        win_w: f32,
+        win_h: f32,
+        topbar_h: f32,
+        bottom_inset: f32,
+    ) -> Option<KeyboardToolbarLayout> {
+        if !self.keyboard_toolbar.visible {
+            return None;
+        }
+        let width = win_w.max(0.0).floor();
+        let win_h = win_h.max(topbar_h).floor();
+        let active_panel = if self.keyboard_toolbar.marks_disabled {
+            None
+        } else {
+            self.keyboard_toolbar.active_panel
+        };
+        if active_panel.is_some() {
+            let panel_h =
+                tool_panel_height(win_h, topbar_h, self.keyboard_toolbar.last_keyboard_height);
+            let panel_top = (win_h - panel_h)
+                .max(topbar_h + KEYBOARD_TOOLBAR_HEIGHT)
+                .floor();
+            let actual_panel_h = (win_h - panel_top).max(0.0);
+            let bar_top = (panel_top - KEYBOARD_TOOLBAR_HEIGHT).max(topbar_h).floor();
+            let bar_rect =
+                crate::block_flow::FlowRect::new(0.0, bar_top, width, KEYBOARD_TOOLBAR_HEIGHT);
+            let panel_rect =
+                crate::block_flow::FlowRect::new(0.0, panel_top, width, actual_panel_h);
+            let total_bottom_occlusion = (win_h - bar_top).max(bottom_inset.max(0.0));
+            Some(KeyboardToolbarLayout {
+                bar_rect,
+                panel_rect: Some(panel_rect),
+                total_bottom_occlusion,
+            })
+        } else {
+            let dock_bottom = (win_h - bottom_inset.max(0.0)).max(topbar_h).floor();
+            let bar_top = (dock_bottom - KEYBOARD_TOOLBAR_HEIGHT)
+                .max(topbar_h)
+                .floor();
+            let bar_rect =
+                crate::block_flow::FlowRect::new(0.0, bar_top, width, KEYBOARD_TOOLBAR_HEIGHT);
+            let total_bottom_occlusion = (win_h - bar_top).max(0.0);
+            Some(KeyboardToolbarLayout {
+                bar_rect,
+                panel_rect: None,
+                total_bottom_occlusion,
+            })
+        }
+    }
+
     /// Scroll the horizontal `KeyboardToolbar` strip when `(x, y)` lies inside the toolbar bar rect.
     pub(super) fn scroll_keyboard_toolbar_at(
         &mut self,
@@ -560,50 +344,80 @@ impl Overlays {
         delta_x: f32,
         delta_y: f32,
     ) -> bool {
-        if !self.keyboard_toolbar.visible {
+        let Some(layout) = self.keyboard_toolbar_layout(
+            scene.window.0,
+            scene.window.1,
+            scene.topbar_height,
+            scene.bottom_inset,
+        ) else {
             return false;
-        }
-        let width = scene.window.0.max(0.0).floor();
-        let win_h = (scene.window.1 - scene.bottom_inset.max(0.0))
-            .max(crate::TOPBAR_HEIGHT)
-            .floor();
-        let panel_height = if !self.keyboard_toolbar.marks_disabled
-            && self.keyboard_toolbar.active_panel.is_some()
-        {
-            tool_panel_height(win_h)
-        } else {
-            0.0
         };
-        let top = (win_h - (KEYBOARD_TOOLBAR_HEIGHT + panel_height))
-            .max(crate::TOPBAR_HEIGHT)
-            .floor();
-        let bar_rect = crate::block_flow::FlowRect::new(0.0, top, width, KEYBOARD_TOOLBAR_HEIGHT);
-        if !bar_rect.contains(x, y) {
+        if !layout.bar_rect.contains(x, y) {
             return false;
         }
         let step = crate::scroll::dominant_axis_delta(delta_x, delta_y);
         self.scroll_keyboard_toolbar_strip(scene, step)
     }
 
+    /// Total height occluded at the bottom of the window (`bottom_inset` plus toolbar/panel,
+    /// without double-counting when the panel occupies the keyboard region).
+    pub fn keyboard_toolbar_bottom_occlusion(
+        &self,
+        win_h: f32,
+        topbar_h: f32,
+        bottom_inset: f32,
+    ) -> f32 {
+        self.keyboard_toolbar_layout(0.0, win_h, topbar_h, bottom_inset)
+            .map_or_else(|| bottom_inset.max(0.0), |l| l.total_bottom_occlusion)
+    }
+
+    /// Additional bottom height reserved above `bottom_inset` by the toolbar and any open panel.
+    pub fn keyboard_toolbar_extra_inset(
+        &self,
+        win_h: f32,
+        topbar_h: f32,
+        bottom_inset: f32,
+    ) -> f32 {
+        (self.keyboard_toolbar_bottom_occlusion(win_h, topbar_h, bottom_inset)
+            - bottom_inset.max(0.0))
+        .max(0.0)
+    }
+
     /// Total vertical height occluded at the bottom of the window by the docked keyboard toolbar
     /// (plus its expanded tool panel when open), or `0.0` when hidden.
     pub fn keyboard_toolbar_reserved_height(&self, win_h: f32) -> f32 {
-        if !self.keyboard_toolbar.visible {
-            return 0.0;
+        self.keyboard_toolbar_extra_inset(win_h, crate::TOPBAR_HEIGHT, 0.0)
+    }
+
+    /// Whether `action` is currently disabled due to editor capabilities, table focus, or title focus.
+    pub fn is_keyboard_toolbar_action_disabled(&self, action: KeyboardToolbarAction) -> bool {
+        let state = &self.keyboard_toolbar;
+        if state.marks_disabled && action.requires_body_selection() {
+            return true;
         }
-        let panel_height = if !self.keyboard_toolbar.marks_disabled
-            && self.keyboard_toolbar.active_panel.is_some()
-        {
-            tool_panel_height(win_h)
-        } else {
-            0.0
-        };
-        KEYBOARD_TOOLBAR_HEIGHT + panel_height
+        if state.capabilities.title_focused && !action.valid_on_title() {
+            return true;
+        }
+        match action {
+            KeyboardToolbarAction::Undo => !state.capabilities.can_undo,
+            KeyboardToolbarAction::Redo => !state.capabilities.can_redo,
+            KeyboardToolbarAction::Indent => !state.capabilities.can_indent,
+            KeyboardToolbarAction::Outdent => !state.capabilities.can_dedent,
+            _ => false,
+        }
     }
 
     /// Toggle one docked bottom tool panel (`More`, `TurnInto`, or `Highlight`).
     pub fn toggle_keyboard_toolbar_panel(&mut self, panel: KeyboardToolbarPanel) {
         if self.keyboard_toolbar.marks_disabled {
+            return;
+        }
+        if self.keyboard_toolbar.capabilities.title_focused
+            && matches!(
+                panel,
+                KeyboardToolbarPanel::TurnInto | KeyboardToolbarPanel::Highlight
+            )
+        {
             return;
         }
         if self.keyboard_toolbar.active_panel == Some(panel) {
@@ -622,7 +436,8 @@ impl Overlays {
 
     /// Enter the `Aa` text-style sub-toolbar manually.
     pub fn open_keyboard_text_subtoolbar(&mut self) {
-        if self.keyboard_toolbar.marks_disabled {
+        if self.keyboard_toolbar.marks_disabled || self.keyboard_toolbar.capabilities.title_focused
+        {
             return;
         }
         self.keyboard_toolbar.active_panel = None;
@@ -656,11 +471,18 @@ impl Overlays {
         if delta_y == 0.0 {
             return true;
         }
-        let width = scene.window.0.max(0.0).floor();
-        let win_h = (scene.window.1 - scene.bottom_inset.max(0.0))
-            .max(crate::TOPBAR_HEIGHT)
-            .floor();
-        let (_, list_h) = panel_layout::list_size(width, tool_panel_height(win_h));
+        let Some(layout) = self.keyboard_toolbar_layout(
+            scene.window.0,
+            scene.window.1,
+            scene.topbar_height,
+            scene.bottom_inset,
+        ) else {
+            return false;
+        };
+        let Some(panel_rect) = layout.panel_rect else {
+            return false;
+        };
+        let (_, list_h) = panel_layout::list_size(panel_rect.w, panel_rect.h);
         let can_pick_images = self.keyboard_toolbar.capabilities.can_pick_images;
         let content_h = match panel {
             KeyboardToolbarPanel::More => {
@@ -716,26 +538,20 @@ impl Overlays {
         y: f32,
         delta_y: f32,
     ) -> bool {
-        if !self.keyboard_toolbar.visible
-            || self.keyboard_toolbar.marks_disabled
-            || self.keyboard_toolbar.active_panel.is_none()
-        {
+        if self.keyboard_toolbar.marks_disabled {
             return false;
         }
-        let width = scene.window.0.max(0.0).floor();
-        let win_h = (scene.window.1 - scene.bottom_inset.max(0.0))
-            .max(crate::TOPBAR_HEIGHT)
-            .floor();
-        let panel_height = tool_panel_height(win_h);
-        let top = (win_h - (KEYBOARD_TOOLBAR_HEIGHT + panel_height))
-            .max(crate::TOPBAR_HEIGHT)
-            .floor();
-        let panel_rect = crate::block_flow::FlowRect::new(
-            0.0,
-            top + KEYBOARD_TOOLBAR_HEIGHT,
-            width,
-            panel_height,
-        );
+        let Some(layout) = self.keyboard_toolbar_layout(
+            scene.window.0,
+            scene.window.1,
+            scene.topbar_height,
+            scene.bottom_inset,
+        ) else {
+            return false;
+        };
+        let Some(panel_rect) = layout.panel_rect else {
+            return false;
+        };
         panel_rect.contains(x, y) && self.scroll_active_keyboard_tool_panel(scene, delta_y)
     }
 }

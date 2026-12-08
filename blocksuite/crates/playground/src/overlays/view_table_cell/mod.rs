@@ -324,10 +324,9 @@ impl PlaygroundView {
         self.reset_caret_blink(cx);
         self.editor_focus.focus(window, cx);
         if !self.table_is_readonly() {
-            window.request_virtual_keyboard();
+            self.restore_software_keyboard(window);
         }
         window.notify_text_input_changed(&self.editor_focus);
-        window.notify_text_selection_changed(&self.editor_focus);
         cx.notify();
     }
 

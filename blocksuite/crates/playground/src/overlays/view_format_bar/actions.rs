@@ -702,7 +702,7 @@ impl PlaygroundView {
                 window,
                 cx,
             );
-            window.request_virtual_keyboard();
+            self.restore_software_keyboard(window);
             return;
         }
         let note_id = self.snapshot.as_ref().and_then(|snap| {
@@ -749,7 +749,7 @@ impl PlaygroundView {
                 window,
                 cx,
             );
-            window.request_virtual_keyboard();
+            self.restore_software_keyboard(window);
         }
     }
 }

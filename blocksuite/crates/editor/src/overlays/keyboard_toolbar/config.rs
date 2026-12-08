@@ -765,12 +765,22 @@ mod icon_tests {
             eq.icon, inline_math.icon,
             "block and inline equation tools on Row 3 must have distinct visual icons"
         );
-        assert!(
-            super::super::tool_panel_height(844.0) >= crate::overlays::KEYBOARD_TOOL_PANEL_HEIGHT,
-            "mobile panel budget must fit full KEYBOARD_TOOL_PANEL_HEIGHT on 844px viewport"
+        assert_eq!(
+            super::super::tool_panel_height(844.0, crate::TOPBAR_HEIGHT, None),
+            crate::overlays::KEYBOARD_TOOL_PANEL_HEIGHT,
+            "unknown keyboard height must fall back to 330px on portrait 844px viewport"
         );
-        let (_, list_h) =
-            panel_layout::list_size(390.0, crate::overlays::KEYBOARD_TOOL_PANEL_HEIGHT);
+        assert_eq!(
+            super::super::tool_panel_height(844.0, crate::TOPBAR_HEIGHT, Some(290.0)),
+            290.0,
+            "panel height must match last known keyboard height when it fits"
+        );
+        assert_eq!(
+            super::super::tool_panel_height(390.0, crate::TOPBAR_HEIGHT, None),
+            269.0,
+            "narrow landscape 390px viewport must clamp panel height below topbar + toolbar"
+        );
+        let (_, list_h) = panel_layout::list_size(390.0, 344.0);
         let rows_for_3 = TURN_INTO_PANEL_ITEMS
             .len()
             .min(12)
@@ -782,7 +792,7 @@ mod icon_tests {
             + panel_layout::ITEM_HEIGHT;
         assert!(
             row3_bottom <= list_h,
-            "Row 3 button+label bottom ({row3_bottom}px) must fit inside panel list height ({list_h}px)"
+            "Row 3 button+label bottom ({row3_bottom}px) must fit inside 344px list height ({list_h}px)"
         );
     }
 }

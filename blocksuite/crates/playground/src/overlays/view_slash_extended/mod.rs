@@ -498,10 +498,8 @@ impl PlaygroundView {
         }
         let now_ms = self.now_ms(cx);
         self.overlays.open_iframe_url_prompt(block_id, now_ms);
-        self.editor.reveal = true;
-        self.keyboard_toolbar_dismissed = false;
         self.editor_focus.focus(window, cx);
-        window.request_virtual_keyboard();
+        self.restore_software_keyboard(window);
         window.notify_text_input_changed(&self.editor_focus);
         cx.notify();
     }

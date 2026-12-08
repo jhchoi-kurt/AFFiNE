@@ -5,20 +5,15 @@ use ui::{
     px,
 };
 
-use crate::{
-    TOPBAR_HEIGHT,
-    block_flow::FlowRect,
-    overlays::{
-        MarkState, OverlayEvent, OverlayHost, OverlayScene, Overlays,
-        paint_page::{emit, icon, place},
-    },
-    theme::{Palette, TYPOGRAPHY},
-};
-
 use super::{
     DEFAULT_KEYBOARD_TOOLBAR_ITEMS, KEYBOARD_TOOLBAR_BUTTON, KEYBOARD_TOOLBAR_HEIGHT,
-    KeyboardToolbarAction, KeyboardToolbarLevel, KeyboardToolbarPanel, TEXT_SUB_TOOLBAR_ITEMS,
-    ToolbarItemSpec, tool_panel_height,
+    KeyboardToolbarAction, KeyboardToolbarLevel, KeyboardToolbarPanel, MarkState, OverlayEvent,
+    OverlayHost, OverlayScene, Overlays, TEXT_SUB_TOOLBAR_ITEMS, ToolbarItemSpec, emit, icon,
+    place,
+};
+use crate::{
+    block_flow::FlowRect,
+    theme::{Palette, TYPOGRAPHY},
 };
 
 /// The `Inline Eq` glyph (a crisp geometric summation `∑`), distinct from block `TeXIcon`.
@@ -105,25 +100,17 @@ impl Overlays {
         palette: &Palette,
         cx: &mut Context<V>,
     ) -> Option<AnyElement> {
-        if !self.keyboard_toolbar.visible {
-            return None;
-        }
-        let width = scene.window.0.max(0.0).floor();
-        let win_h = (scene.window.1 - scene.bottom_inset.max(0.0))
-            .max(TOPBAR_HEIGHT)
-            .floor();
+        let layout = self.keyboard_toolbar_layout(
+            scene.window.0,
+            scene.window.1,
+            scene.topbar_height,
+            scene.bottom_inset,
+        )?;
         let active_panel = if self.keyboard_toolbar.marks_disabled {
             None
         } else {
             self.keyboard_toolbar.active_panel
         };
-        let panel_height = if active_panel.is_some() {
-            tool_panel_height(win_h)
-        } else {
-            0.0
-        };
-        let total_height = KEYBOARD_TOOLBAR_HEIGHT + panel_height;
-        let top = (win_h - total_height).max(TOPBAR_HEIGHT).floor();
 
         let marks = scene
             .selection
@@ -131,34 +118,32 @@ impl Overlays {
             .or_else(|| self.open_toolbar().map(|t| t.selection.marks.clone()))
             .unwrap_or_default();
 
-        let bar_rect = FlowRect::new(0.0, top, width, KEYBOARD_TOOLBAR_HEIGHT);
+        let bar_rect = layout.bar_rect;
         let bar = self.render_toolbar_strip(bar_rect, &marks, palette, cx);
 
-        let skirt = (scene.bottom_inset > 0.0).then(|| {
-            div()
-                .absolute()
-                .left(px(0.0))
-                .top(px(total_height))
-                .w(px(width))
-                .h(px(4.0))
-                .bg(palette.panel)
-        });
-
-        if let Some(panel_kind) = active_panel {
-            let panel_rect = FlowRect::new(0.0, top + KEYBOARD_TOOLBAR_HEIGHT, width, panel_height);
+        if let (Some(panel_kind), Some(panel_rect)) = (active_panel, layout.panel_rect) {
             let targets = (panel_kind == KeyboardToolbarPanel::More)
                 .then(|| self.keyboard_doc_targets(scene.snapshot))
                 .unwrap_or_default();
             let panel = self.render_tool_panel(panel_kind, panel_rect, &targets, palette, cx);
-            let container = place(FlowRect::new(0.0, top, width, total_height))
+            let total_height = bar_rect.h + panel_rect.h;
+            let container = place(FlowRect::new(0.0, bar_rect.y, bar_rect.w, total_height))
                 .id("keyboard-toolbar-shell")
                 .flex()
                 .flex_col()
                 .child(bar)
-                .child(panel)
-                .children(skirt);
+                .child(panel);
             Some(container.into_any_element())
         } else {
+            let skirt = (scene.bottom_inset > 0.0).then(|| {
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(bar_rect.h))
+                    .w(px(bar_rect.w))
+                    .h(px(4.0))
+                    .bg(palette.panel)
+            });
             Some(
                 place(bar_rect)
                     .child(bar)
@@ -169,17 +154,7 @@ impl Overlays {
     }
 
     fn is_action_disabled(&self, action: KeyboardToolbarAction) -> bool {
-        let state = &self.keyboard_toolbar;
-        if state.marks_disabled && action.requires_body_selection() {
-            return true;
-        }
-        match action {
-            KeyboardToolbarAction::Undo => !state.capabilities.can_undo,
-            KeyboardToolbarAction::Redo => !state.capabilities.can_redo,
-            KeyboardToolbarAction::Indent => !state.capabilities.can_indent,
-            KeyboardToolbarAction::Outdent => !state.capabilities.can_dedent,
-            _ => false,
-        }
+        self.is_keyboard_toolbar_action_disabled(action)
     }
 
     fn is_item_active(&self, item: &ToolbarItemSpec, marks: &MarkState) -> bool {

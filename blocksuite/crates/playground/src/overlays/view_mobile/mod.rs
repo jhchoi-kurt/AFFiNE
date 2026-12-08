@@ -27,6 +27,8 @@ mod tests_edgeless_parity;
 #[cfg(test)]
 mod tests_keyboard_ime;
 #[cfg(test)]
+mod tests_keyboard_toolbar_panels;
+#[cfg(test)]
 mod tests_mindmap_and_embed;
 #[cfg(test)]
 mod tests_parity;
@@ -56,6 +58,16 @@ impl PlaygroundView {
     /// Sync per-frame undo/redo/indent/dedent and `autoShow` selection capabilities
     /// into `Overlays` for `KeyboardToolbar`.
     pub(crate) fn sync_keyboard_toolbar_state(&mut self) {
+        let title_focused = self.editor.selection.as_ref().is_some_and(|sel| {
+            self.snapshot.as_ref().is_some_and(|snap| {
+                snap.block(&sel.focus.block_id).is_some_and(|n| {
+                    matches!(
+                        n.content,
+                        blocksuite_playground_doc::read::BlockContent::Page { .. }
+                    )
+                })
+            })
+        });
         let caps = KeyboardToolbarCapabilities {
             can_undo: self.page().is_some_and(|p| p.can_undo()),
             can_redo: self.page().is_some_and(|p| p.can_redo()),
@@ -65,6 +77,7 @@ impl PlaygroundView {
             can_pick_attachments: self.can_pick_attachments(),
             has_body_selection: self.editor.selection.is_some(),
             has_non_collapsed_selection: self.editor.selection.as_ref().is_some_and(|s| !s.empty()),
+            title_focused,
             snapshot_rev: self.doc_rev,
         };
         self.overlays.set_database_readonly(self.database_readonly);
@@ -147,33 +160,47 @@ impl PlaygroundView {
         if action.requires_body_selection() && self.editor.selection.is_none() {
             return;
         }
+        self.sync_keyboard_toolbar_state();
+        if self.overlays.is_keyboard_toolbar_action_disabled(action) {
+            return;
+        }
         let block_id = self
             .editor
             .selection
             .as_ref()
             .map(|sel| sel.focus.block_id.clone());
         match action {
-            KeyboardToolbarAction::ToggleMorePanel => {
-                self.overlays
-                    .toggle_keyboard_toolbar_panel(KeyboardToolbarPanel::More);
+            KeyboardToolbarAction::ToggleMorePanel
+            | KeyboardToolbarAction::ToggleTurnIntoPanel
+            | KeyboardToolbarAction::ToggleHighlightPanel => {
+                let panel = match action {
+                    KeyboardToolbarAction::ToggleMorePanel => KeyboardToolbarPanel::More,
+                    KeyboardToolbarAction::ToggleTurnIntoPanel => KeyboardToolbarPanel::TurnInto,
+                    _ => KeyboardToolbarPanel::Highlight,
+                };
+                self.overlays.toggle_keyboard_toolbar_panel(panel);
+                if self.overlays.keyboard_toolbar_active_panel().is_some() {
+                    self.editor.reveal = true;
+                    window.notify_text_selection_changed(&self.editor_focus);
+                } else {
+                    self.restore_software_keyboard(window);
+                }
                 cx.notify();
             }
             KeyboardToolbarAction::OpenTextSubToolbar => {
+                let had_panel = self.overlays.keyboard_toolbar_active_panel().is_some();
                 self.overlays.open_keyboard_text_subtoolbar();
+                if had_panel {
+                    self.restore_software_keyboard(window);
+                }
                 cx.notify();
             }
             KeyboardToolbarAction::BackToMainToolbar => {
+                let had_panel = self.overlays.keyboard_toolbar_active_panel().is_some();
                 self.overlays.close_keyboard_text_subtoolbar();
-                cx.notify();
-            }
-            KeyboardToolbarAction::ToggleTurnIntoPanel => {
-                self.overlays
-                    .toggle_keyboard_toolbar_panel(KeyboardToolbarPanel::TurnInto);
-                cx.notify();
-            }
-            KeyboardToolbarAction::ToggleHighlightPanel => {
-                self.overlays
-                    .toggle_keyboard_toolbar_panel(KeyboardToolbarPanel::Highlight);
+                if had_panel {
+                    self.restore_software_keyboard(window);
+                }
                 cx.notify();
             }
             KeyboardToolbarAction::Undo => {
@@ -198,28 +225,36 @@ impl PlaygroundView {
                 let _ = self.format_mark("code", window, cx);
             }
             KeyboardToolbarAction::Link => {
-                self.overlays.close_keyboard_toolbar_panel();
+                self.restore_software_keyboard(window);
                 self.open_link_bar_from_toolbar(window, cx);
             }
             KeyboardToolbarAction::InlineMath => {
-                self.overlays.close_keyboard_toolbar_panel();
+                self.restore_software_keyboard(window);
                 self.insert_inline_math_from_toolbar(window, cx);
             }
             KeyboardToolbarAction::SetTextColor(color) => {
                 let _ = self.format_color_mark("color", color.fg_css_var(), window, cx);
-                self.overlays.close_keyboard_toolbar_panel();
+                self.restore_software_keyboard(window);
                 cx.notify();
             }
             KeyboardToolbarAction::SetBgColor(color) => {
                 let _ = self.format_color_mark("background", color.bg_css_var(), window, cx);
-                self.overlays.close_keyboard_toolbar_panel();
+                self.restore_software_keyboard(window);
                 cx.notify();
             }
             KeyboardToolbarAction::Slash(cmd) => {
                 let Some(id) = block_id else {
                     return;
                 };
-                self.overlays.close_keyboard_toolbar_panel();
+                if matches!(
+                    cmd,
+                    SlashCommand::Attachment | SlashCommand::Pdf | SlashCommand::Image
+                ) {
+                    self.overlays.close_keyboard_toolbar_panel();
+                    cx.notify();
+                } else {
+                    self.restore_software_keyboard(window);
+                }
                 if cmd.is_extended() {
                     let _ = self.run_extended_slash_command(&id, cmd, false, window, cx);
                 } else {
@@ -227,26 +262,27 @@ impl PlaygroundView {
                 }
             }
             KeyboardToolbarAction::EquationBlock => {
-                self.overlays.close_keyboard_toolbar_panel();
+                self.restore_software_keyboard(window);
                 let _ = self.insert_equation_block_from_toolbar(window, cx);
             }
             KeyboardToolbarAction::Table => {
-                self.overlays.close_keyboard_toolbar_panel();
+                self.restore_software_keyboard(window);
                 let _ = self.insert_table_block_from_toolbar(window, cx);
             }
             KeyboardToolbarAction::Callout => {
-                self.overlays.close_keyboard_toolbar_panel();
+                self.restore_software_keyboard(window);
                 let _ = self.insert_callout_block_from_toolbar(window, cx);
             }
             KeyboardToolbarAction::Image => {
                 self.overlays.close_keyboard_toolbar_panel();
                 self.trigger_image_picker_from_toolbar(cx);
+                cx.notify();
             }
             KeyboardToolbarAction::Bookmark => {
                 let Some(id) = block_id else {
                     return;
                 };
-                self.overlays.close_keyboard_toolbar_panel();
+                self.restore_software_keyboard(window);
                 self.dispatch_overlay(
                     OverlayEvent::OpenBookmarkPrompt { block_id: id },
                     window,
@@ -257,7 +293,7 @@ impl PlaygroundView {
                 let (utc_ms, tz_offset_min) = self.local_calendar_now(cx);
                 let formatted =
                     actions::format_keyboard_toolbar_local_date(utc_ms, tz_offset_min, kind);
-                self.overlays.close_keyboard_toolbar_panel();
+                self.restore_software_keyboard(window);
                 let _ = self.insert_toolbar_plain_text(&formatted, window, cx);
             }
             KeyboardToolbarAction::Indent => {
@@ -268,22 +304,35 @@ impl PlaygroundView {
             }
             KeyboardToolbarAction::Copy => {
                 self.copy_toolbar_selection_or_block(cx);
+                if self.overlays.keyboard_toolbar_active_panel().is_some() {
+                    self.restore_software_keyboard(window);
+                    cx.notify();
+                }
             }
             KeyboardToolbarAction::Duplicate => {
                 let _ = self.duplicate_current_block(window, cx);
+                if self.overlays.keyboard_toolbar_active_panel().is_some() {
+                    self.restore_software_keyboard(window);
+                    cx.notify();
+                }
             }
             KeyboardToolbarAction::Delete => {
                 let _ = self.delete_current_block(window, cx);
+                if self.overlays.keyboard_toolbar_active_panel().is_some() {
+                    self.restore_software_keyboard(window);
+                    cx.notify();
+                }
             }
-            KeyboardToolbarAction::Attachment | KeyboardToolbarAction::DatabaseTableView => {
+            KeyboardToolbarAction::Attachment => {
                 let Some(id) = block_id else { return };
-                let command = if action == KeyboardToolbarAction::Attachment {
-                    SlashCommand::Attachment
-                } else {
-                    SlashCommand::Database
-                };
                 self.overlays.close_keyboard_toolbar_panel();
-                let _ = self.run_slash_command(&id, command, false, window, cx);
+                cx.notify();
+                let _ = self.run_slash_command(&id, SlashCommand::Attachment, false, window, cx);
+            }
+            KeyboardToolbarAction::DatabaseTableView => {
+                let Some(id) = block_id else { return };
+                self.restore_software_keyboard(window);
+                let _ = self.run_slash_command(&id, SlashCommand::Database, false, window, cx);
             }
             KeyboardToolbarAction::EmbedIframe
             | KeyboardToolbarAction::EmbedYoutube
@@ -307,22 +356,42 @@ impl PlaygroundView {
                     KeyboardToolbarAction::DatabaseKanbanView => SlashCommand::DatabaseKanban,
                     _ => unreachable!(),
                 };
-                self.overlays.close_keyboard_toolbar_panel();
+                self.restore_software_keyboard(window);
                 let _ = self.run_extended_slash_command(&id, command, false, window, cx);
             }
             KeyboardToolbarAction::Dismiss => {
-                self.keyboard_toolbar_dismissed = true;
-                self.overlays.set_keyboard_toolbar_visible(false);
-                window.notify_text_selection_changed(&self.editor_focus);
+                let kb_currently_visible = self.effective_ime_bottom(window) > 0.0
+                    || (!self.ime_insets.keyboard_hidden_by_toolbar
+                        && self.overlays.keyboard_toolbar_active_panel().is_none()
+                        && self.wants_software_keyboard());
+                if self.overlays.keyboard_toolbar_active_panel().is_some() || !kb_currently_visible
+                {
+                    self.restore_software_keyboard(window);
+                } else {
+                    self.ime_insets.keyboard_hidden_by_toolbar = true;
+                    self.overlays.close_keyboard_toolbar_panel();
+                    window.notify_text_selection_changed(&self.editor_focus);
+                }
                 cx.notify();
             }
         }
         self.sync_keyboard_toolbar_state();
     }
 
+    /// Whether the docked mobile keyboard toolbar strip or any of its tool panels is visible.
+    pub fn keyboard_toolbar_visible(&self) -> bool {
+        self.overlays.keyboard_toolbar_visible()
+            || self.overlays.keyboard_toolbar_active_panel().is_some()
+    }
+
     /// Whether the native mobile host should present the system software keyboard.
     pub fn wants_software_keyboard(&self) -> bool {
-        if self.keyboard_toolbar_dismissed {
+        if self.keyboard_toolbar_dismissed || self.ime_insets.keyboard_hidden_by_toolbar {
+            return false;
+        }
+        if self.overlays.keyboard_toolbar_visible()
+            && self.overlays.keyboard_toolbar_active_panel().is_some()
+        {
             return false;
         }
         match self.mode {
@@ -350,10 +419,11 @@ impl PlaygroundView {
     pub fn set_software_keyboard_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if !visible {
             self.keyboard_toolbar_dismissed = true;
+            self.ime_insets.keyboard_hidden_by_toolbar = false;
             self.ime_insets.last_keyboard = 0.0;
             self.overlays.set_keyboard_toolbar_visible(false);
         } else {
-            self.keyboard_toolbar_dismissed = false;
+            self.clear_keyboard_dismissed_state();
         }
         cx.notify();
     }

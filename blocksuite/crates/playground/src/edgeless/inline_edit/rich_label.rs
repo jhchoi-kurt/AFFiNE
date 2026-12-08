@@ -170,7 +170,7 @@ impl PlaygroundView {
         self.edgeless.authoring.inline_edit = Some(super::EdgelessInlineEdit::Label(editor));
         self.edgeless_update_label_anchors();
         self.editor_focus.focus(window, cx);
-        window.request_virtual_keyboard();
+        self.restore_software_keyboard(window);
         window.notify_text_input_changed(&self.editor_focus);
         cx.notify();
     }
@@ -346,7 +346,7 @@ impl PlaygroundView {
             self.edgeless.authoring.inline_edit = Some(super::EdgelessInlineEdit::Label(editor));
             self.edgeless_sync_label_delta();
             self.editor_focus.focus(window, cx);
-            window.request_virtual_keyboard();
+            self.restore_software_keyboard(window);
             window.notify_text_input_changed(&self.editor_focus);
         }
         true
@@ -447,7 +447,7 @@ impl PlaygroundView {
                 if let Some(editor) = self.edgeless.authoring.label_editor_mut() {
                     editor.open_link_field(field.into());
                 }
-                window.request_virtual_keyboard();
+                self.restore_software_keyboard(window);
                 cx.notify();
                 return true;
             }

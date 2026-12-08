@@ -57,8 +57,7 @@ impl PlaygroundView {
                 self.context_paste_task = None;
                 self.context_menu_target = None;
                 if before.is_none() {
-                    self.keyboard_toolbar_dismissed = false;
-                    window.request_virtual_keyboard();
+                    self.restore_software_keyboard(window);
                 }
             }
             if before.is_some() && after.is_none() {
@@ -98,7 +97,6 @@ impl PlaygroundView {
                 self.last_link_popup_caret = None;
                 match selection {
                     Some(selection) => {
-                        self.keyboard_toolbar_dismissed = false;
                         self.select_document_range(
                             DocumentSelection {
                                 anchor: DocPoint::new(
@@ -113,6 +111,7 @@ impl PlaygroundView {
                             window,
                             cx,
                         );
+                        self.restore_software_keyboard(window);
                     }
                     None => {
                         // Peers stop showing the caret, and a typed slash menu has no
@@ -597,9 +596,11 @@ impl PlaygroundView {
             cx.notify();
             return;
         }
-        let suppress_kb_for_popup =
-            clicked_popup.is_some() && self.is_touch_host() && self.keyboard_toolbar_dismissed;
+        let suppress_kb_for_popup = clicked_popup.is_some()
+            && self.is_touch_host()
+            && (self.keyboard_toolbar_dismissed || self.ime_insets.keyboard_hidden_by_toolbar);
         let was_dismissed = self.keyboard_toolbar_dismissed;
+        let was_hidden = self.ime_insets.keyboard_hidden_by_toolbar;
         self.editor_mouse_down_with_keyboard(
             event,
             window,
@@ -614,8 +615,13 @@ impl PlaygroundView {
                 cx,
             );
         }
-        if suppress_kb_for_popup && was_dismissed {
-            self.keyboard_toolbar_dismissed = true;
+        if suppress_kb_for_popup {
+            if was_dismissed {
+                self.keyboard_toolbar_dismissed = true;
+            }
+            if was_hidden {
+                self.ime_insets.keyboard_hidden_by_toolbar = true;
+            }
         }
         if let Some((target, anchor_world)) = clicked_popup {
             let now_ms = self.now_ms(cx);

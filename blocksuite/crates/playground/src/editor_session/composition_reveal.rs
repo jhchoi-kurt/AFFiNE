@@ -38,6 +38,14 @@ impl PlaygroundView {
         } else if let Some(focus) = self.visual_focus()
             && let Some(rect) = self.geometry(&focus)
         {
+            if self.overlays.keyboard_toolbar_active_panel().is_some()
+                && let Some(block_rect) = self
+                    .flow_layout()
+                    .and_then(|layout| layout.block(&focus.block_id).map(|b| b.rect()))
+                && block_rect.h + margin <= height
+            {
+                self.reveal_page_rect(block_rect, height, margin);
+            }
             self.reveal_page_rect(rect, height, margin);
             self.reveal_code_caret(&focus.block_id, rect.x);
         } else if let Some(cell) = self.table_cell.as_ref()

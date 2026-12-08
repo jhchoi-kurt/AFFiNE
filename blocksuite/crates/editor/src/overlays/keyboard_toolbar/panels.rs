@@ -29,6 +29,7 @@ struct PanelList {
     tile_w: f32,
     scroll: f32,
     cursor_y: f32,
+    title_focused: bool,
 }
 
 impl PanelList {
@@ -64,6 +65,7 @@ impl Overlays {
             tile_w: layout::tile_width(inner_w),
             scroll: self.keyboard_toolbar.panel_scroll.max(0.0),
             cursor_y: 0.0,
+            title_focused: self.keyboard_toolbar.capabilities.title_focused,
         };
         let can_pick_images = self.keyboard_toolbar.capabilities.can_pick_images;
         match panel {
@@ -203,7 +205,10 @@ fn paint_group<'a, V: OverlayHost>(
         }
         let rect = FlowRect::new(x, top, list.tile_w, layout::ITEM_HEIGHT);
         let snapshot = list.fully_visible(top, layout::ITEM_HEIGHT);
-        body = body.child(panel_tile(group_id, tile, rect, snapshot, palette, cx));
+        let disabled = list.title_focused && !tile.action.valid_on_title();
+        body = body.child(panel_tile(
+            group_id, tile, rect, disabled, snapshot, palette, cx,
+        ));
     }
     list.list = body;
     list.cursor_y += layout::group_height(count);
@@ -230,6 +235,7 @@ fn panel_tile<V: OverlayHost>(
     group_id: &'static str,
     tile: ToolPanelTile<'_>,
     rect: FlowRect,
+    disabled: bool,
     record_snapshot: bool,
     palette: &Palette,
     cx: &mut Context<V>,
@@ -263,7 +269,7 @@ fn panel_tile<V: OverlayHost>(
             .into_any_element(),
     };
     let hover = palette.hover;
-    div()
+    let mut tile_el = div()
         .id(SharedString::from(format!(
             "kb-panel-{group_id}-{}",
             tile.id
@@ -277,17 +283,23 @@ fn panel_tile<V: OverlayHost>(
         .flex_col()
         .items_center()
         .gap(px(layout::LABEL_GAP))
-        .cursor_pointer()
-        .on_click(emit(cx, move |_: &ClickEvent| {
-            OverlayEvent::KeyboardToolbar(action)
-        }))
         .when(record_snapshot, |el| {
             el.snapshot(
                 format_args!("overlay.keyboard_toolbar.panel.{group_id}.{}", tile.id),
                 Some("overlay.keyboard_toolbar.panel"),
             )
             .snapshot_text(tile.name.clone())
-        })
+        });
+    if disabled {
+        tile_el = tile_el.opacity(0.35);
+    } else {
+        tile_el = tile_el
+            .cursor_pointer()
+            .on_click(emit(cx, move |_: &ClickEvent| {
+                OverlayEvent::KeyboardToolbar(action)
+            }));
+    }
+    tile_el
         .child(
             div()
                 .w(px(rect.w))
@@ -295,7 +307,7 @@ fn panel_tile<V: OverlayHost>(
                 .rounded(px(layout::BUTTON_RADIUS))
                 .bg(button_bg)
                 .when(swatch, |el| el.border_1().border_color(palette.border))
-                .hover(move |style| style.bg(hover))
+                .when(!disabled, |el| el.hover(move |style| style.bg(hover)))
                 .flex()
                 .items_center()
                 .justify_center()

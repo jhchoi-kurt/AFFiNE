@@ -90,9 +90,6 @@ impl PlaygroundView {
             return;
         };
         self.editor_focus.focus(w, cx);
-        if request_keyboard {
-            w.request_virtual_keyboard();
-        }
         self.editor.dragging = true;
         self.editor.drag_moved = false;
         let mut sel = DocumentSelection::caret(p.clone());
@@ -139,6 +136,9 @@ impl PlaygroundView {
             }
         }
         self.change_selection(sel, w, cx);
+        if request_keyboard {
+            self.restore_software_keyboard(w);
+        }
         if e.click_count >= 2 && self.editor.selection.as_ref().is_some_and(|s| !s.empty()) {
             self.bump_selection_menu_request_seq();
         }
@@ -238,7 +238,7 @@ impl PlaygroundView {
             return;
         }
         self.commit_active_preedit(w, cx);
-        self.keyboard_toolbar_dismissed = false;
+        self.clear_keyboard_dismissed_state();
         self.editor.selection = Some(sel);
         self.clear_block_selection_fields();
         self.pending_media_pick = None;

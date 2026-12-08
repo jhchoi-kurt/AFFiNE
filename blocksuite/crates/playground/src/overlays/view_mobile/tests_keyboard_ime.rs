@@ -13,7 +13,7 @@ use crate::{
 
 use super::tests::MobileSession;
 
-fn select_body(session: &MobileSession) {
+pub(super) fn select_body(session: &MobileSession) {
     session.overlay(OverlayEvent::SetSelection(Some(ActiveSelection::caret(
         "showcase-intro",
         0,
@@ -341,7 +341,7 @@ fn canvas_labels_request_keyboard_and_hit_test_utf16() {
     }
 }
 
-fn setup_caption(session: &MobileSession) {
+pub(super) fn setup_caption(session: &MobileSession) {
     session.edit(|page| {
         for (id, text, slot) in [
             ("ime-spacer-1", "First section", 0),

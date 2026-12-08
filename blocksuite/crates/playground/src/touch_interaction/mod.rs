@@ -133,11 +133,15 @@ impl PlaygroundView {
                         self.hit_link_popup_target_at(x, y, window)
                     {
                         let was_dismissed = self.keyboard_toolbar_dismissed;
+                        let was_hidden = self.ime_insets.keyboard_hidden_by_toolbar;
                         if let Some(pt) = self.input_point(position, window) {
                             self.change_selection(DocumentSelection::caret(pt), window, cx);
                         }
                         if was_dismissed {
                             self.keyboard_toolbar_dismissed = true;
+                        }
+                        if was_hidden {
+                            self.ime_insets.keyboard_hidden_by_toolbar = true;
                         }
                         self.overlays
                             .open_link_popup(target, anchor_world, false, now_ms);

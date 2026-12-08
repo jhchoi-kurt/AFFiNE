@@ -1,9 +1,11 @@
 mod active_note;
 mod active_note_controls;
+mod ime;
 mod note_header;
 mod topbar;
 
 pub(crate) use active_note::ActiveNoteFlowCache;
+pub(crate) use ime::ImeInsetsState;
 
 use ui::{AnyElement, FontWeight, MouseButton, Window, canvas, div, point, prelude::*, px, size};
 
@@ -16,31 +18,11 @@ use crate::{
 
 use super::*;
 
-/// Cached per-frame software-keyboard and bottom safe-area insets (logical px).
-#[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct ImeInsetsState {
-    pub(crate) last_keyboard: f32,
-    pub(crate) last_bottom: f32,
-    pub(crate) host_override: f32,
-}
-
 fn uses_mobile_keyboard_slot(touch_host: bool, embedded: bool, viewport_width: f32) -> bool {
     touch_host || (!embedded && viewport_width < 600.0)
 }
 
 impl PlaygroundView {
-    /// Applies an explicit host-reported software keyboard height (logical px) in
-    /// addition to `window.insets().ime.bottom`.
-    pub fn set_host_ime_bottom(&mut self, height_px: f32) {
-        self.ime_insets.host_override = height_px.max(0.0);
-    }
-
-    pub(crate) fn effective_ime_bottom(&self, window: &Window) -> f32 {
-        f32::from(window.insets().ime.bottom)
-            .max(self.ime_insets.host_override)
-            .max(0.0)
-    }
-
     /// Prepare `snapshot` into `state` for a read-only preview. The preview uses the page
     /// titles, decoded images, PDF previews and document directory of this view, and never
     /// its selection, preedit, camera or local folds.
@@ -122,6 +104,7 @@ impl PlaygroundView {
                 .into_any_element();
         };
         let was_toolbar_visible = self.overlays.keyboard_toolbar_visible();
+        let was_panel_open = self.overlays.keyboard_toolbar_active_panel().is_some();
         let live_kb_inset = self.effective_ime_bottom(window);
         let is_mobile_slot =
             uses_mobile_keyboard_slot(self.is_touch_host(), self.hide_chrome, viewport_width);
@@ -142,25 +125,30 @@ impl PlaygroundView {
             && !self.page_readonly
             && (is_mobile_slot || live_kb_inset > 0.0)
             && self.editor.selection.is_some()
+            && self.editor_focus.is_focused(window)
             && !self.keyboard_toolbar_dismissed;
         self.overlays.set_keyboard_toolbar_visible(next_kb_visible);
-        if !was_toolbar_visible && self.overlays.keyboard_toolbar_visible() {
+        if (!was_toolbar_visible && self.overlays.keyboard_toolbar_visible())
+            || (!was_panel_open && self.overlays.keyboard_toolbar_active_panel().is_some())
+        {
             self.editor.reveal = true;
         }
         let bottom_inset = self.ime_insets.last_bottom;
-        let avail_win_h = (self.window_size.1 - bottom_inset).max(self.topbar_height());
         let is_touch_or_mobile = self.is_touch_host()
             || matches!(self.form_factor, FormFactor::Phone | FormFactor::Tablet);
         let has_focused_code = self.focused_code_block_id(&layout).is_some();
         let code_toolbar_reserved = self
             .overlays
             .touch_code_toolbar_reserved_height(is_touch_or_mobile, has_focused_code);
-        let toolbar_reserved = if table_bar_owns_slot {
-            overlays::KEYBOARD_TOOLBAR_HEIGHT
+        let bottom_occlusion = if table_bar_owns_slot {
+            bottom_inset + overlays::KEYBOARD_TOOLBAR_HEIGHT
         } else {
-            self.overlays.keyboard_toolbar_reserved_height(avail_win_h) + code_toolbar_reserved
+            self.overlays.keyboard_toolbar_bottom_occlusion(
+                self.window_size.1,
+                self.topbar_height(),
+                bottom_inset,
+            ) + code_toolbar_reserved
         };
-        let bottom_occlusion = bottom_inset + toolbar_reserved;
         let effective_viewport_height = (viewport_height - bottom_occlusion).max(40.0);
         self.max_scroll = (layout.height + bottom_occlusion - viewport_height)
             .max(0.0)
@@ -672,23 +660,7 @@ impl ui::Render for PlaygroundView {
         window.set_touch_gestures_enabled(true);
         self.handle_touch_gestures(window, cx);
         self.release_ended_selection_caches();
-        let kb_inset = self.effective_ime_bottom(window);
-        let eff_bottom = f32::from(window.insets().effective().bottom)
-            .max(kb_inset)
-            .max(0.0);
-        if self.ime_insets.last_keyboard > 0.0 && kb_inset == 0.0 {
-            self.keyboard_toolbar_dismissed = true;
-            self.overlays.set_keyboard_toolbar_visible(false);
-        } else if kb_inset > 0.0 && self.ime_insets.last_keyboard == 0.0 {
-            self.keyboard_toolbar_dismissed = false;
-            self.editor.reveal = true;
-        } else if kb_inset > self.ime_insets.last_keyboard
-            || eff_bottom > self.ime_insets.last_bottom
-        {
-            self.editor.reveal = true;
-        }
-        self.ime_insets.last_keyboard = kb_inset;
-        self.ime_insets.last_bottom = eff_bottom;
+        self.sync_ime_insets(window);
 
         let palette = self.theme.palette();
         if self.hide_chrome

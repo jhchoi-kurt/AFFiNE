@@ -358,13 +358,17 @@ impl PlaygroundView {
             (None, None) => false,
         };
         if changed {
+            if self.database_input.is_some() {
+                self.clear_keyboard_dismissed_state();
+            }
             self.reset_caret_blink(cx);
             if let Some(w) = window {
                 if self.database_input.is_some() {
-                    w.request_virtual_keyboard();
+                    self.restore_software_keyboard(w);
+                } else {
+                    w.notify_text_selection_changed(&self.editor_focus);
                 }
                 w.notify_text_input_changed(&self.editor_focus);
-                w.notify_text_selection_changed(&self.editor_focus);
             }
             cx.notify();
         }

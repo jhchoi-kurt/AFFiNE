@@ -306,6 +306,7 @@ impl PlaygroundView {
         };
         let offset = sel.focus.offset();
         let now = self.now_ms(cx) as u64;
+        let prop = self.editable_prop_for_block(&sel.focus.block_id);
         let before = self.selection_snapshot();
         if let Ok(page) = self.page_mut() {
             let _ = page.stop_capturing();
@@ -323,8 +324,7 @@ impl PlaygroundView {
                     Any::String(String::new()),
                 )])),
             });
-            if let Ok(commit) = page.apply_text_delta(&sel.focus.block_id, "prop:text", &delta, now)
-            {
+            if let Ok(commit) = page.apply_text_delta(&sel.focus.block_id, prop, &delta, now) {
                 if commit.is_some()
                     && let Some(before) = before
                 {
