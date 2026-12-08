@@ -338,7 +338,7 @@ mod tests {
                     language: Some("rust".into()),
                     caption: "Caption".into(),
                 },
-                "Code text",
+                "Code text\nCaption",
             ),
             (
                 "table",
