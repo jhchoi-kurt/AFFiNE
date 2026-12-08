@@ -211,19 +211,8 @@ impl FlowPass<'_> {
         use super::{CodePreviewKind, EquationDraft, body};
         use blocksuite_playground_doc::read::BlockContent;
         match &node.content {
-            BlockContent::Paragraph {
-                kind,
-                text,
-                collapsed,
-                ..
-            } => {
-                let effective_collapsed = match kind {
-                    blocksuite_playground_doc::schema::ParagraphType::Text
-                    | blocksuite_playground_doc::schema::ParagraphType::Quote => {
-                        !node.children.is_empty() && self.local_collapsed.contains(&node.id)
-                    }
-                    _ => *collapsed,
-                };
+            BlockContent::Paragraph { kind, text, .. } => {
+                let effective_collapsed = self.folded(node);
                 if let Some(EquationDraft::Inline {
                     block_id,
                     utf16_offset,
@@ -239,11 +228,11 @@ impl FlowPass<'_> {
             BlockContent::List {
                 kind,
                 checked,
-                collapsed,
                 text,
                 numbered_index,
                 ..
             } => {
+                let collapsed = self.folded(node) && !node.children.is_empty();
                 if let Some(EquationDraft::Inline {
                     block_id,
                     utf16_offset,
@@ -255,7 +244,7 @@ impl FlowPass<'_> {
                     return self.list_body(
                         *kind,
                         *checked,
-                        *collapsed && !node.children.is_empty(),
+                        collapsed,
                         &patched,
                         numbered_index.unwrap_or(1),
                         list_depth,
@@ -266,7 +255,7 @@ impl FlowPass<'_> {
                 self.list_body(
                     *kind,
                     *checked,
-                    *collapsed && !node.children.is_empty(),
+                    collapsed,
                     text,
                     numbered_index.unwrap_or(1),
                     list_depth,

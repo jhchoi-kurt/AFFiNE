@@ -33,6 +33,13 @@ impl Overlays {
         }
     }
 
+    /// Turn the chevron of `block_id` from open to collapsed, for a fold that only the local
+    /// view state held open.
+    pub fn collapse_chevron_motion(&mut self, block_id: String, now_ms: f64) {
+        self.chevrons
+            .insert(block_id, EaseOut::new(1.0, 0.0, now_ms));
+    }
+
     /// Collapse or expand a heading, toggle, or local Paragraph/Quote disclosure.
     pub(super) fn toggle_collapsed(
         &mut self,

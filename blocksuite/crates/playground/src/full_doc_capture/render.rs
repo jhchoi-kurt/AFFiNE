@@ -137,6 +137,7 @@ impl Content {
                 let offset_at = view.utc_offset_resolver();
                 let mut flow = BlockFlow::new();
                 flow.local_collapsed.clone_from(&view.flow.local_collapsed);
+                flow.local_expanded.clone_from(&view.flow.local_expanded);
                 flow.database_state.clone_from(&view.flow.database_state);
                 flow.database_state.clock_ms = now_ms;
                 flow.code_preview_blocks

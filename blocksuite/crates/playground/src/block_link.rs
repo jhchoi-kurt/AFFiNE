@@ -418,6 +418,11 @@ impl PlaygroundView {
             return;
         }
         self.defer_block_reveal(cx, move |view, window, cx| {
+            if let Some(snapshot) = view.snapshot.clone()
+                && view.flow.reveal_collapsed_ancestors(&snapshot, &ids)
+            {
+                view.env_rev = view.env_rev.wrapping_add(1);
+            }
             let (_, size) = view.canvas_rect(window);
             let width = view.current_page_geometry(size.width.into()).column_width;
             let Some(layout) = view.ensure_layout(width, window) else {
@@ -834,6 +839,307 @@ mod tests {
                     assert_eq!(view.last_external_opened_url(), Some(url.as_str()));
                 }
             });
+        });
+    }
+
+    /// A page whose `list`, `h1`, and `h2` are collapsed in the document, with `para` over
+    /// `para-child`, and enough blocks below them to scroll to each target.
+    fn folded_doc() -> crate::room_client::DocState {
+        use blocksuite_playground_doc::schema::{BlockSpec, ListType, ParagraphType};
+        use y_octo::{Any, SessionValue};
+
+        let mut state = crate::room_client::DocState::new("folded", 77).expect("state");
+        state
+            .workspace
+            .create_page(crate::HOME_PAGE_ID, "Folded", 1)
+            .expect("page");
+        let page = state
+            .workspace
+            .ensure_page(crate::HOME_PAGE_ID)
+            .expect("session");
+        let title = "Folded".into();
+        page.add_block("root", BlockSpec::Page { title }, None, None, 1)
+            .expect("root");
+        page.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("root"),
+            None,
+            2,
+        )
+        .expect("note");
+        let paragraph = |paragraph_type, text: &str| BlockSpec::Paragraph {
+            paragraph_type,
+            text: text.into(),
+        };
+        let toggle = BlockSpec::List {
+            list_type: ListType::Toggle,
+            text: "List".into(),
+            checked: false,
+            order: None,
+        };
+        let filler = (0..80).map(|index| format!("filler-{index}"));
+        let filler: Vec<String> = filler.collect();
+        let mut blocks = vec![
+            ("list", "note", toggle),
+            (
+                "list-child",
+                "list",
+                paragraph(ParagraphType::Text, "In list"),
+            ),
+            ("h1", "note", paragraph(ParagraphType::H1, "One")),
+            ("under-h1", "note", paragraph(ParagraphType::Text, "In one")),
+            ("h2", "note", paragraph(ParagraphType::H2, "Two")),
+            ("under-h2", "note", paragraph(ParagraphType::Text, "In two")),
+            ("h1-b", "note", paragraph(ParagraphType::H1, "Next")),
+            ("para", "note", paragraph(ParagraphType::Text, "Parent")),
+            (
+                "para-child",
+                "para",
+                paragraph(ParagraphType::Text, "Child"),
+            ),
+        ];
+        for id in &filler {
+            blocks.push((id, "note", paragraph(ParagraphType::Text, "Filler")));
+        }
+        for (id, parent, spec) in blocks {
+            page.add_block(id, spec, Some(parent), None, 3).expect(id);
+        }
+        for id in ["list", "h1", "h2"] {
+            page.set_block_prop(id, "prop:collapsed", SessionValue::Any(Any::True), 4)
+                .expect(id);
+        }
+        state
+    }
+
+    #[test]
+    fn jumps_open_folds_in_view_state_only_and_the_chevron_closes_them_again() {
+        use std::collections::BTreeSet;
+
+        use ui::AppContext as _;
+
+        use crate::overlays::OverlayEvent;
+
+        enum Jump {
+            Link,
+            EdgelessLink,
+            Scroll,
+        }
+        let set = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<BTreeSet<_>>();
+        for (label, jump, readonly, target, expanded, hidden, refold) in [
+            (
+                "list child",
+                Jump::Link,
+                false,
+                "list-child",
+                &["list"][..],
+                "under-h1",
+                "list",
+            ),
+            (
+                "read-only list child",
+                Jump::Link,
+                true,
+                "list-child",
+                &["list"],
+                "under-h1",
+                "list",
+            ),
+            (
+                "heading section",
+                Jump::Link,
+                false,
+                "under-h1",
+                &["h1"],
+                "under-h2",
+                "h1",
+            ),
+            (
+                "nested section",
+                Jump::Scroll,
+                false,
+                "under-h2",
+                &["h1", "h2"],
+                "list-child",
+                "h2",
+            ),
+            (
+                "read-only nested section",
+                Jump::Scroll,
+                true,
+                "under-h2",
+                &["h1", "h2"],
+                "list-child",
+                "h1",
+            ),
+            // A collapsed heading target stays collapsed.
+            (
+                "collapsed heading",
+                Jump::Link,
+                true,
+                "h2",
+                &["h1"],
+                "under-h2",
+                "h1",
+            ),
+            (
+                "from Edgeless",
+                Jump::EdgelessLink,
+                false,
+                "under-h2",
+                &["h1", "h2"],
+                "list-child",
+                "h2",
+            ),
+        ] {
+            let platform = ui::HeadlessPlatform::new(1280, 800, 1.0);
+            let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {
+                crate::register_bundled_fonts(cx).expect("fonts");
+            });
+            let window = app.update(|cx| {
+                cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| {
+                        let mut view = crate::PlaygroundView::new(cx);
+                        view.set_document(folded_doc(), cx);
+                        view.set_page_readonly(readonly, cx);
+                        view
+                    })
+                })
+                .expect("window")
+            });
+            let frame = platform.windows().into_iter().next().expect("frame");
+            frame.request_frame();
+            let document = |view: &crate::PlaygroundView| {
+                let page = view.page().expect("page");
+                (page.encode_update_v1().expect("update"), page.can_undo())
+            };
+            let before = app.update(|cx| {
+                window
+                    .update(cx, |view, _, cx| {
+                        let layout = view.flow_layout().expect("layout");
+                        assert!(layout.block(target).is_none(), "{label}: starts hidden");
+                        let before = document(view);
+                        match jump {
+                            Jump::Link => view.reveal_linked_block(target.into(), cx),
+                            Jump::EdgelessLink => {
+                                view.set_mode_immediate(crate::PlaygroundMode::Edgeless, cx);
+                                view.reveal_linked_block(target.into(), cx);
+                            }
+                            Jump::Scroll => assert!(view.scroll_to_block(target, cx), "{label}"),
+                        }
+                        before
+                    })
+                    .expect("jump")
+            });
+            frame.request_frame();
+            app.update(|cx| {
+                window
+                    .update(cx, |view, window, cx| {
+                        assert_eq!(view.mode(), crate::PlaygroundMode::Page, "{label}");
+                        assert_eq!(view.flow.local_expanded, set(expanded), "{label}");
+                        let layout = view.flow_layout().expect("layout");
+                        let block = layout.block(target).expect(label);
+                        assert!(layout.block(hidden).is_none(), "{label}: {hidden}");
+                        assert_eq!(view.scroll_y, (block.y - 24.0).round(), "{label}");
+                        if !matches!(jump, Jump::Scroll) {
+                            assert_eq!(view.block_selection(), [target.to_string()], "{label}");
+                        }
+                        assert_eq!(document(view), before, "{label}: the jump writes nothing");
+
+                        let event = OverlayEvent::ToggleCollapsed(refold.into());
+                        view.dispatch_overlay(event, window, cx);
+                        assert!(!view.flow.local_expanded.contains(refold), "{label}");
+                        assert_eq!(
+                            document(view),
+                            before,
+                            "{label}: the chevron writes nothing"
+                        );
+                    })
+                    .expect("refold")
+            });
+            frame.request_frame();
+            app.update(|cx| {
+                window
+                    .update(cx, |view, window, cx| {
+                        let layout = view.flow_layout().expect("layout");
+                        let below = match refold {
+                            "list" => "list-child",
+                            "h1" => "under-h1",
+                            _ => "under-h2",
+                        };
+                        assert!(
+                            layout.block(below).is_none(),
+                            "{label}: {refold} folds again"
+                        );
+
+                        // The next press is a document edit again, which a read-only page refuses.
+                        let event = OverlayEvent::ToggleCollapsed(refold.into());
+                        view.dispatch_overlay(event, window, cx);
+                        assert_eq!(document(view) == before, readonly, "{label}");
+                        // A new document starts with no view state of the previous one.
+                        view.set_document(folded_doc(), cx);
+                        assert!(view.flow.local_expanded.is_empty(), "{label}");
+                    })
+                    .expect("document edit")
+            });
+        }
+    }
+
+    #[test]
+    fn scroll_to_block_opens_a_locally_collapsed_parent() {
+        use ui::AppContext as _;
+
+        let platform = ui::HeadlessPlatform::new(1280, 800, 1.0);
+        let app = ui::Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).expect("fonts");
+        });
+        let window = app.update(|cx| {
+            cx.open_window(ui::WindowOptions::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = crate::PlaygroundView::new(cx);
+                    view.set_document(folded_doc(), cx);
+                    view
+                })
+            })
+            .expect("window")
+        });
+        let frame = platform.windows().into_iter().next().expect("frame");
+        frame.request_frame();
+        app.update(|cx| {
+            window
+                .update(cx, |view, window, cx| {
+                    let event = crate::overlays::OverlayEvent::ToggleCollapsed("para".into());
+                    view.dispatch_overlay(event, window, cx);
+                    assert!(view.flow.local_collapsed.contains("para"));
+                })
+                .expect("collapse")
+        });
+        frame.request_frame();
+        app.update(|cx| {
+            window
+                .update(cx, |view, _, cx| {
+                    let layout = view.flow_layout().expect("layout");
+                    assert!(layout.block("para-child").is_none());
+                    // A block that the layout holds scrolls at once, and one that the
+                    // document does not hold is refused.
+                    assert!(view.scroll_to_block("filler-70", cx));
+                    assert!(view.scroll_y > 0.0);
+                    assert!(!view.scroll_to_block("missing", cx));
+                    assert!(view.scroll_to_block("para-child", cx));
+                    assert!(view.flow.local_collapsed.is_empty());
+                    assert!(view.flow.local_expanded.is_empty());
+                })
+                .expect("scroll")
+        });
+        frame.request_frame();
+        app.update(|cx| {
+            window
+                .update(cx, |view, _, _| {
+                    let layout = view.flow_layout().expect("layout");
+                    let block = layout.block("para-child").expect("shown");
+                    assert_eq!(view.scroll_y, (block.y - 24.0).round());
+                })
+                .expect("shown")
         });
     }
 }

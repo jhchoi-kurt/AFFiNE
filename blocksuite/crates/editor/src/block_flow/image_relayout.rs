@@ -110,6 +110,7 @@ impl BlockFlow {
             database_view_tabs_max_scroll: HashMap::new(),
             code_preview_blocks: &self.code_preview_blocks,
             local_collapsed: &self.local_collapsed,
+            local_expanded: &self.local_expanded,
             focused_table_block: self.focused_table_block.as_deref(),
             embed_states: &self.embed_states,
             embeds_shielded: self.embeds_shielded,

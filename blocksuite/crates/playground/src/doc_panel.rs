@@ -217,15 +217,27 @@ impl PlaygroundView {
         ))
     }
 
-    /// Scroll smoothly to a block id in Page mode (used by TOC outline navigation).
+    /// Scroll to a block id in Page mode (used by TOC outline and comment navigation). A
+    /// block below a collapsed block shows first: its folds open in local view state only,
+    /// and the next frame puts it 24 px below the top edge.
     pub fn scroll_to_block(&mut self, block_id: &str, cx: &mut ui::Context<Self>) -> bool {
-        let Some(y) = self
+        if let Some(y) = self
             .flow_layout()
             .and_then(|layout| layout.block(block_id).map(|b| b.y))
-        else {
+        {
+            self.scroll_y = (y - 24.0).clamp(0.0, self.max_scroll);
+        } else if let Some(snapshot) = self.snapshot.clone()
+            && self
+                .flow
+                .reveal_collapsed_ancestors(&snapshot, &[block_id.to_owned()])
+        {
+            self.env_rev = self.env_rev.wrapping_add(1);
+            self.page_scroll_fling = None;
+            self.editor.reveal = false;
+            self.reading_anchor = Some((block_id.to_owned(), 24.0));
+        } else {
             return false;
-        };
-        self.scroll_y = (y - 24.0).clamp(0.0, self.max_scroll);
+        }
         cx.notify();
         true
     }

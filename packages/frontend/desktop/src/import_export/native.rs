@@ -116,19 +116,17 @@ pub(crate) fn deliver_visual(
             return;
         }
         match format {
-            ExportFormat::Png => {
-                match PlaygroundView::capture_full_document_png(&editor, window, cx) {
-                    Ok(bytes) => save(
-                        format,
-                        ExportFile { name, bytes },
-                        can_export,
-                        failed_title,
-                        window,
-                        cx,
-                    ),
-                    Err(error) => show_error(failed_title, error.into(), window, cx),
-                }
-            }
+            ExportFormat::Png => match capture_png(&editor, window, cx) {
+                Ok(bytes) => save(
+                    format,
+                    ExportFile { name, bytes },
+                    can_export,
+                    failed_title,
+                    window,
+                    cx,
+                ),
+                Err(error) => show_error(failed_title, error.into(), window, cx),
+            },
             ExportFormat::Pdf => {
                 let capture = match PlaygroundView::capture_full_document_rgba(&editor, window, cx)
                 {
@@ -168,6 +166,15 @@ pub(crate) fn deliver_visual(
             ),
         }
     });
+}
+
+/// Capture the document as PNG at the pixel density of `window`.
+fn capture_png(
+    editor: &Entity<PlaygroundView>,
+    window: &Window,
+    cx: &mut App,
+) -> Result<Vec<u8>, playground::CaptureError> {
+    PlaygroundView::capture_full_document_png_with_scale(editor, window, window.scale_factor(), cx)
 }
 
 fn save(
@@ -297,7 +304,7 @@ mod tests {
     };
 
     #[test]
-    fn visual_exports_at_fractional_dpi_preserve_editor_state_and_enforce_the_capture_limit()
+    fn visual_exports_at_fractional_dpi_scale_the_png_preserve_editor_state_and_enforce_the_capture_limit()
     -> Result<()> {
         for mode in [DocViewMode::Page, DocViewMode::Edgeless] {
             let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, TODAY);
@@ -429,6 +436,21 @@ mod tests {
             let rgba = capture_rgba()??;
             assert_eq!(pixels.dimensions(), rgba.rgba().dimensions());
             assert_eq!(pixels.as_raw(), rgba.rgba().as_raw());
+            let scaled = app.update(|app| {
+                app.update_window(handle.into(), |_, window, app| {
+                    capture_png(&editor, window, app)
+                })
+            })??;
+            let scaled = image::load_from_memory(&scaled)?.to_rgba8();
+            for (scaled, base) in [
+                (scaled.width(), pixels.width()),
+                (scaled.height(), pixels.height()),
+            ] {
+                assert!(
+                    (scaled as f32 - base as f32 * 1.25).abs() <= 1.0,
+                    "{mode:?}: the exported PNG has {scaled} px for {base} px at 1x"
+                );
+            }
             let bg = pixels.get_pixel(0, 0);
             if mode == DocViewMode::Page {
                 assert!(pixels.height() > 800);

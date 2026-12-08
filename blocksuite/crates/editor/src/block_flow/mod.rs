@@ -16,6 +16,7 @@ mod blocks;
 mod body;
 mod bookmark_block;
 mod code_preview;
+mod collapse;
 mod display_sig;
 mod embed_blocks;
 mod image_relayout;

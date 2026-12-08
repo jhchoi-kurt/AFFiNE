@@ -27,6 +27,9 @@ pub struct BlockFlow {
     /// Non-heading `Paragraph`/`Quote` block ids collapsed strictly in local view state
     /// (zero CRDT `prop:collapsed` writeback; cleared when switching documents).
     pub local_collapsed: BTreeSet<String>,
+    /// Collapsed `List` and heading block ids shown open in local view state only
+    /// (zero CRDT `prop:collapsed` writeback), so a jump can show a block below them.
+    pub local_expanded: BTreeSet<String>,
     /// Currently focused editable `affine:table` block id, if any (`None` when unfocused/readonly).
     pub focused_table_block: Option<String>,
     /// Transient four-state interaction map for external embed cards (`showOverlay` shield).
@@ -60,6 +63,7 @@ pub(super) struct FlowPass<'a> {
     pub(super) database_view_tabs_max_scroll: HashMap<String, (f32, f32)>,
     pub(super) code_preview_blocks: &'a BTreeSet<String>,
     pub(super) local_collapsed: &'a BTreeSet<String>,
+    pub(super) local_expanded: &'a BTreeSet<String>,
     pub(super) focused_table_block: Option<&'a str>,
     pub(super) embed_states: &'a HashMap<String, EmbedCardState>,
     pub(super) embeds_shielded: bool,
@@ -152,6 +156,9 @@ impl BlockFlow {
         window: &Window,
         dirty: Option<&BTreeSet<String>>,
     ) -> FlowLayout {
+        if dirty.is_none() {
+            self.prune_local_expanded(input.snapshot);
+        }
         let direction = input.direction;
         let default_align = input.start_align();
         let mut pass = FlowPass {
@@ -171,6 +178,7 @@ impl BlockFlow {
             database_view_tabs_max_scroll: std::mem::take(&mut self.database_view_tabs_max_scroll),
             code_preview_blocks: &self.code_preview_blocks,
             local_collapsed: &self.local_collapsed,
+            local_expanded: &self.local_expanded,
             focused_table_block: self.focused_table_block.as_deref(),
             embed_states: &self.embed_states,
             embeds_shielded: self.embeds_shielded,
@@ -285,6 +293,7 @@ impl BlockFlow {
             database_view_tabs_max_scroll: std::mem::take(&mut self.database_view_tabs_max_scroll),
             code_preview_blocks: &self.code_preview_blocks,
             local_collapsed: &self.local_collapsed,
+            local_expanded: &self.local_expanded,
             focused_table_block: self.focused_table_block.as_deref(),
             embed_states: &self.embed_states,
             embeds_shielded: self.embeds_shielded,
@@ -455,15 +464,7 @@ impl<'a> FlowPass<'a> {
             && self.focused_table_block == Some(node.id.as_str());
         let embed_card_state = matches!(node.content, BlockContent::ExternalEmbed { .. })
             .then(|| self.effective_embed_state(&node.id));
-        let local_collapsed = matches!(
-            node.content,
-            BlockContent::Paragraph {
-                kind: blocksuite_playground_doc::schema::ParagraphType::Text
-                    | blocksuite_playground_doc::schema::ParagraphType::Quote,
-                ..
-            }
-        ) && !node.children.is_empty()
-            && self.local_collapsed.contains(&node.id);
+        let folded = self.folded(node);
         let image_preview_sig = self
             .image_resize_preview
             .filter(|(id, _, _)| *id == node.id)
@@ -536,7 +537,7 @@ impl<'a> FlowPass<'a> {
                 code_preview_sig,
                 table_focused,
                 embed_card_state,
-                local_collapsed,
+                folded,
                 image_preview_sig,
                 (extra_prop_sig, linked_doc_alias, doc_display_sig, image_sig),
                 caption_draft_for_node,
@@ -610,17 +611,11 @@ impl<'a> FlowPass<'a> {
             self.y += body.height;
             self.pending_margin = Some(body.margin_bottom);
 
+            let folded = self.folded(node);
             let (shows_children, child_depth) = match &node.content {
-                BlockContent::List { collapsed, .. } => (!collapsed, list_depth + 1),
-                BlockContent::Paragraph {
-                    kind:
-                        blocksuite_playground_doc::schema::ParagraphType::Text
-                        | blocksuite_playground_doc::schema::ParagraphType::Quote,
-                    ..
-                } => (!self.local_collapsed.contains(&node.id), 0),
-                BlockContent::Paragraph { collapsed, .. } => (!collapsed, 0),
+                BlockContent::List { .. } => (!folded, list_depth + 1),
                 BlockContent::Database(_) | BlockContent::Unknown(_) => (false, 0),
-                _ => (true, 0),
+                _ => (!folded, 0),
             };
             if shows_children && !node.children.is_empty() {
                 if is_callout {
@@ -685,13 +680,7 @@ impl<'a> FlowPass<'a> {
                 }
             }
 
-            if let (
-                Some(level),
-                BlockContent::Paragraph {
-                    collapsed: true, ..
-                },
-            ) = (node.heading_level(), &node.content)
-            {
+            if folded && let Some(level) = node.heading_level() {
                 collapsed_heading = Some(level);
             }
         }

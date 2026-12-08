@@ -57,6 +57,22 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DocResult {
+        // A fold that only the local view state holds open closes there: the document
+        // already has it collapsed, also on a read-only page.
+        if let DocEdit::SetProp {
+            block_id,
+            key: "prop:collapsed",
+            ..
+        } = &edit
+            && self.flow.local_expanded.remove(block_id)
+        {
+            let now_ms = self.now_ms(cx);
+            self.overlays
+                .collapse_chevron_motion(block_id.clone(), now_ms);
+            self.env_rev = self.env_rev.wrapping_add(1);
+            cx.notify();
+            return Ok(());
+        }
         if (self.mode == crate::PlaygroundMode::Page && self.page_readonly)
             || (self.mode == crate::PlaygroundMode::Edgeless && self.edgeless_readonly)
         {

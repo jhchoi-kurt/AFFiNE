@@ -314,6 +314,12 @@ impl PlaygroundView {
                     .then(|| block.block_id.clone())
             })
         };
+        // The layout has no block below a collapsed block: read the anchor from the document.
+        let block_id = block_id.or_else(|| {
+            let root = self.snapshot.as_ref()?.root.as_ref()?;
+            let spans = comment_spans(root, &inline_comment_key(id), &Any::Null);
+            spans.into_iter().next().map(|(block_id, ..)| block_id)
+        });
         let Some(block_id) = block_id else {
             return false;
         };
@@ -1037,6 +1043,70 @@ mod tests {
                     }
                 })
                 .expect("window update");
+        });
+    }
+
+    #[test]
+    fn scroll_to_comment_opens_the_collapsed_list_above_its_anchor() {
+        use blocksuite_playground_doc::schema::ListType;
+        use y_octo::SessionValue;
+
+        use crate::{PlaygroundOptions, tests::open};
+
+        let session = open(960, 640, PlaygroundOptions::default());
+        session.frame();
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, _, cx| {
+                    let note_id = note_id_of(view);
+                    let page = view.page_mut().expect("page");
+                    let toggle = BlockSpec::List {
+                        list_type: ListType::Toggle,
+                        text: "Folded".into(),
+                        checked: false,
+                        order: None,
+                    };
+                    page.add_block("fold", toggle, Some(&note_id), None, 10)
+                        .expect("list");
+                    let anchor = BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: "anchored".into(),
+                    };
+                    page.add_block("fold-anchor", anchor, Some("fold"), None, 11)
+                        .expect("anchor");
+                    let mark = TextAttributes::from([(inline_comment_key("folded"), Any::True)]);
+                    page.format_text("fold-anchor", "prop:text", 0, 8, mark, 12)
+                        .expect("mark");
+                    page.set_block_prop("fold", "prop:collapsed", SessionValue::Any(Any::True), 13)
+                        .expect("collapse");
+                    view.refresh_document();
+                    cx.notify();
+                })
+                .expect("author")
+        });
+        session.frame();
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, _, cx| {
+                    let layout = view.flow_layout().expect("layout");
+                    assert!(layout.block("fold-anchor").is_none());
+                    assert!(!view.scroll_to_comment("missing", cx));
+                    assert!(view.scroll_to_comment("folded", cx));
+                    assert!(view.flow.local_expanded.contains("fold"));
+                })
+                .expect("scroll")
+        });
+        session.frame();
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, _, _| {
+                    let layout = view.flow_layout().expect("layout");
+                    assert!(layout.block("fold-anchor").is_some());
+                })
+                .expect("shown")
         });
     }
 }
