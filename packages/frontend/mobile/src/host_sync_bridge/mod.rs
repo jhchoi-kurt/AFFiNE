@@ -241,6 +241,12 @@ impl HostSyncBridge {
         self.search.is_loaded()
     }
 
+    /// Stop block search workers for `db` and delete its `<id>.memidx` sidecar.
+    #[cfg(feature = "block-search")]
+    pub fn discard_block_search(&self, db: &Path) {
+        self.search.discard(db);
+    }
+
     /// Sync ticks of mounted workspaces that finished without an error.
     pub fn completed_ticks(&self) -> u64 {
         *self.ticks.lock().unwrap_or_else(|e| e.into_inner())
@@ -327,6 +333,9 @@ impl HostSyncBridge {
         now_ms: i64,
         cx: &mut Context<MobileShellView>,
     ) -> bool {
+        #[cfg(feature = "block-search")]
+        self.search
+            .sync_discards(&self.base_dir, &mut shell.state.block_search);
         self.select_restored(shell, now_ms);
         if let Some(deferred) = shell.take_deferred_switch() {
             self.pending_switch = Some(deferred);
@@ -766,9 +775,11 @@ impl Drop for Opening {
 }
 
 impl Drop for HostSyncBridge {
-    /// Checkpoint and close the store of the mounted workspace and release its peer. The shell
-    /// committed its edits at its last flush or sync tick.
+    /// Stop block search workers before checkpointing and closing the mounted workspace store,
+    /// then release its peer. The shell committed its edits at its last flush or sync tick.
     fn drop(&mut self) {
+        #[cfg(feature = "block-search")]
+        self.search.shut_down();
         if let Some(mounted) = self.mounted.take() {
             let sole_owner = Arc::strong_count(&mounted.store) <= 2;
             let _ = mounted.sync.save_local_with(|runtime, store| {

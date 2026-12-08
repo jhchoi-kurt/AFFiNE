@@ -1,8 +1,13 @@
 //! Account lifecycle synchronization, revocation, two-phase sign-out local copies,
 //! EnableCloud switch commit handling, and stable workspace index tracking.
 
-use affine_client::{AccountAccess, DirectKind, Origin, Scope, SwitchCommit, WorkspaceSyncStatus};
+use affine_client::{
+    AccountAccess, DEFAULT_CLOUD_SERVER_ID, DirectKind, Origin, Scope, SwitchCommit,
+    WorkspaceSyncStatus,
+};
 use affine_store::{AccountScope, LOCAL_USER_ID};
+
+const LOCAL_PEER_DIR: &str = "local";
 
 use super::{
     MobileAppState, MobileRoute, MobileSheet, PageSession, WorkspaceData, WorkspaceSummary,
@@ -141,11 +146,24 @@ impl MobileAppState {
             self.cloud.sealed_notice = Some(revoked_name);
         }
         // Drop sealed cloud workspaces from `workspace_store` so cross-account exposure is impossible.
+        let discarded: Vec<(String, String)> = self
+            .workspace_store
+            .iter()
+            .filter(|ws| {
+                let same_scope = workspace_account_scope(ws).as_ref() == Some(scope);
+                let same_ws = workspace_id.is_none_or(|id| id == ws.summary.id);
+                same_scope && same_ws
+            })
+            .map(|ws| self.workspace_discard_target(ws))
+            .collect();
         self.workspace_store.retain(|ws| {
             let same_scope = workspace_account_scope(ws).as_ref() == Some(scope);
             let same_ws = workspace_id.is_none_or(|id| id == ws.summary.id);
             !(same_scope && same_ws)
         });
+        for (peer_dir, space_id) in discarded {
+            self.block_search.discard_workspace(&peer_dir, &space_id);
+        }
         if active_revoked {
             self.switch_away_from_sealed_workspace(now_ms);
         } else if let Some(key) = prev_active_key
@@ -170,6 +188,7 @@ impl MobileAppState {
     }
 
     pub fn apply_enable_cloud_commit(&mut self, commit: SwitchCommit) {
+        let mut migrated = false;
         if let Some(ws) = self
             .workspace_store
             .iter_mut()
@@ -183,6 +202,11 @@ impl MobileAppState {
                 &commit.remote_workspace_id,
             );
             ws.sync_status = WorkspaceSyncStatus::Synced;
+            migrated = true;
+        }
+        if migrated {
+            self.block_search
+                .discard_workspace(LOCAL_PEER_DIR, &commit.local_workspace_id);
         }
         self.cloud.clear_enable_cloud_state();
     }
@@ -392,6 +416,20 @@ impl MobileAppState {
         ));
     }
 
+    fn workspace_discard_target(&self, ws: &WorkspaceData) -> (String, String) {
+        let peer_dir = workspace_account_scope(ws)
+            .map(|scope| {
+                self.cloud
+                    .accounts
+                    .get(&scope)
+                    .map(|info| info.server_id.clone())
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or_else(|| DEFAULT_CLOUD_SERVER_ID.to_owned())
+            })
+            .unwrap_or_else(|| LOCAL_PEER_DIR.to_owned());
+        (peer_dir, ws.scope.workspace_id.clone())
+    }
+
     /// Remove the workspaces that `removed` selects and add `copies`. The active workspace
     /// keeps its index when it stays; otherwise the first unsealed local workspace opens.
     fn remove_workspaces(
@@ -406,8 +444,17 @@ impl MobileAppState {
             .get(self.active_workspace_idx)
             .map(stable_workspace_key);
         let active_was_removed = removed(self.active_workspace());
+        let discarded: Vec<(String, String)> = self
+            .workspace_store
+            .iter()
+            .filter(|ws| removed(ws))
+            .map(|ws| self.workspace_discard_target(ws))
+            .collect();
         self.insert_local_copies(copies);
         self.workspace_store.retain(|ws| !removed(ws));
+        for (peer_dir, space_id) in discarded {
+            self.block_search.discard_workspace(&peer_dir, &space_id);
+        }
         if self.workspace_store.is_empty() {
             self.workspace_store.push(fallback_local_workspace(locale));
         }
