@@ -141,7 +141,10 @@ pub(super) fn render_page(
                 .children(title.map(|title| {
                     div()
                         .id("mobile.page.header_title")
-                        .snapshot("mobile.page.header_title", Some("mobile.shell.root"))
+                        .snapshot(
+                            ui::snap_id!("mobile.page.header_title"),
+                            Some("mobile.shell.root"),
+                        )
                         .truncate()
                         .child(title)
                 })),
@@ -250,7 +253,7 @@ pub(super) fn render_page(
                 trailing = trailing.child(
                     div()
                         .id(PAGE_SHARE_ID)
-                        .snapshot(PAGE_SHARE_ID, Some("mobile.shell.root"))
+                        .snapshot(ui::snap_id!("{PAGE_SHARE_ID}"), Some("mobile.shell.root"))
                         .relative()
                         .w(px(44.0))
                         .h(px(44.0))
@@ -406,7 +409,7 @@ pub(super) fn render_page(
 
         let restore_btn = div()
             .id(restore_id.clone())
-            .snapshot(restore_id.clone(), Some("mobile.shell.root"))
+            .snapshot(ui::snap_id!("{restore_id}"), Some("mobile.shell.root"))
             .relative()
             .h(px(44.0))
             .min_w(px(64.0))
@@ -436,7 +439,7 @@ pub(super) fn render_page(
 
         let delete_btn = div()
             .id(delete_id.clone())
-            .snapshot(delete_id.clone(), Some("mobile.shell.root"))
+            .snapshot(ui::snap_id!("{delete_id}"), Some("mobile.shell.root"))
             .relative()
             .h(px(44.0))
             .min_w(px(88.0))

@@ -4,25 +4,17 @@ use std::collections::BTreeMap;
 
 use affine_client::{
     AccessibilityBounds, AccessibilityNode, AccessibilityRole, AccessibilityState, ContextState,
-    domain::PropertyKind,
 };
 
-use crate::{
-    state::{
-        DocAction, ExperimentalFlag, MobileAppState, MobileRoute, MobileSheet, TocEntry,
-        VIEW_MODE_SWITCH,
-    },
-    views::{
-        DOC_INFO_BACKLINKS_ID, OUTGOING_LINKS_ID, doc_info_crumb_label, doc_info_outgoing_id,
-        doc_info_properties::{
-            DOC_INFO_PROPERTIES_TOGGLE, DOC_INFO_PROPERTY_PREFIX, property_name, property_value,
-        },
-        doc_info_tag_id, doc_info_times,
-        journal_activity_sheet::journal_activity_row_id,
-    },
+use crate::state::{
+    DocAction, ExperimentalFlag, MobileAppState, MobileRoute, MobileSheet, TocEntry,
+    VIEW_MODE_SWITCH,
 };
 
-use super::SafeAreaMetrics;
+use super::{
+    SafeAreaMetrics,
+    sheet_doc_info::{ScrollFrame, insert_scroll_rows},
+};
 
 pub(super) fn insert_sheet_a11y_nodes(
     state: &mut MobileAppState,
@@ -58,9 +50,8 @@ pub(super) fn insert_sheet_a11y_nodes(
     let mut switch_rows = false;
     // Rows that do nothing now: no permission, or a request in flight.
     let mut disabled_rows: Vec<String> = Vec::new();
-    let doc_info_window = (state.active_sheet == MobileSheet::DocInfo)
-        .then(|| state.doc_info_backlink_window(viewport_height))
-        .flatten();
+    // `Doc Info` and `Today's activity` scroll their rows at the content offsets of their views.
+    let mut scroll_rows = None;
     match state.active_sheet {
         MobileSheet::LocationAndTrail => {
             let derivation = state.derive_breadcrumb();
@@ -391,123 +382,10 @@ pub(super) fn insert_sheet_a11y_nodes(
             );
         }
         MobileSheet::DocInfo => {
-            let mut navigation = Vec::new();
-            let info = state.page_session.doc_info.as_ref();
-            if let Some(info) = info {
-                for crumb in &info.breadcrumb.crumbs {
-                    let id = format!("mobile.sheet.doc_info.crumb.{}", crumb.id);
-                    if crumb.action == affine_client::BreadcrumbAction::None {
-                        disabled_rows.push(id.clone());
-                    }
-                    navigation.push((
-                        id,
-                        doc_info_crumb_label(state, crumb),
-                        crumb.is_current,
-                        44.0,
-                    ));
-                }
-                if !info.breadcrumb.crumbs.iter().any(|crumb| crumb.is_switcher) {
-                    navigation.push((
-                        "mobile.sheet.doc_info.location_trail".to_string(),
-                        strings.location_trail_title.to_string(),
-                        false,
-                        48.0,
-                    ));
-                }
-            }
-            let doc_id = state.page_doc_id().unwrap_or_default().to_string();
-            for (id, _, label, value) in doc_info_times(state, &doc_id) {
-                let name = format!("{label}: {value}");
-                intro_nodes.push((id.to_string(), AccessibilityRole::Region, name, 44.0));
-            }
-
-            let doc_tags = state
-                .doc_by_id(&doc_id)
-                .map(|d| d.tags.clone())
-                .unwrap_or_default();
-            let writable = state.can_write_doc(state.active_workspace_id(), &doc_id);
-            navigation.extend(state.active_workspace().tags.iter().map(|(tag_id, name)| {
-                let id = doc_info_tag_id(tag_id);
-                if !writable {
-                    disabled_rows.push(id.clone());
-                }
-                (id, name.clone(), doc_tags.contains(tag_id), 44.0)
-            }));
-            let (properties, hidden) = state.doc_info_properties(&doc_id);
-            for (property, value) in properties {
-                let id = format!("{DOC_INFO_PROPERTY_PREFIX}{}", property.id);
-                let name = property_name(property, strings);
-                if property.kind == PropertyKind::Checkbox {
-                    if !writable {
-                        disabled_rows.push(id.clone());
-                    }
-                    navigation.push((id, name, value == "true", 44.0));
-                } else {
-                    let value = property_value(value, strings);
-                    let name = format!("{name}: {value}");
-                    intro_nodes.push((id, AccessibilityRole::Region, name, 44.0));
-                }
-            }
-            if hidden > 0 {
-                let shown = info.is_some_and(|info| info.properties_expanded);
-                let label = strings.property_toggle_label(state.locale(), hidden, shown);
-                navigation.push((DOC_INFO_PROPERTIES_TOGGLE.to_string(), label, false, 44.0));
-            }
-            // `Backlinks` and `Outgoing links`: a row with links expands and collapses them.
-            if let Some(info) = info
-                && let Some((_, _, window)) = &doc_info_window
-            {
-                push_links_header(
-                    (&mut navigation, &mut intro_nodes),
-                    (DOC_INFO_BACKLINKS_ID, strings.backlinks_label),
-                    info.backlinks.items.len(),
-                    !info.backlinks_collapsed,
-                );
-                for index in window.visible_range.clone() {
-                    let item = &info.backlinks.items[index];
-                    let title = state.doc_by_id(&item.source_doc_id).map_or_else(
-                        || item.source_doc_id.clone(),
-                        |doc| doc.display_title(state.locale()),
-                    );
-                    navigation.push((
-                        format!("mobile.sheet.backlink.{index}"),
-                        title,
-                        false,
-                        MobileAppState::BACKLINK_ROW_HEIGHT,
-                    ));
-                }
-            }
-            let targets = state.outgoing_link_targets(&doc_id);
-            let expanded = info.is_some_and(|info| !info.outgoing_collapsed);
-            push_links_header(
-                (&mut navigation, &mut intro_nodes),
-                (OUTGOING_LINKS_ID, strings.outgoing_links),
-                targets.len(),
-                expanded,
-            );
-            if expanded {
-                navigation.extend(targets.into_iter().enumerate().map(|(index, doc)| {
-                    let title = doc.display_title(state.locale());
-                    (doc_info_outgoing_id(index), title, false, 44.0)
-                }));
-            }
-            cols.push(navigation);
+            scroll_rows = Some(super::sheet_doc_info::doc_info_rows(state, viewport_height));
         }
         MobileSheet::JournalActivity => {
-            let rows = state
-                .listed_journal_activity()
-                .into_iter()
-                .flat_map(|activity| {
-                    let created = activity.created.iter().map(|id| (false, id));
-                    created.chain(activity.updated.iter().map(|id| (true, id)))
-                })
-                .filter_map(|(updated, id)| {
-                    let doc = state.doc_by_id(id)?;
-                    let title = doc.display_title(state.locale());
-                    Some((journal_activity_row_id(updated, id), title, false, 48.0))
-                })
-                .collect();
-            cols.push(rows);
+            scroll_rows = Some(super::sheet_doc_info::journal_activity_rows(state));
         }
         MobileSheet::SignIn
         | MobileSheet::AddServer
@@ -555,13 +433,12 @@ pub(super) fn insert_sheet_a11y_nodes(
     let intro_h: f32 = intro_nodes.iter().map(|(_, _, _, h)| *h).sum::<f32>() + intro_gap;
     let max_col_h = if confirm_rows.is_some() {
         30.0 + intro_h + 10.0 + 44.0
+    } else if let Some(rows) = &scroll_rows {
+        rows.content_height()
     } else {
         cols.iter()
             .map(|c| 20.0 + c.iter().map(|(_, _, _, h)| *h).sum::<f32>())
             .fold(44.0_f32, f32::max)
-            + doc_info_window.as_ref().map_or(0.0, |(_, _, window)| {
-                window.leading_spacer + window.trailing_spacer
-            })
     };
     let max_panel_h = (viewport_height - 24.0).max(180.0);
     let panel_h = (header_block + max_col_h + pad).min(max_panel_h);
@@ -683,10 +560,20 @@ pub(super) fn insert_sheet_a11y_nodes(
         }
     }
 
-    let scrolls = matches!(
-        state.active_sheet,
-        MobileSheet::Toc | MobileSheet::DocInfo | MobileSheet::JournalActivity
-    );
+    if let Some(rows) = scroll_rows {
+        let height = state
+            .sheet_list_viewport(viewport_height)
+            .min(rows.content_height());
+        let frame = ScrollFrame {
+            x: pad + 1.0,
+            width: (inner_w - 2.0).max(0.0),
+            top: viewport_height - safe_bottom - pad - height,
+            height,
+            scroll_y: state.sheet_scroll_y,
+        };
+        insert_scroll_rows(rows, &frame, nodes, &mut sheet_children);
+    }
+    let scrolls = state.active_sheet == MobileSheet::Toc;
     for (c_idx, col) in cols.into_iter().enumerate() {
         let col_x = if is_rtl {
             (viewport_width - pad - ((c_idx + 1) as f32) * col_w - (c_idx as f32) * col_gap)
@@ -696,34 +583,12 @@ pub(super) fn insert_sheet_a11y_nodes(
         };
         let mut y = content_top + 16.0;
         for (id, name, selected, h) in col {
-            let is_switch = switch_rows
-                || id.starts_with("mobile.sheet.doc_info.tag.")
-                || id.starts_with(DOC_INFO_PROPERTY_PREFIX);
-            let (row_x, row_w, row_y, row_h) = if let Some((top, viewport, _)) = &doc_info_window
-                && let Some(index) = id
-                    .strip_prefix("mobile.sheet.backlink.")
-                    .and_then(|index| index.parse::<usize>().ok())
-            {
-                let bottom = viewport_height - safe_bottom - pad;
-                let start = *top + index as f32 * h - state.sheet_scroll_y;
-                let clipped_start = start.max(0.0);
-                let clipped_end = (start + h).min(*viewport);
-                (
-                    col_x + 1.0,
-                    (col_w - 2.0).max(0.0),
-                    bottom - viewport + clipped_start,
-                    (clipped_end - clipped_start).max(0.0),
-                )
-            } else if scrolls {
-                (col_x, col_w, y - state.sheet_scroll_y, h)
+            let is_switch = switch_rows;
+            let (row_y, row_h) = if scrolls {
+                (y - state.sheet_scroll_y, h)
             } else {
                 let clamped_y = y.min((panel_bottom - h).max(content_top));
-                (
-                    col_x,
-                    col_w,
-                    clamped_y,
-                    h.min(panel_bottom - clamped_y).max(1.0),
-                )
+                (clamped_y, h.min(panel_bottom - clamped_y).max(1.0))
             };
             nodes.insert(
                 id.clone(),
@@ -740,9 +605,9 @@ pub(super) fn insert_sheet_a11y_nodes(
                     },
                     focused: false,
                     bounds: AccessibilityBounds {
-                        x: row_x,
+                        x: col_x,
                         y: row_y,
-                        width: row_w,
+                        width: col_w,
                         height: row_h,
                     },
                     children: Vec::new(),
@@ -777,23 +642,4 @@ pub(super) fn insert_sheet_a11y_nodes(
         },
     );
     sheet_id
-}
-
-type SheetRow = (String, String, bool, f32);
-type IntroNode = (String, AccessibilityRole, String, f32);
-
-/// The `Backlinks` or `Outgoing links` row of `Doc Info`: a button that expands and collapses
-/// its links, or a plain region without links.
-fn push_links_header(
-    (navigation, intro_nodes): (&mut Vec<SheetRow>, &mut Vec<IntroNode>),
-    (id, label): (&str, &str),
-    count: usize,
-    expanded: bool,
-) {
-    let name = format!("{label}: {count}");
-    if count > 0 {
-        navigation.push((id.to_string(), name, expanded, 44.0));
-    } else {
-        intro_nodes.push((id.to_string(), AccessibilityRole::Region, name, 44.0));
-    }
 }

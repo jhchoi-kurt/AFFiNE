@@ -15,8 +15,15 @@ use crate::{
 
 use super::{
     A11yBoundsMap, MobilePalette, MobileShellView,
-    doc_info_sheet::{BORDER, GAP, HEADING_H, group_box, heading, info_row},
+    doc_info_sheet::{group_box, heading, info_row},
 };
+
+/// Gap between the sections of `Doc Info`.
+pub(crate) const GAP: f32 = 10.0;
+/// Height of a section heading of `Doc Info`.
+pub(crate) const HEADING_H: f32 = 18.0;
+/// Border width of a group of rows of `Doc Info`.
+pub(crate) const BORDER: f32 = 1.0;
 
 /// Accessibility ID prefix of the property rows of `Doc Info`, followed by the property ID.
 pub(crate) const DOC_INFO_PROPERTY_PREFIX: &str = "mobile.sheet.doc_info.property.";

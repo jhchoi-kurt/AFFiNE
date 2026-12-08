@@ -15,17 +15,17 @@ use crate::{
     strings::MobileStrings,
 };
 
-use super::{A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, format_utc_ms, row_dir};
-
-pub(super) const GAP: f32 = 10.0;
-pub(super) const HEADING_H: f32 = 18.0;
-pub(super) const BORDER: f32 = 1.0;
+use super::{
+    A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView,
+    doc_info_properties::{BORDER, GAP, HEADING_H},
+    format_utc_ms, row_dir,
+};
 
 impl MobileAppState {
     pub(crate) const BACKLINK_ROW_HEIGHT: f32 = 44.0;
 
     /// Height of the scroll viewport of the open sheet, or an estimate before it is measured.
-    pub(super) fn sheet_list_viewport(&self, viewport_h: f32) -> f32 {
+    pub(crate) fn sheet_list_viewport(&self, viewport_h: f32) -> f32 {
         if self.sheet_extent.viewport > 0.0 {
             self.sheet_extent.viewport
         } else {
@@ -34,43 +34,33 @@ impl MobileAppState {
         }
     }
 
-    /// Content offset of the first backlink row: the sections above it, in the order and the
-    /// sizes in which [`render_doc_info_content`] lays them out, and the `Backlinks` row.
-    fn doc_info_backlinks_top(&self, doc_id: &str, trail_rows: usize) -> f32 {
-        let group = |rows: usize| BORDER + rows as f32 * Self::BACKLINK_ROW_HEIGHT + BORDER + GAP;
-        let mut top = HEADING_H + GAP + group(trail_rows);
-        let times = doc_info_times(self, doc_id).len();
-        if times > 0 {
-            top += group(times);
-        }
-        top += HEADING_H + GAP + group(self.active_workspace().tags.len().max(1));
-        let (properties, hidden) = self.doc_info_properties(doc_id);
-        if !properties.is_empty() || hidden > 0 {
-            top += HEADING_H + GAP + group(properties.len() + usize::from(hidden > 0));
-        }
-        top + BORDER + Self::BACKLINK_ROW_HEIGHT
-    }
-
-    /// The content offset of the backlink rows, the viewport, and the rows inside it.
-    pub(crate) fn doc_info_backlink_window(
+    /// The rows inside the sheet viewport of a list of `rows` rows of `row_h` whose first row
+    /// is at content offset `top`. The spacers of the window sum to the rows that it leaves out.
+    pub(crate) fn sheet_list_window(
         &self,
+        top: f32,
+        rows: usize,
+        row_h: f32,
         viewport_h: f32,
-    ) -> Option<(f32, f32, VirtualWindow)> {
-        let info = self.page_session.doc_info.as_ref()?;
-        let crumbs = &info.breadcrumb.crumbs;
-        let trail_rows = crumbs.len() + usize::from(!crumbs.iter().any(|crumb| crumb.is_switcher));
-        let top = self.doc_info_backlinks_top(&info.doc_id, trail_rows);
+    ) -> VirtualWindow {
         let viewport = self.sheet_list_viewport(viewport_h);
-        let rows = if info.backlinks_collapsed {
-            0
-        } else {
-            info.backlinks.items.len()
-        };
-        let list = VirtualList::fixed(rows, Self::BACKLINK_ROW_HEIGHT);
+        let list = VirtualList::fixed(rows, row_h);
         // Intersect the sheet viewport with the list before the list clamps its scroll offset.
         let start = (self.sheet_scroll_y - top).clamp(0.0, list.total_height());
         let end = (self.sheet_scroll_y + viewport - top).clamp(0.0, list.total_height());
-        Some((top, viewport, list.window(end - start, start, 0.0)))
+        list.window(end - start, start, 0.0)
+    }
+
+    /// The backlink rows inside the viewport, when the first backlink row is at content offset
+    /// `top`. The view and the accessibility rows give the `top` of their own layout cursor.
+    pub(crate) fn doc_info_backlink_window_at(&self, top: f32, viewport_h: f32) -> VirtualWindow {
+        let rows = self
+            .page_session
+            .doc_info
+            .as_ref()
+            .filter(|info| !info.backlinks_collapsed)
+            .map_or(0, |info| info.backlinks.items.len());
+        self.sheet_list_window(top, rows, Self::BACKLINK_ROW_HEIGHT, viewport_h)
     }
 }
 
@@ -189,7 +179,7 @@ pub(super) fn info_row(
         .pe(px(14.0), dir)
         .gap(px(10.0))
         .when(published, |row| {
-            row.snapshot(id.clone(), Some("mobile.sheet.panel"))
+            row.snapshot(ui::snap_id!("{id}"), Some("mobile.sheet.panel"))
         })
         .when_some(a11y_bounds, |row, bounds| {
             row.child(a11y_bounds_probe_clipped(id, bounds.clone()))
@@ -397,9 +387,7 @@ pub(super) fn render_doc_info_content(
     }
 
     // `Backlinks` and `Outgoing links`, as the two `LinksRow`s of `0.27.5` `DocInfoSheet`.
-    if let Some(info) = info
-        && let Some((_, _, window)) = state.doc_info_backlink_window(viewport_h)
-    {
+    if let Some(info) = info {
         let count = info.backlinks.items.len();
         top += BORDER;
         let mut header = links_header(
@@ -420,9 +408,10 @@ pub(super) fn render_doc_info_content(
         }
         let mut backlinks = group_box(palette).child(header);
         top += ROW_H;
-        if window.leading_spacer > 0.0 {
-            backlinks = backlinks.child(div().h(px(window.leading_spacer)).flex_shrink(0.0));
-        }
+        let window = state.doc_info_backlink_window_at(top, viewport_h);
+        backlinks = backlinks.when(window.leading_spacer > 0.0, |list| {
+            list.child(div().h(px(window.leading_spacer)).flex_shrink(0.0))
+        });
         top += window.leading_spacer;
         for index in window.visible_range {
             let backlink = &info.backlinks.items[index];
@@ -458,16 +447,16 @@ pub(super) fn render_doc_info_content(
                     .h(px(ROW_H))
                     .flex_shrink(0.0)
                     .when(visible(top), |row| {
-                        row.snapshot(id.clone(), Some("mobile.sheet.panel"))
+                        row.snapshot(ui::snap_id!("{id}"), Some("mobile.sheet.panel"))
                     })
                     .child(row)
                     .child(a11y_bounds_probe_clipped(id, a11y_bounds.clone())),
             );
             top += ROW_H;
         }
-        if window.trailing_spacer > 0.0 {
-            backlinks = backlinks.child(div().h(px(window.trailing_spacer)).flex_shrink(0.0));
-        }
+        backlinks = backlinks.when(window.trailing_spacer > 0.0, |list| {
+            list.child(div().h(px(window.trailing_spacer)).flex_shrink(0.0))
+        });
         top += window.trailing_spacer;
         if info.backlinks.completeness != BacklinkCompleteness::Ready {
             let label = strings.backlinks_pill_label(state.locale(), count, false);
@@ -512,7 +501,14 @@ pub(super) fn render_doc_info_content(
     }
     let mut outgoing = group_box(palette).child(header);
     top += ROW_H;
-    for (index, target) in targets.into_iter().enumerate().filter(|_| !collapsed) {
+    let rows = if collapsed { 0 } else { targets.len() };
+    let window = state.sheet_list_window(top, rows, ROW_H, viewport_h);
+    outgoing = outgoing.when(window.leading_spacer > 0.0, |list| {
+        list.child(div().h(px(window.leading_spacer)).flex_shrink(0.0))
+    });
+    top += window.leading_spacer;
+    for index in window.visible_range {
+        let target = targets[index];
         let icon = match target.primary_mode {
             crate::state::DocMode::Edgeless => icons::LINKED_EDGELESS,
             crate::state::DocMode::Page => icons::LINKED_PAGE,
@@ -539,6 +535,9 @@ pub(super) fn render_doc_info_content(
         outgoing = outgoing.child(row);
         top += ROW_H;
     }
+    outgoing = outgoing.when(window.trailing_spacer > 0.0, |list| {
+        list.child(div().h(px(window.trailing_spacer)).flex_shrink(0.0))
+    });
     content.child(outgoing).into_any_element()
 }
 

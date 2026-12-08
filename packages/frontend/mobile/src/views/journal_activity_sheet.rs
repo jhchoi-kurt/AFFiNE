@@ -11,7 +11,7 @@ use ui_tokens::icons;
 
 use crate::{
     a11y::a11y_bounds_probe_clipped,
-    state::{DocMode, MobileAppState, MobileTab},
+    state::{DocMode, MobileAppState, MobileDocRecord, MobileTab},
     strings::MobileStrings,
 };
 
@@ -23,10 +23,26 @@ pub(crate) fn journal_activity_row_id(updated: bool, doc_id: &str) -> String {
     format!("mobile.sheet.journal_activity.{list}.{doc_id}")
 }
 
-const TITLE_H: f32 = 20.0;
-const ROW_H: f32 = 48.0;
-const GAP: f32 = 10.0;
-const BORDER: f32 = 1.0;
+/// Height of the `Created` and `Updated` titles.
+pub(crate) const TITLE_H: f32 = 20.0;
+/// Height of a document row and of the empty row of a list.
+pub(crate) const ROW_H: f32 = 48.0;
+/// Gap between the titles and the lists.
+pub(crate) const GAP: f32 = 10.0;
+/// Border width of a list.
+pub(crate) const BORDER: f32 = 1.0;
+
+/// The untrashed documents of `ids`, in the order of `ids`. A document can go to the trash
+/// after the sheet read the list.
+pub(crate) fn journal_activity_docs<'a>(
+    state: &'a MobileAppState,
+    ids: &[String],
+) -> Vec<&'a MobileDocRecord> {
+    ids.iter()
+        .filter_map(|id| state.doc_by_id(id))
+        .filter(|doc| !doc.trashed)
+        .collect()
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_journal_activity_content(
@@ -75,7 +91,14 @@ pub(super) fn render_journal_activity_content(
             .flex()
             .flex_col()
             .overflow_hidden();
-        for (index, doc) in ids.iter().filter_map(|id| state.doc_by_id(id)).enumerate() {
+        let docs = journal_activity_docs(state, ids);
+        let window = state.sheet_list_window(top, docs.len(), ROW_H, viewport_h);
+        list = list.when(window.leading_spacer > 0.0, |list| {
+            list.child(div().h(px(window.leading_spacer)).flex_shrink(0.0))
+        });
+        top += window.leading_spacer;
+        for index in window.visible_range {
+            let doc = docs[index];
             let icon = match (doc.journal_date.is_some(), doc.primary_mode) {
                 (true, _) => icons::TODAY,
                 (false, DocMode::Edgeless) => icons::EDGELESS,
@@ -91,7 +114,7 @@ pub(super) fn render_journal_activity_content(
                 .pe(px(14.0), dir)
                 .gap(px(10.0))
                 .when(visible(top), |row| {
-                    row.snapshot(id.clone(), Some("mobile.sheet.panel"))
+                    row.snapshot(ui::snap_id!("{id}"), Some("mobile.sheet.panel"))
                 })
                 .child(a11y_bounds_probe_clipped(id, a11y_bounds.clone()))
                 .child(
@@ -125,7 +148,11 @@ pub(super) fn render_journal_activity_content(
             list = list.child(row);
             top += ROW_H;
         }
-        if ids.is_empty() {
+        list = list.when(window.trailing_spacer > 0.0, |list| {
+            list.child(div().h(px(window.trailing_spacer)).flex_shrink(0.0))
+        });
+        top += window.trailing_spacer;
+        if docs.is_empty() {
             list = list.child(
                 div()
                     .w_full()

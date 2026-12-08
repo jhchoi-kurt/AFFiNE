@@ -10,6 +10,7 @@ mod page;
 mod routes;
 mod sheet;
 mod sheet_actions;
+mod sheet_doc_info;
 
 pub use actions::{
     A11yBoundsMap, InMemoryPlatformAccessibility, MobileA11yAction, a11y_bounds_probe,
