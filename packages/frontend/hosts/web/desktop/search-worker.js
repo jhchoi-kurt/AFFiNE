@@ -32,6 +32,8 @@ import {
 export const STORE_VERSION = 3;
 /** The pages that one read transaction reads before the event loop gets a turn. */
 export const PAGE_BATCH = 16;
+/** Maximum number of live Wasm workspace indexes kept open at once. */
+export const MAX_LIVE_SLOTS = 2;
 /** The time after the last index change before the worker writes a snapshot. */
 const SNAPSHOT_DELAY_MS = 2000;
 
@@ -328,7 +330,11 @@ async function readDocFrames(db, docIds) {
  * @property {boolean} dirty The store can hold changes that the index lacks.
  * @property {Promise<boolean> | null} reconciling The reconciliation that runs.
  * @property {ReturnType<typeof setTimeout> | undefined} snapshotTimer
- * @property {boolean} gone The store was forgotten.
+ * @property {Set<number>} activeSearches
+ * @property {Array<() => void>} idleWaiters
+ * @property {boolean} gone The store was forgotten or released.
+ * @property {boolean} forgotten The store was deleted, so keep no snapshot.
+ * @property {boolean} closed `index.close` already ran for this slot.
  */
 
 /**
@@ -352,6 +358,8 @@ export function createSearchEngine(env) {
       : globalThis.BroadcastChannel;
   /** @type {Map<string, StoreSlot>} */
   const slots = new Map();
+  /** @type {Map<string, Promise<void>>} */
+  const teardowns = new Map();
   let nextSlot = 0;
   let latest = 0;
   /** @type {Promise<IDBDatabase> | null} */
@@ -402,19 +410,76 @@ export function createSearchEngine(env) {
   };
 
   /** @param {StoreSlot} slot */
-  const release = slot => {
+  const detach = slot => {
     slot.gone = true;
     if (slots.get(slot.dbName) === slot) slots.delete(slot.dbName);
     clearTimer(slot.snapshotTimer);
+    slot.snapshotTimer = undefined;
     slot.channel?.close();
+    slot.channel = null;
+  };
+
+  /** @param {StoreSlot} slot */
+  const touch = slot => {
+    if (slots.get(slot.dbName) !== slot) return;
+    slots.delete(slot.dbName);
+    slots.set(slot.dbName, slot);
+  };
+
+  /** @param {StoreSlot} slot */
+  const isSlotActive = slot => {
+    for (const id of slot.activeSearches) {
+      if (id >= latest) return true;
+    }
+    return false;
+  };
+
+  /**
+   * @param {StoreSlot} slot
+   * @param {boolean} forgotten
+   */
+  const startTeardown = (slot, forgotten) => {
+    if (forgotten) slot.forgotten = true;
+    detach(slot);
+    const run = (async () => {
+      const [opened] = await Promise.allSettled([slot.ready, slot.reconciling]);
+      if (opened.status === 'fulfilled' && opened.value && !slot.closed) {
+        if (!slot.forgotten) {
+          try {
+            await writeSnapshot(slot, true);
+          } catch (error) {
+            console.warn('The block search could not keep its index', error);
+          }
+        }
+        if (!slot.closed) {
+          slot.closed = true;
+          index.close(slot.key);
+        }
+      }
+    })().finally(() => {
+      if (teardowns.get(slot.dbName) === run) {
+        teardowns.delete(slot.dbName);
+      }
+    });
+    teardowns.set(slot.dbName, run);
+    return run;
   };
 
   /**
    * Opens the index of the slot from its cached snapshot, or empty.
    *
    * @param {StoreSlot} slot
+   * @param {Array<Promise<void>>} evictions
    */
-  const openIndex = async slot => {
+  const openIndex = async (slot, evictions) => {
+    const prior = teardowns.get(slot.dbName);
+    if (evictions.length) {
+      await Promise.allSettled(evictions);
+    }
+    if (prior) await prior.catch(() => {});
+    if (slot.gone) return false;
+    await cacheWrites;
+    if (slot.gone) return false;
     let snapshot = null;
     try {
       const db = await openCache();
@@ -431,7 +496,7 @@ export function createSearchEngine(env) {
       index.open(slot.key, slot.workspaceId, snapshot);
       return true;
     } catch (error) {
-      release(slot);
+      detach(slot);
       throw error;
     }
   };
@@ -442,7 +507,17 @@ export function createSearchEngine(env) {
    */
   const slotOf = (dbName, workspaceId) => {
     const current = slots.get(dbName);
-    if (current) return current;
+    if (current) {
+      touch(current);
+      return current;
+    }
+    /** @type {Array<Promise<void>>} */
+    const evictions = [];
+    for (const candidate of slots.values()) {
+      if (slots.size < MAX_LIVE_SLOTS) break;
+      if (isSlotActive(candidate)) continue;
+      evictions.push(startTeardown(candidate, false));
+    }
     /** @type {StoreSlot} */
     const slot = {
       key: `${++nextSlot}:${dbName}`,
@@ -453,7 +528,11 @@ export function createSearchEngine(env) {
       dirty: true,
       reconciling: null,
       snapshotTimer: undefined,
+      activeSearches: new Set(),
+      idleWaiters: [],
       gone: false,
+      forgotten: false,
+      closed: false,
     };
     if (typeof Channel === 'function') {
       slot.channel = new Channel(`idb:${dbName}`);
@@ -461,7 +540,7 @@ export function createSearchEngine(env) {
         slot.dirty = true;
       });
     }
-    slot.ready = openIndex(slot);
+    slot.ready = openIndex(slot, evictions);
     slots.set(dbName, slot);
     return slot;
   };
@@ -503,14 +582,17 @@ export function createSearchEngine(env) {
       deleteSearchSnapshot(await openCache(), dbName)
     );
 
-  /** @param {StoreSlot} slot */
-  const writeSnapshot = slot =>
+  /**
+   * @param {StoreSlot} slot
+   * @param {boolean} [closing]
+   */
+  const writeSnapshot = (slot, closing = false) =>
     queueCacheWrite(async () => {
-      if (slot.gone) return;
+      if (slot.forgotten || (!closing && slot.gone)) return;
       const checkpoint = index.checkpoint(slot.key);
       if (!checkpoint) return;
       const db = await openCache();
-      if (slot.gone) return;
+      if (slot.forgotten || (!closing && slot.gone)) return;
       const tx = db.transaction(SEARCH_CACHE_STORE, 'readwrite');
       tx.objectStore(SEARCH_CACHE_STORE).put({
         key: slot.dbName,
@@ -521,7 +603,9 @@ export function createSearchEngine(env) {
         tx.oncomplete = resolve;
         tx.onabort = () => reject(tx.error);
       });
-      if (!slot.gone) index.persisted(slot.key, checkpoint.sequence);
+      if (!slot.forgotten && (closing || !slot.gone)) {
+        index.persisted(slot.key, checkpoint.sequence);
+      }
     });
 
   /** @param {StoreSlot} slot */
@@ -553,8 +637,12 @@ export function createSearchEngine(env) {
       if (!db) {
         // The store is gone: keep nothing of it. The index is open, and this
         // is the reconciliation that `forget` would wait for.
-        release(slot);
-        index.close(slot.key);
+        slot.forgotten = true;
+        detach(slot);
+        if (!slot.closed) {
+          slot.closed = true;
+          index.close(slot.key);
+        }
         await deleteSnapshot(slot.dbName).catch(() => {});
         return false;
       }
@@ -606,6 +694,27 @@ export function createSearchEngine(env) {
   };
 
   /**
+   * Releases an inactive slot of store `dbName` from memory after persisting
+   * any pending snapshot, keeping the IndexedDB snapshot intact.
+   *
+   * @param {string} dbName
+   */
+  const release = async dbName => {
+    const slot = slots.get(dbName);
+    if (slot) {
+      while (slots.get(dbName) === slot && isSlotActive(slot)) {
+        await new Promise(resolve => slot.idleWaiters.push(resolve));
+      }
+      if (slots.get(dbName) === slot) {
+        await startTeardown(slot, false);
+        return;
+      }
+    }
+    const pending = teardowns.get(dbName);
+    if (pending) await pending;
+  };
+
+  /**
    * Drops the index of store `dbName` and deletes its snapshot. Resolves once
    * the snapshot is deleted.
    *
@@ -614,9 +723,10 @@ export function createSearchEngine(env) {
   const forget = async dbName => {
     const slot = slots.get(dbName);
     if (slot) {
-      release(slot);
-      const [opened] = await Promise.allSettled([slot.ready, slot.reconciling]);
-      if (opened.status === 'fulfilled' && opened.value) index.close(slot.key);
+      await startTeardown(slot, true);
+    } else {
+      const pending = teardowns.get(dbName);
+      if (pending) await pending;
     }
     await deleteSnapshot(dbName);
   };
@@ -638,6 +748,7 @@ export function createSearchEngine(env) {
       latest = Math.max(latest, id);
       check(id);
       const slot = slotOf(dbName, workspaceId);
+      slot.activeSearches.add(id);
       // Without a change channel, read the clocks before each search.
       if (changed || !slot.channel) slot.dirty = true;
       try {
@@ -665,12 +776,24 @@ export function createSearchEngine(env) {
         // A forgotten store has nothing to find.
         if (slot.gone) return [];
         throw error;
+      } finally {
+        slot.activeSearches.delete(id);
+        if (slot.idleWaiters.length && !isSlotActive(slot)) {
+          const waiters = slot.idleWaiters.splice(0);
+          for (const resolve of waiters) resolve();
+        }
       }
     },
+    release,
     forget,
     /** Closes every connection. For tests. */
     async close() {
-      for (const slot of slots.values()) release(slot);
+      for (const slot of slots.values()) {
+        slot.forgotten = true;
+        detach(slot);
+      }
+      await Promise.allSettled(teardowns.values());
+      await cacheWrites;
       (await cache)?.close();
     },
   };
@@ -736,6 +859,9 @@ export function serveSearchWorker(scope) {
               message: String(error?.message ?? error),
             })
         );
+    } else if (data?.type === 'release') {
+      const { dbName } = data;
+      void engine.then(search => search.release(dbName)).catch(() => {});
     } else if (data?.type === 'forget') {
       const { id, dbName } = data;
       engine

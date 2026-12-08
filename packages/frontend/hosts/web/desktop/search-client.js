@@ -69,18 +69,25 @@ export function deleteSearchSnapshot(cache, dbName) {
  * @typedef {{ docId: string, blockId: string, snippet: Array<{ text: string, matched: boolean }> }} BlockHit
  */
 
+/** Initial delay before retrying a failed worker, doubled up to `WORKER_RETRY_MAX_MS`. */
+export const WORKER_RETRY_BASE_MS = 2000;
+/** Maximum cooldown between worker restart attempts. */
+export const WORKER_RETRY_MAX_MS = 30000;
+
 /**
  * Creates the page side of the block search.
  *
  * Each search gets a larger request ID. A new search rejects the searches that
  * wait, and the worker stops their work at its next step. When the browser
- * cannot start the worker or the worker cannot load its Wasm module, every
- * search rejects at once, and Quick Search shows its title results only.
+ * cannot start the worker, every search rejects at once. When the worker fails
+ * to load or stops, searches reject during a bounded cooldown and retry after
+ * it expires, while Quick Search shows its title results only.
  *
  * @param {{
  *   Worker?: typeof Worker,
  *   indexedDB?: IDBFactory,
  *   location?: { href: string },
+ *   now?: () => number,
  * }} env
  * @param {{ script?: string, wasm?: string }} [assets] The URLs of
  * `workers.search` in the desktop manifest. Without them, the worker and its
@@ -97,10 +104,13 @@ export function createSearchClient(env, assets = {}) {
     assets.wasm || new URL('./search-worker.wasm', script).href,
     base
   ).href;
+  const now = typeof env.now === 'function' ? env.now : () => Date.now();
 
   /** @type {Worker | null} */
   let worker = null;
-  let failed = false;
+  let unavailable = false;
+  let consecutiveFailures = 0;
+  let retryAt = Number.NEGATIVE_INFINITY;
   let nextId = 0;
   /** @type {Map<number, { resolve: (hits: BlockHit[]) => void, reject: (error: Error) => void }>} */
   const waiting = new Map();
@@ -113,12 +123,30 @@ export function createSearchClient(env, assets = {}) {
     waiting.clear();
   };
 
-  /** @param {string} message */
-  const fail = message => {
-    if (failed) return;
-    failed = true;
-    worker?.terminate();
+  /**
+   * @param {string} message
+   * @param {boolean} [permanent]
+   */
+  const fail = (message, permanent = false) => {
+    if (unavailable) return;
+    const prev = worker;
     worker = null;
+    if (prev) {
+      prev.onmessage = null;
+      prev.onerror = null;
+      prev.onmessageerror = null;
+      prev.terminate();
+    }
+    if (permanent) {
+      unavailable = true;
+    } else {
+      consecutiveFailures += 1;
+      const delay = Math.min(
+        WORKER_RETRY_BASE_MS * 2 ** (consecutiveFailures - 1),
+        WORKER_RETRY_MAX_MS
+      );
+      retryAt = now() + delay;
+    }
     console.warn('AFFiNE Desktop searches titles only:', message);
     rejectWaiting(new Error(message));
     for (const done of forgets.values()) done(false);
@@ -126,14 +154,17 @@ export function createSearchClient(env, assets = {}) {
   };
 
   const start = () => {
-    if (worker || failed) return worker;
+    if (worker) return worker;
+    if (unavailable || now() < retryAt) return null;
     const WorkerImpl = env.Worker;
     if (typeof WorkerImpl !== 'function') {
-      fail('Web Workers are unavailable');
+      fail('Web Workers are unavailable', true);
       return null;
     }
+    /** @type {Worker} */
+    let next;
     try {
-      worker = new WorkerImpl(script, {
+      next = new WorkerImpl(script, {
         type: 'module',
         name: 'affine-search',
       });
@@ -141,12 +172,16 @@ export function createSearchClient(env, assets = {}) {
       fail(String(/** @type {Error} */ (error)?.message ?? error));
       return null;
     }
-    worker.onmessage = ({ data }) => {
+    worker = next;
+    next.onmessage = ({ data }) => {
+      if (worker !== next) return;
       if (data?.type === 'failed') {
         fail(String(data.message));
         return;
       }
       if (data?.type === 'forgotten') {
+        consecutiveFailures = 0;
+        retryAt = Number.NEGATIVE_INFINITY;
         forgets.get(data.id)?.(!data.message);
         forgets.delete(data.id);
         return;
@@ -154,14 +189,24 @@ export function createSearchClient(env, assets = {}) {
       const request = waiting.get(data?.id);
       if (!request) return;
       waiting.delete(data.id);
-      if (data.type === 'hits') request.resolve(data.hits);
-      else request.reject(new Error(String(data.message)));
+      if (data.type === 'hits') {
+        consecutiveFailures = 0;
+        retryAt = Number.NEGATIVE_INFINITY;
+        request.resolve(data.hits);
+      } else {
+        request.reject(new Error(String(data.message)));
+      }
     };
-    worker.onerror = event => {
-      event.preventDefault?.();
-      fail(event.message || 'The search worker stopped');
+    next.onerror = event => {
+      if (worker !== next) return;
+      event?.preventDefault?.();
+      fail(event?.message || 'The search worker stopped');
     };
-    worker.postMessage({ type: 'init', wasm });
+    next.onmessageerror = () => {
+      if (worker !== next) return;
+      fail('The search worker sent an unreadable message');
+    };
+    next.postMessage({ type: 'init', wasm });
     return worker;
   };
 
@@ -192,6 +237,16 @@ export function createSearchClient(env, assets = {}) {
           changed,
         });
       });
+    },
+    /**
+     * Releases the index slot of store `dbName` in a running worker while
+     * keeping its snapshot in IndexedDB. Does nothing when no worker runs.
+     *
+     * @param {string} dbName
+     */
+    releaseStore(dbName) {
+      if (!worker) return;
+      worker.postMessage({ type: 'release', dbName });
     },
     /**
      * Deletes the index snapshot of store `dbName`, before a deletion of the

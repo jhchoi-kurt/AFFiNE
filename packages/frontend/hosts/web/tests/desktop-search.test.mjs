@@ -6,9 +6,12 @@ import {
   createSearchClient,
   SEARCH_CACHE_DB,
   SEARCH_CACHE_STORE,
+  WORKER_RETRY_BASE_MS,
+  WORKER_RETRY_MAX_MS,
 } from '../desktop/search-client.js';
 import {
   createSearchEngine,
+  MAX_LIVE_SLOTS,
   PAGE_BATCH,
   SearchCancelled,
   STORE_VERSION,
@@ -34,7 +37,7 @@ const decoder = new TextDecoder();
 function createFakeIndex() {
   /** @type {Map<string, { workspaceId: string, rootStamp: number | null, pages: string[] | null, docs: Map<string, { stamp: number, text: string }>, sequence: number, persisted: number }>} */
   const indexes = new Map();
-  const calls = { open: [], plan: 0, indexed: [], closed: [] };
+  const calls = { open: [], plan: 0, indexed: [], closed: [], maxLive: 0 };
   const get = key => {
     const index = indexes.get(key);
     if (!index) throw new Error(`no open index for ${key}`);
@@ -42,6 +45,9 @@ function createFakeIndex() {
   };
   return {
     calls,
+    get liveCount() {
+      return indexes.size;
+    },
     open(key, workspaceId, snapshot) {
       calls.open.push({ key, snapshot });
       const docs = snapshot
@@ -55,6 +61,7 @@ function createFakeIndex() {
         sequence: 0,
         persisted: 0,
       });
+      calls.maxLive = Math.max(calls.maxLive, indexes.size);
       return Boolean(snapshot);
     },
     root(key, stamp, frames) {
@@ -607,6 +614,354 @@ void test('the search client starts its worker at the first search and falls bac
 
   const noWorkers = createSearchClient({});
   await assert.rejects(noWorkers.searchBlocks(STORE, WORKSPACE, 'a'), /off/);
+});
+
+void test('the search client recovers after a bounded cooldown from transient worker failures', async () => {
+  for (const triggerFailure of [
+    worker =>
+      worker.onmessage({
+        data: { type: 'failed', message: 'HTTP 503' },
+      }),
+    worker => worker.onerror({ message: 'worker crashed' }),
+    worker => worker.onmessageerror(),
+  ]) {
+    let clock = 1000;
+    const { FakeWorker, created } = createWorkerDouble((worker, message) => {
+      if (message.type !== 'search') return;
+      if (created.length === 1) {
+        triggerFailure(worker);
+        return;
+      }
+      worker.onmessage({
+        data: {
+          type: 'hits',
+          id: message.id,
+          hits: [{ docId: 'a', blockId: 'p', snippet: [] }],
+        },
+      });
+    });
+    const client = createSearchClient({
+      Worker: FakeWorker,
+      now: () => clock,
+    });
+
+    await assert.rejects(client.searchBlocks(STORE, WORKSPACE, 'alpha'));
+    assert.equal(created.length, 1);
+    assert.ok(created[0].terminated);
+
+    // During cooldown, searches fail immediately without spawning a worker.
+    clock += WORKER_RETRY_BASE_MS - 1;
+    await assert.rejects(client.searchBlocks(STORE, WORKSPACE, 'alpha'), /off/);
+    assert.equal(created.length, 1);
+
+    // Once cooldown expires, the client respawns the worker and recovers.
+    clock += 1;
+    const hits = await client.searchBlocks(STORE, WORKSPACE, 'alpha');
+    assert.equal(created.length, 2);
+    assert.deepEqual(
+      hits.map(hit => hit.docId),
+      ['a']
+    );
+  }
+
+  // Repeated transient failures double the cooldown up to WORKER_RETRY_MAX_MS.
+  let clock = 0;
+  let shouldFail = true;
+  const { FakeWorker, created } = createWorkerDouble((worker, message) => {
+    if (message.type !== 'search') return;
+    if (shouldFail) {
+      worker.onmessage({ data: { type: 'failed', message: 'HTTP 502' } });
+      return;
+    }
+    worker.onmessage({ data: { type: 'hits', id: message.id, hits: [] } });
+  });
+  const client = createSearchClient({ Worker: FakeWorker, now: () => clock });
+  await assert.rejects(client.searchBlocks(STORE, WORKSPACE, 'a'), /502/);
+  clock += WORKER_RETRY_BASE_MS;
+  await assert.rejects(client.searchBlocks(STORE, WORKSPACE, 'a'), /502/);
+  assert.equal(created.length, 2);
+
+  // Second failure requires 2 * WORKER_RETRY_BASE_MS.
+  clock += WORKER_RETRY_BASE_MS;
+  await assert.rejects(client.searchBlocks(STORE, WORKSPACE, 'a'), /off/);
+  assert.equal(created.length, 2);
+  clock += WORKER_RETRY_BASE_MS;
+  shouldFail = false;
+  await client.searchBlocks(STORE, WORKSPACE, 'a');
+  assert.equal(created.length, 3);
+
+  // After a successful search, cooldown resets back to WORKER_RETRY_BASE_MS.
+  shouldFail = true;
+  await assert.rejects(client.searchBlocks(STORE, WORKSPACE, 'a'), /502/);
+  clock += WORKER_RETRY_BASE_MS - 1;
+  await assert.rejects(client.searchBlocks(STORE, WORKSPACE, 'a'), /off/);
+  clock += 1;
+  shouldFail = false;
+  await client.searchBlocks(STORE, WORKSPACE, 'a');
+  assert.equal(created.length, 4);
+
+  // Cap check: even after many failures, delay never exceeds WORKER_RETRY_MAX_MS.
+  shouldFail = true;
+  for (let i = 0; i < 6; i += 1) {
+    await assert.rejects(client.searchBlocks(STORE, WORKSPACE, 'a'), /502/);
+    clock += WORKER_RETRY_MAX_MS;
+  }
+  shouldFail = false;
+  await client.searchBlocks(STORE, WORKSPACE, 'a');
+  assert.equal(created.length, 10);
+
+  // Missing Worker stays permanently off regardless of elapsed time.
+  let noWorkerClock = 0;
+  const noWorkers = createSearchClient({ now: () => noWorkerClock });
+  await assert.rejects(noWorkers.searchBlocks(STORE, WORKSPACE, 'a'), /off/);
+  noWorkerClock += WORKER_RETRY_MAX_MS * 10;
+  await assert.rejects(noWorkers.searchBlocks(STORE, WORKSPACE, 'a'), /off/);
+});
+
+void test('the search engine caps live slots at MAX_LIVE_SLOTS, evicts LRU with snapshot preservation, and rehydrates seamlessly', async () => {
+  assert.equal(MAX_LIVE_SLOTS, 2);
+  const { factory, BroadcastChannel, index, engine } = setup();
+  const workspaces = ['ws1', 'ws2', 'ws3', 'ws4', 'ws5', 'ws6'];
+  const storeOf = ws => `local:workspace:${ws}`;
+
+  for (const ws of workspaces) {
+    await writeDocs(factory, storeOf(ws), {
+      [ws]: { ms: 10, snapshot: JSON.stringify([`doc-${ws}`]) },
+      [`doc-${ws}`]: { ms: 20, snapshot: `beacon ${ws} shared` },
+    });
+  }
+
+  let reqId = 0;
+  for (const ws of workspaces) {
+    const hits = await engine.search(++reqId, storeOf(ws), ws, `beacon ${ws}`);
+    assert.deepEqual(
+      hits.map(hit => hit.docId),
+      [`doc-${ws}`]
+    );
+    assert.ok(index.calls.maxLive <= MAX_LIVE_SLOTS);
+    assert.ok(index.liveCount <= MAX_LIVE_SLOTS);
+  }
+  assert.equal(index.liveCount, 2);
+  assert.equal(index.calls.closed.length, 4);
+  for (const evicted of workspaces.slice(0, 4)) {
+    assert.ok(
+      await snapshotOf(factory, storeOf(evicted)),
+      `${evicted} keeps its IDB snapshot after LRU eviction`
+    );
+  }
+
+  // Accessing ws5 refreshes its LRU position ahead of ws6.
+  index.calls.indexed.length = 0;
+  assert.deepEqual(
+    (await engine.search(++reqId, storeOf('ws5'), 'ws5', 'shared')).map(
+      hit => hit.docId
+    ),
+    ['doc-ws5']
+  );
+  assert.equal(index.calls.closed.length, 4);
+  assert.deepEqual(index.calls.indexed, []);
+
+  // Re-searching evicted ws1 evicts ws6 (now LRU), rehydrates from IDB snapshot,
+  // re-indexes zero pages, and returns consistent hits.
+  const openBefore = index.calls.open.length;
+  const ws1Hits = await engine.search(
+    ++reqId,
+    storeOf('ws1'),
+    'ws1',
+    'beacon ws1'
+  );
+  assert.deepEqual(
+    ws1Hits.map(hit => hit.docId),
+    ['doc-ws1']
+  );
+  assert.equal(index.liveCount, 2);
+  assert.equal(index.calls.maxLive, 2);
+  assert.equal(index.calls.closed.length, 5);
+  assert.ok(index.calls.closed.at(-1).endsWith(`:${storeOf('ws6')}`));
+  assert.ok(index.calls.open[openBefore].snapshot instanceof Uint8Array);
+  assert.deepEqual(index.calls.indexed, []);
+
+  // Changes written while ws6 was evicted are picked up on next search via clocks.
+  await writeDocs(factory, storeOf('ws6'), {
+    [`doc-ws6`]: { ms: 30, snapshot: 'updated lantern ws6' },
+  });
+  new BroadcastChannel(`idb:${storeOf('ws6')}`).postMessage({
+    type: 'changes',
+  });
+  const ws6Hits = await engine.search(
+    ++reqId,
+    storeOf('ws6'),
+    'ws6',
+    'lantern'
+  );
+  assert.deepEqual(
+    ws6Hits.map(hit => hit.docId),
+    ['doc-ws6']
+  );
+
+  await engine.close();
+});
+
+void test('forgetting a store while its opening search awaits LRU eviction snapshot persistence resolves without deadlock', async () => {
+  const { factory, connections, index, engine } = setup();
+  const storeA = 'local:workspace:ws-a';
+  const storeB = 'local:workspace:ws-b';
+  const storeC = 'local:workspace:ws-c';
+
+  for (const [store, ws] of [
+    [storeA, 'ws-a'],
+    [storeB, 'ws-b'],
+    [storeC, 'ws-c'],
+  ]) {
+    await writeDocs(factory, store, {
+      [ws]: { ms: 10, snapshot: JSON.stringify([`doc-${ws}`]) },
+      [`doc-${ws}`]: { ms: 20, snapshot: `beacon ${ws}` },
+    });
+  }
+
+  // Fill MAX_LIVE_SLOTS = 2 with B and C (both keep unpersisted checkpoints).
+  await engine.search(1, storeB, 'ws-b', 'beacon');
+  await engine.search(2, storeC, 'ws-c', 'beacon');
+
+  // Hold the readwrite snapshot commit for B's eviction while search(A) runs.
+  const cacheConn = connections.find(({ name }) => name === SEARCH_CACHE_DB);
+  assert.ok(cacheConn);
+  const origTx = cacheConn.db.transaction.bind(cacheConn.db);
+  /** @type {(() => void) | null} */
+  let releaseWrite = null;
+  let writeStarted = false;
+  cacheConn.db.transaction = (storeNames, mode) => {
+    const tx = origTx(storeNames, mode);
+    if (mode !== 'readwrite' || writeStarted) return tx;
+    writeStarted = true;
+    const gate = new Promise(resolve => {
+      releaseWrite = resolve;
+    });
+    let completeHandler = null;
+    Object.defineProperty(tx, 'oncomplete', {
+      get: () => event => {
+        void gate.then(() => completeHandler?.(event));
+      },
+      set: fn => {
+        completeHandler = fn;
+      },
+    });
+    return tx;
+  };
+
+  const searchA = engine.search(3, storeA, 'ws-a', 'beacon');
+  while (!writeStarted) await flush();
+  await flush();
+
+  // Forget A while A's openIndex is still awaiting B's eviction write.
+  const forgotA = engine.forget(storeA);
+  await flush();
+
+  // Unblock B's snapshot write: forget(A) and search(A) must settle cleanly.
+  releaseWrite?.();
+  assert.deepEqual(await searchA, []);
+  await forgotA;
+  assert.equal(await snapshotOf(factory, storeA), undefined);
+  assert.ok(await snapshotOf(factory, storeB));
+  assert.ok(index.liveCount <= MAX_LIVE_SLOTS);
+
+  await engine.close();
+});
+
+void test('releaseStore never cold-starts a worker, releases idle slots without deleting IDB snapshots, and waits for active searches', async () => {
+  let clock = 0;
+  const { FakeWorker, created } = createWorkerDouble((worker, message) => {
+    if (message.type === 'search') {
+      worker.onmessage({ data: { type: 'hits', id: message.id, hits: [] } });
+    }
+  });
+  const client = createSearchClient({ Worker: FakeWorker, now: () => clock });
+
+  // Calling releaseStore before the worker starts does not spawn one.
+  client.releaseStore(STORE);
+  assert.equal(created.length, 0);
+
+  // While the worker is running, releaseStore posts `{ type: 'release', dbName }`.
+  await client.searchBlocks(STORE, WORKSPACE, 'alpha');
+  assert.equal(created.length, 1);
+  client.releaseStore(STORE);
+  assert.deepEqual(created[0].messages.at(-1), {
+    type: 'release',
+    dbName: STORE,
+  });
+
+  // After worker failure during cooldown, releaseStore does not respawn a worker.
+  created[0].onerror({ message: 'stopped' });
+  client.releaseStore(STORE);
+  assert.equal(created.length, 1);
+
+  // On the engine side, release closes an active slot only after its search finishes
+  // and keeps the persisted IDB snapshot for seamless rehydration.
+  const { factory } = createFactory();
+  const index = createFakeIndex();
+  /** @type {Array<() => void>} */
+  const held = [];
+  const engine = createSearchEngine({
+    index,
+    indexedDB: factory,
+    BroadcastChannel: createBroadcastBus(),
+    setTimeout: (fn, ms) => (ms ? 0 : held.push(fn)),
+    clearTimeout: () => {},
+  });
+  const pages = Array.from({ length: PAGE_BATCH + 1 }, (_, at) => `p${at}`);
+  await writeDocs(factory, STORE, {
+    [WORKSPACE]: { ms: 10, snapshot: JSON.stringify(pages) },
+    ...Object.fromEntries(
+      pages.map((id, at) => [id, { ms: 20 + at, snapshot: `page ${id}` }])
+    ),
+  });
+
+  const activeSearch = engine.search(
+    1,
+    STORE,
+    WORKSPACE,
+    `page p${PAGE_BATCH}`
+  );
+  while (!held.length) await flush();
+  const releasePromise = engine.release(STORE);
+  await flush();
+  assert.equal(
+    index.calls.closed.length,
+    0,
+    'active slot is not closed mid-search'
+  );
+
+  held.shift()();
+  assert.deepEqual(
+    (await activeSearch).map(hit => hit.docId),
+    [`p${PAGE_BATCH}`]
+  );
+  await releasePromise;
+  assert.equal(index.liveCount, 0);
+  assert.equal(index.calls.closed.length, 1);
+  assert.ok(
+    await snapshotOf(factory, STORE),
+    'release keeps the IDB snapshot intact'
+  );
+
+  // Next search rehydrates from the preserved snapshot without re-indexing pages.
+  index.calls.indexed.length = 0;
+  let done = false;
+  const rehydrated = engine
+    .search(2, STORE, WORKSPACE, 'page p0')
+    .finally(() => (done = true));
+  while (!done) {
+    held.shift()?.();
+    await flush();
+  }
+  assert.deepEqual(
+    (await rehydrated).map(hit => hit.docId),
+    ['p0']
+  );
+  assert.ok(index.calls.open[1].snapshot instanceof Uint8Array);
+  assert.deepEqual(index.calls.indexed, []);
+
+  await engine.close();
 });
 
 void test('the desktop search reads the replica store of each shell workspace and forgets deleted stores', async () => {
