@@ -6,12 +6,15 @@
 use affine_client::remote::{
     Comment, CommentAuthor, CommentDraftTarget, CommentEntry, comment_quote, comment_text,
 };
-use ui::{Context, Direction, FocusHandle, IntoElement, ParentElement, Styled, Window, div, px};
+use ui::{
+    Context, Direction, FocusHandle, IntoElement, ParentElement, SharedString, Styled, Window, div,
+    px,
+};
 use ui_kit::LogicalStyled;
 
 use crate::state::{
-    CLOUD_FIELD_TEXT_SIZE, CommentComposer, CommentFilter, CommentRef, CommentsPanel,
-    MobileAppState, SignInField, avatar_initials,
+    CLOUD_FIELD_TEXT_SIZE, CommentComposer, CommentFilter, CommentsPanel, MobileAppState,
+    SignInField, avatar_initials,
 };
 use crate::strings::MobileStrings;
 
@@ -77,7 +80,7 @@ pub(super) fn render_comments_content(
     ));
     if let Some(message) = &panel.message {
         body = body.child(message_line(
-            &format!("{ROOT}.message"),
+            "mobile.sheet.comments.message",
             message,
             palette,
             dir,
@@ -116,7 +119,7 @@ pub(super) fn render_comments_content(
     // A first page that failed offers its retry in place of the loading note.
     if !panel.loaded && panel.message.is_some() {
         body = body.child(button(
-            format!("{ROOT}.retry"),
+            "mobile.sheet.comments.retry",
             d.retry,
             ButtonKind::Secondary,
             panel.busy,
@@ -137,7 +140,7 @@ pub(super) fn render_comments_content(
     }
     if panel.has_more() {
         body = body.child(button(
-            format!("{ROOT}.load_more"),
+            "mobile.sheet.comments.load_more",
             strings.collab.load_more,
             ButtonKind::Secondary,
             panel.busy,
@@ -220,7 +223,7 @@ fn entry_block(
 /// A small text control of a thread row.
 #[allow(clippy::too_many_arguments)]
 fn chip(
-    id: String,
+    id: impl Into<SharedString>,
     label: &str,
     danger: bool,
     accepts_input: bool,
@@ -275,7 +278,7 @@ fn confirm_row(
                 .w_full()
                 .gap(px(8.0))
                 .child(cell(button(
-                    format!("{ROOT}.delete_cancel"),
+                    "mobile.sheet.comments.delete_cancel",
                     strings.cancel_label,
                     ButtonKind::Secondary,
                     false,
@@ -285,7 +288,7 @@ fn confirm_row(
                     cx,
                 )))
                 .child(cell(button(
-                    format!("{ROOT}.delete_confirm"),
+                    "mobile.sheet.comments.delete_confirm",
                     d.delete,
                     ButtonKind::Danger,
                     false,
@@ -295,6 +298,14 @@ fn confirm_row(
                     cx,
                 ))),
         )
+}
+
+/// Whether the delete of `entry` waits for its confirmation.
+fn confirms_delete(panel: &CommentsPanel, (id, parent): (&str, Option<&str>)) -> bool {
+    panel
+        .confirm_delete
+        .as_ref()
+        .is_some_and(|(confirm, thread)| confirm == id && thread.as_deref() == parent)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -310,8 +321,7 @@ fn thread_card(
     cx: &mut Context<MobileShellView>,
 ) -> ui::Div {
     let d = strings.discussion;
-    let id = format!("{ROOT}.thread.{idx}");
-    let root_ref: CommentRef = (thread.entry.id.clone(), None);
+    let id = SharedString::from(format!("{ROOT}.thread.{idx}"));
     let mut head = column().gap(px(6.0)).p(px(12.0)).child(entry_block(
         &thread.entry,
         comment_quote(&thread.entry.content),
@@ -338,9 +348,8 @@ fn thread_card(
         card = card.border_color(palette.accent);
     }
     for (ridx, reply) in thread.replies.iter().enumerate() {
-        let reply_ref: CommentRef = (reply.entry.id.clone(), Some(thread.entry.id.clone()));
         let rid = format!("{id}.reply.{ridx}");
-        let entry = (reply_ref.0.as_str(), reply_ref.1.as_deref());
+        let entry = (reply.entry.id.as_str(), Some(thread.entry.id.as_str()));
         let mut row = column()
             .gap(px(4.0))
             .px(px(12.0))
@@ -377,7 +386,7 @@ fn thread_card(
         if has_controls {
             row = row.child(controls);
         }
-        if panel.confirm_delete.as_ref() == Some(&reply_ref) {
+        if confirms_delete(panel, entry) {
             row = row.child(confirm_row(
                 d.delete_reply_confirm,
                 rights,
@@ -391,7 +400,7 @@ fn thread_card(
         card = card.child(row);
     }
     if rights.writable {
-        let entry = (root_ref.0.as_str(), None);
+        let entry = (thread.entry.id.as_str(), None);
         let mut controls = row_dir(dir)
             .w_full()
             .gap(px(4.0))
@@ -442,7 +451,7 @@ fn thread_card(
             ));
         }
         card = card.child(controls);
-        if panel.confirm_delete.as_ref() == Some(&root_ref) {
+        if confirms_delete(panel, entry) {
             card = card.child(div().p(px(8.0)).child(confirm_row(
                 d.delete_comment_confirm,
                 rights,
@@ -509,7 +518,7 @@ fn composer(
                         .child(context),
                 )
                 .child(chip(
-                    format!("{ROOT}.composer_cancel"),
+                    "mobile.sheet.comments.composer_cancel",
                     strings.cancel_label,
                     false,
                     accepts_input,
@@ -538,7 +547,7 @@ fn composer(
         cx,
     );
     let send = button(
-        format!("{ROOT}.send"),
+        "mobile.sheet.comments.send",
         send,
         ButtonKind::Primary,
         panel.busy || field.text.trim().is_empty(),

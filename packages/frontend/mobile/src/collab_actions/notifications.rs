@@ -12,7 +12,7 @@ use affine_client::remote::{
 use affine_client::{DirectKind, Origin, WorkspaceSyncStatus};
 use ui::Context;
 
-use super::CollabError;
+use super::{CollabError, HostTurn, wait_for_host};
 use crate::{
     MobileShellView,
     cloud_actions::HostCheckout,
@@ -60,21 +60,37 @@ impl MobileShellView {
         if matches!(action, InboxAction::List) && query.is_none() {
             return;
         }
-        let Some(mut checkout) = self.cloud_host.as_ref().and_then(HostCheckout::take) else {
-            if !matches!(action, InboxAction::List) || inbox.started {
-                let message = self.collab_error_message(&RemoteError::TransientNetwork.into());
-                self.state.discussion.inbox.message = Some(message);
-            }
+        let Some(shared) = self.cloud_host.clone() else {
             return;
         };
+        let first = HostCheckout::take(&shared);
+        // The first page of a new inbox tries again on the next frame.
+        if first.is_none() && !inbox.started {
+            return;
+        }
         let inbox = &mut self.state.discussion.inbox;
         inbox.started = true;
         inbox.busy = true;
         inbox.message = None;
         cx.spawn(async move |view, cx| {
-            let port = checkout.as_mut().and_then(|host| host.notifications_port());
+            let turn = wait_for_host(first, &shared, &view, cx, |shell| {
+                shell.inbox_accepts(&request)
+            })
+            .await;
+            let mut checkout = match turn {
+                HostTurn::Ready(checkout) => Some(checkout),
+                HostTurn::Busy => None,
+                // Another account or a sign-out started the inbox again.
+                HostTurn::Stale => return,
+            };
+            let host_held = checkout.is_none();
+            let port = checkout
+                .as_mut()
+                .and_then(|checkout| checkout.as_mut())
+                .and_then(|host| host.notifications_port());
             let scope = request.scope();
             let result = match (port, &action, query) {
+                (None, ..) if host_held => Err(RemoteError::TransientNetwork.into()),
                 (None, ..) => Err(CollabError::NotConnected),
                 (Some(port), InboxAction::List, Some(query)) => port
                     .list_notifications(scope, &query)
@@ -195,22 +211,38 @@ impl MobileShellView {
             self.schedule_inbox_refresh(cx);
             return;
         }
-        let Some(mut checkout) = self.cloud_host.as_ref().and_then(HostCheckout::take) else {
-            if user {
-                let message = self.collab_error_message(&RemoteError::TransientNetwork.into());
-                self.state.discussion.inbox.message = Some(message);
-            }
-            self.schedule_inbox_refresh(cx);
+        let Some(shared) = self.cloud_host.clone() else {
             return;
         };
+        let first = HostCheckout::take(&shared);
+        // A silent refresh waits for the next period.
+        if first.is_none() && !user {
+            self.schedule_inbox_refresh(cx);
+            return;
+        }
         self.state.discussion.inbox.busy = true;
         let query = PageQuery::new(None, NOTIFICATION_PAGE_SIZE);
         cx.spawn(async move |view, cx| {
-            let result = match checkout.as_mut().and_then(|host| host.notifications_port()) {
+            let turn = wait_for_host(first, &shared, &view, cx, |shell| {
+                shell.inbox_accepts(&request)
+            })
+            .await;
+            let mut checkout = match turn {
+                HostTurn::Ready(checkout) => Some(checkout),
+                HostTurn::Busy => None,
+                HostTurn::Stale => return,
+            };
+            let host_held = checkout.is_none();
+            let port = checkout
+                .as_mut()
+                .and_then(|checkout| checkout.as_mut())
+                .and_then(|host| host.notifications_port());
+            let result = match port {
                 Some(port) => port
                     .list_notifications(request.scope(), &query)
                     .await
                     .map_err(CollabError::from),
+                None if host_held => Err(RemoteError::TransientNetwork.into()),
                 None => Err(CollabError::NotConnected),
             };
             drop(checkout);

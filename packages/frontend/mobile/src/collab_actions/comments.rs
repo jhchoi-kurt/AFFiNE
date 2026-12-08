@@ -14,7 +14,7 @@ use playground::{CommentSelection, PlaygroundView};
 use serde_json::Value;
 use ui::Context;
 
-use super::CollabError;
+use super::{CollabError, HOST_RETRY, HostTurn, wait_for_host};
 use crate::{
     MobileShellView,
     cloud_actions::HostCheckout,
@@ -26,8 +26,6 @@ use crate::{
 
 /// How often an open `Comments` sheet reads the change feed.
 const SYNC_INTERVAL: Duration = Duration::from_secs(2);
-/// How soon the first page is read again when another request holds the host.
-const HOST_RETRY: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug)]
 pub(crate) enum CommentAction {
@@ -172,20 +170,12 @@ impl MobileShellView {
         let Some(shared) = self.cloud_host.clone() else {
             return;
         };
-        let Some(mut checkout) = HostCheckout::take(&shared) else {
-            // Another request holds the host. A read tries again, and a change reports it.
-            match action {
-                CommentAction::Sync => self.schedule_comment_read(CommentAction::Sync, cx),
-                CommentAction::List => self.schedule_comment_read(CommentAction::List, cx),
-                _ => {
-                    let error = RemoteError::TransientNetwork.into();
-                    self.state.discussion.comments.message =
-                        Some(self.collab_error_message(&error));
-                    cx.notify();
-                }
-            }
+        let first = HostCheckout::take(&shared);
+        if first.is_none() && !mutation {
+            // Another request holds the host: a read tries again later.
+            self.schedule_comment_read(action, cx);
             return;
-        };
+        }
         let comments = &mut self.state.discussion.comments;
         comments.busy = true;
         if mutation {
@@ -193,8 +183,25 @@ impl MobileShellView {
             comments.confirm_delete = None;
         }
         cx.spawn(async move |view, cx| {
-            let port = checkout.as_mut().and_then(|host| host.comments_port());
+            // A change waits for the host while its panel still shows its account and document.
+            let turn = wait_for_host(first, &shared, &view, cx, |shell| {
+                shell.comment_context_current(&request, &target)
+                    && shell.state.discussion.comments.session.accepts(&request)
+            })
+            .await;
+            let mut checkout = match turn {
+                HostTurn::Ready(checkout) => Some(checkout),
+                HostTurn::Busy => None,
+                // The panel started again and is not busy any more.
+                HostTurn::Stale => return,
+            };
+            let host_held = checkout.is_none();
+            let port = checkout
+                .as_mut()
+                .and_then(|checkout| checkout.as_mut())
+                .and_then(|host| host.comments_port());
             let result = match (port, &action) {
+                (None, _) if host_held => Some(Err(RemoteError::TransientNetwork.into())),
                 (None, _) => Some(Err(CollabError::NotConnected)),
                 (Some(port), CommentAction::Sync) => {
                     let current = request.clone();

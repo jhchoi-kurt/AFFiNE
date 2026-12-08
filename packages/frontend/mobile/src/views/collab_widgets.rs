@@ -3,8 +3,8 @@
 //! assistive activation share one path and one listener type.
 
 use ui::{
-    Context, Direction, Hsla, InteractiveElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, px,
+    Context, Direction, Hsla, InteractiveElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, px,
 };
 
 use crate::state::CollabMessage;
@@ -20,13 +20,22 @@ pub(super) enum ButtonKind {
     Danger,
 }
 
-/// Route a tap on `el` to the collaboration action of `id`.
-pub(super) fn on_collab_tap(
-    el: ui::Stateful<ui::Div>,
-    id: String,
+/// A tappable element with its snapshot, accessibility bounds probe, and tap route. The tap
+/// goes to the collaboration action of `id`. The element ID shares the text of `id`, and the
+/// snapshot ID costs nothing outside harness builds.
+pub(super) fn tappable(
+    el: ui::Div,
+    id: impl Into<SharedString>,
     accepts_input: bool,
+    a11y_bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Stateful<ui::Div> {
+    let id: SharedString = id.into();
+    let el = el
+        .id(id.clone())
+        .snapshot(ui::snap_id!("{id}"), Some("mobile.sheet.panel"))
+        .relative()
+        .child(a11y_bounds_probe(id.as_ref(), a11y_bounds.clone()));
     if !accepts_input {
         return el;
     }
@@ -36,26 +45,10 @@ pub(super) fn on_collab_tap(
     }))
 }
 
-/// A tappable element with its snapshot, accessibility bounds probe, and tap route.
-pub(super) fn tappable(
-    el: ui::Div,
-    id: String,
-    accepts_input: bool,
-    a11y_bounds: &A11yBoundsMap,
-    cx: &mut Context<MobileShellView>,
-) -> ui::Stateful<ui::Div> {
-    let el = el
-        .id(id.clone())
-        .snapshot(id.clone(), Some("mobile.sheet.panel"))
-        .relative()
-        .child(a11y_bounds_probe(id.clone(), a11y_bounds.clone()));
-    on_collab_tap(el, id, accepts_input, cx)
-}
-
 /// A 44 pt full-width button.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn button(
-    id: String,
+    id: impl Into<SharedString>,
     label: &str,
     kind: ButtonKind,
     disabled: bool,

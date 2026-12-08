@@ -8,6 +8,11 @@ mod history;
 mod members;
 mod notifications;
 
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
 use affine_client::{
     ArchivedHistoryRevert,
     remote::{
@@ -17,7 +22,7 @@ use affine_client::{
         WorkspaceMembersPort,
     },
 };
-use ui::{ClipboardItem, Context};
+use ui::{AsyncApp, ClipboardItem, Context, WeakEntity};
 
 use crate::{
     MobileShellView,
@@ -26,6 +31,49 @@ use crate::{
         CollabMessage, HostFuture, MobileCloudHost, MobileSheet, WorkspaceData, collab_error_text,
     },
 };
+
+/// How soon a user action tries again for the host that another request holds.
+pub(crate) const HOST_RETRY: Duration = Duration::from_millis(250);
+/// How many times a user action tries again before it reports a network failure (3 s).
+const HOST_RETRIES: u32 = 12;
+
+type SharedHost = Arc<Mutex<Option<Box<dyn MobileCloudHost>>>>;
+
+/// The host for a user action.
+pub(crate) enum HostTurn {
+    Ready(HostCheckout),
+    /// Another request held the host during all of the wait.
+    Busy,
+    /// The action does not apply any more: its panel, document, or account changed.
+    Stale,
+}
+
+/// Get the host for a user action. A background read (the change feed of `Comments`, the
+/// refresh of the inbox) holds the host during its network call, so a tap in that window does
+/// not fail at once. `first` is the checkout of the tap. While another request holds the
+/// host, wait `HOST_RETRY` and try again, at most `HOST_RETRIES` times. Before each try,
+/// `current` tells whether the action still applies; when it does not, stop at once.
+pub(crate) async fn wait_for_host(
+    first: Option<HostCheckout>,
+    shared: &SharedHost,
+    view: &WeakEntity<MobileShellView>,
+    cx: &mut AsyncApp,
+    mut current: impl FnMut(&mut MobileShellView) -> bool,
+) -> HostTurn {
+    if let Some(checkout) = first {
+        return HostTurn::Ready(checkout);
+    }
+    for _ in 0..HOST_RETRIES {
+        cx.background_executor().timer(HOST_RETRY).await;
+        if !view.update(cx, |shell, _| current(shell)).unwrap_or(false) {
+            return HostTurn::Stale;
+        }
+        if let Some(checkout) = HostCheckout::take(shared) {
+            return HostTurn::Ready(checkout);
+        }
+    }
+    HostTurn::Busy
+}
 
 pub(crate) enum CollabError {
     NotConnected,
@@ -129,7 +177,8 @@ impl DocHistoryPort for HostHistoryPort<'_> {
 
 impl MobileShellView {
     /// Run `request` on the cloud host and give its answer to `apply` while the request is
-    /// current. A tap during another collaboration request does nothing.
+    /// current. A tap during another collaboration request does nothing. A request waits for
+    /// the host that a background read holds (`wait_for_host`).
     pub(crate) fn spawn_collab(
         &mut self,
         request: CollabRequest,
@@ -162,25 +211,36 @@ impl MobileShellView {
         let Some(generation) = self.state.collab.begin() else {
             return;
         };
-        let Some(mut checkout) = HostCheckout::take(&shared) else {
-            self.state.collab.finish(generation);
-            commit(
-                self,
-                Err(CollabError::Remote(RemoteError::TransientNetwork)),
-                true,
-                cx,
-            );
-            return;
-        };
+        let first = HostCheckout::take(&shared);
         cx.spawn(async move |view, cx| {
-            let result = match checkout.as_mut() {
-                Some(host) => request(host).await,
-                None => Err(CollabError::NotConnected),
+            let mut generation = generation;
+            let turn = wait_for_host(first, &shared, &view, cx, |shell| {
+                // A closed or replaced panel ends the request before it starts. Else the
+                // request continues under a new generation, so the panel stays busy.
+                let collab = &mut shell.state.collab;
+                if !collab.finish(generation) {
+                    return false;
+                }
+                let Some(next) = collab.begin() else {
+                    return false;
+                };
+                generation = next;
+                true
+            })
+            .await;
+            let result = match turn {
+                HostTurn::Ready(mut checkout) => Some(match checkout.as_mut() {
+                    Some(host) => request(host).await,
+                    None => Err(CollabError::NotConnected),
+                }),
+                HostTurn::Busy => Some(Err(RemoteError::TransientNetwork.into())),
+                HostTurn::Stale => None,
             };
-            drop(checkout);
             let _ = view.update(cx, |shell, cx| {
                 let current = shell.state.collab.finish(generation);
-                commit(shell, result, current, cx);
+                if let Some(result) = result {
+                    commit(shell, result, current, cx);
+                }
                 shell.resume_collab_sheet(cx);
                 cx.notify();
             });
@@ -445,6 +505,408 @@ impl MobileShellView {
                 self.perform_notifications_a11y_action(id, cx)
             }
             _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{future::ready, rc::Rc};
+
+    use affine_client::{
+        Scope, WorkspaceSyncStatus,
+        remote::{
+            Comment, CommentAuthor, CommentChangePage, CommentDocMode, CommentEntry, CommentTarget,
+            CommentsPort, CreateCommentInput, CreateReplyInput, Notification, NotificationKind,
+            NotificationLevel, NotificationTarget, NotificationsPort, Page, PageQuery,
+            RemoteFuture, Reply, comment_body,
+        },
+    };
+    use affine_store::{AccountScope, CanonicalOrigin};
+    use serde_json::Value;
+    use ui::{
+        AppContext, Application, ApplicationHandle, HeadlessPlatform, WindowHandle, WindowOptions,
+    };
+    use ui_tokens::ThemeMode;
+
+    use super::{comments::CommentAction, notifications::InboxAction, *};
+    use crate::{
+        MobileDocRecord, MobileLocale, WorkspaceSummary, seed_showcase_state, state::DocMode,
+    };
+
+    const DOC: &str = "doc-plan";
+    const OTHER_DOC: &str = "doc-notes";
+
+    /// An in-memory server that records the changes it receives.
+    #[derive(Clone, Default)]
+    struct Server(Arc<Mutex<Vec<String>>>);
+
+    impl Server {
+        fn calls(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+
+        fn change(&self, call: String) -> RemoteFuture<'_, bool> {
+            self.0.lock().unwrap().push(call);
+            Box::pin(ready(Ok(true)))
+        }
+    }
+
+    fn page<T>(items: Vec<T>) -> Page<T> {
+        Page {
+            items,
+            start_cursor: Some("start".into()),
+            end_cursor: None,
+            has_next_page: false,
+            total_count: 0,
+        }
+    }
+
+    fn comment(id: &str) -> Comment {
+        Comment {
+            entry: CommentEntry {
+                id: id.into(),
+                author: Some(CommentAuthor {
+                    id: "alice".into(),
+                    name: "Alice".into(),
+                    avatar_url: None,
+                }),
+                content: comment_body("Plan", None, CommentDocMode::Page),
+                created_at_ms: 1_796_640_000_000,
+                updated_at_ms: 1_796_640_000_000,
+            },
+            resolved: false,
+            replies: Vec::new(),
+        }
+    }
+
+    impl CommentsPort for Server {
+        fn list_comments<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a CommentTarget,
+            _: &'a PageQuery,
+        ) -> RemoteFuture<'a, Page<Comment>> {
+            Box::pin(ready(Ok(page(vec![comment("c-1")]))))
+        }
+
+        fn list_comment_changes<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a CommentTarget,
+            query: &'a PageQuery,
+        ) -> RemoteFuture<'a, CommentChangePage> {
+            let mut changes = page(Vec::new());
+            changes.end_cursor = query.after().map(str::to_owned);
+            Box::pin(ready(Ok(CommentChangePage::Changes(changes))))
+        }
+
+        fn create_comment<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a CreateCommentInput,
+        ) -> RemoteFuture<'a, Comment> {
+            self.0.lock().unwrap().push("comment".into());
+            Box::pin(ready(Ok(comment("c-2"))))
+        }
+
+        fn update_comment<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            id: &'a str,
+            _: &'a Value,
+        ) -> RemoteFuture<'a, bool> {
+            self.change(format!("edit {id}"))
+        }
+
+        fn delete_comment<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            id: &'a str,
+        ) -> RemoteFuture<'a, bool> {
+            self.change(format!("delete {id}"))
+        }
+
+        fn resolve_comment<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            id: &'a str,
+            resolved: bool,
+        ) -> RemoteFuture<'a, bool> {
+            self.change(format!("resolve {id} {resolved}"))
+        }
+
+        fn create_reply<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            input: &'a CreateReplyInput,
+        ) -> RemoteFuture<'a, Reply> {
+            self.0.lock().unwrap().push("reply".into());
+            Box::pin(ready(Ok(Reply {
+                entry: comment("r-1").entry,
+                comment_id: input.comment_id.clone(),
+            })))
+        }
+
+        fn update_reply<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            id: &'a str,
+            _: &'a Value,
+        ) -> RemoteFuture<'a, bool> {
+            self.change(format!("edit reply {id}"))
+        }
+
+        fn delete_reply<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            id: &'a str,
+        ) -> RemoteFuture<'a, bool> {
+            self.change(format!("delete reply {id}"))
+        }
+    }
+
+    impl NotificationsPort for Server {
+        fn list_notifications<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            _: &'a PageQuery,
+        ) -> RemoteFuture<'a, Page<Notification>> {
+            let unread = Notification {
+                id: "n-1".into(),
+                kind: NotificationKind::CommentMention,
+                level: NotificationLevel::Default,
+                read: false,
+                created_at_ms: 1_796_640_000_000,
+                updated_at_ms: 1_796_640_000_000,
+                target: NotificationTarget::default(),
+            };
+            Box::pin(ready(Ok(page(vec![unread]))))
+        }
+
+        fn read_notification<'a>(
+            &'a mut self,
+            _: &'a AccountScope,
+            id: &'a str,
+        ) -> RemoteFuture<'a, bool> {
+            self.change(format!("read {id}"))
+        }
+
+        fn read_all_notifications<'a>(&'a mut self, _: &'a AccountScope) -> RemoteFuture<'a, bool> {
+            self.change("read all".into())
+        }
+    }
+
+    impl MobileCloudHost for Server {
+        fn comments_port(&mut self) -> Option<&mut dyn CommentsPort> {
+            Some(self)
+        }
+
+        fn notifications_port(&mut self) -> Option<&mut dyn NotificationsPort> {
+            Some(self)
+        }
+    }
+
+    fn scope() -> AccountScope {
+        AccountScope {
+            origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+            user_id: "alice".into(),
+        }
+    }
+
+    fn doc(id: &str) -> MobileDocRecord {
+        MobileDocRecord {
+            id: id.into(),
+            title: id.into(),
+            body_preview: String::new(),
+            tags: Vec::new(),
+            updated_at_ms: 1_764_310_000_000,
+            is_favorite: false,
+            trashed: false,
+            journal_date: None,
+            primary_mode: DocMode::Page,
+            clock: 1,
+            outgoing_edges: Vec::new(),
+            blocks: Vec::new(),
+        }
+    }
+
+    /// The showcase with Alice signed in and her cloud workspace with two documents.
+    fn cloud_state() -> crate::MobileAppState {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-12-08");
+        let scope = scope();
+        state.register_signed_in_account(scope.clone(), "alice@example.com", "Cloud", 0.0);
+        state.close_sheet(0.0);
+        let mut ws = WorkspaceData::empty(
+            Scope::new("alice", scope.origin.as_str(), "ws-team"),
+            WorkspaceSummary {
+                id: "ws-team".into(),
+                name: "Team Space".into(),
+                doc_count: 2,
+                is_cloud: true,
+            },
+            MobileLocale::En,
+        );
+        ws.sync_status = WorkspaceSyncStatus::Synced;
+        ws.docs_mut().extend([doc(DOC), doc(OTHER_DOC)]);
+        state.workspace_store.push(ws);
+        let idx = state.workspace_store.len() - 1;
+        state.select_workspace(idx, 0.0);
+        state.settle_animations(1_000.0);
+        state
+    }
+
+    struct Shell {
+        platform: Rc<HeadlessPlatform>,
+        app: ApplicationHandle,
+        view: WindowHandle<MobileShellView>,
+    }
+
+    impl Shell {
+        fn new(server: Server) -> Self {
+            let platform = HeadlessPlatform::new(390, 844, 1.0);
+            let window = Rc::new(std::cell::Cell::new(None));
+            let out = window.clone();
+            let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
+                crate::register_mobile_fonts(cx).unwrap();
+                let handle = cx
+                    .open_window(WindowOptions::default(), |_, cx| {
+                        cx.new(|cx| {
+                            let mut view = MobileShellView::new(cloud_state(), cx);
+                            view.set_cloud_host(Box::new(server));
+                            view
+                        })
+                    })
+                    .unwrap();
+                out.set(Some(handle));
+            });
+            let view = window.take().unwrap();
+            Self {
+                platform,
+                app,
+                view,
+            }
+        }
+
+        fn update<R>(
+            &self,
+            f: impl FnOnce(&mut MobileShellView, &mut Context<MobileShellView>) -> R,
+        ) -> R {
+            let out = self
+                .app
+                .update(|cx| self.view.update(cx, |view, _, cx| f(view, cx)))
+                .unwrap();
+            self.platform.run_until_parked();
+            out
+        }
+
+        fn advance(&self, by: Duration) {
+            self.platform.advance_clock(by);
+            self.platform.run_until_parked();
+        }
+    }
+
+    /// What happens to the host after a user action starts while another request holds it.
+    #[derive(Clone, Copy, Debug)]
+    enum Then {
+        /// The other request ends: the action runs.
+        Released,
+        /// The panel or the account changes, and then the other request ends.
+        Stale,
+        /// The other request holds the host during all of the wait.
+        Held,
+    }
+
+    #[test]
+    fn user_actions_wait_for_the_host_that_a_background_read_holds() {
+        let inbox = |action: &str| action == "read all";
+        for (action, call) in [
+            ("submit", "comment"),
+            ("resolve", "resolve c-1 true"),
+            ("delete", "delete c-1"),
+            ("read all", "read all"),
+        ] {
+            for then in [Then::Released, Then::Stale, Then::Held] {
+                let case = format!("{action} {then:?}");
+                let server = Server::default();
+                let shell = Shell::new(server.clone());
+                // The first inbox page holds the host while `Comments` reads its first page,
+                // which tries again after `HOST_RETRY`.
+                shell.update(|view, cx| {
+                    view.sync_discussion(cx);
+                    view.open_comments_action(DOC, None, cx);
+                });
+                shell.advance(HOST_RETRY);
+                let busy = |view: &MobileShellView| match inbox(action) {
+                    true => view.state.discussion.inbox.busy,
+                    false => view.state.discussion.comments.busy,
+                };
+                let error = |view: &MobileShellView| {
+                    let discussion = &view.state.discussion;
+                    match inbox(action) {
+                        true => discussion.inbox.message.as_ref(),
+                        false => discussion.comments.message.as_ref(),
+                    }
+                    .is_some_and(|message| message.error)
+                };
+                assert!(
+                    shell.update(|view, _| view.state.discussion.comments.loaded
+                        && view.state.discussion.inbox.loaded),
+                    "{case}"
+                );
+
+                // A background read holds the host when the user acts.
+                let held = shell.update(|view, cx| {
+                    let held = view.cloud_host.as_ref().and_then(HostCheckout::take);
+                    match action {
+                        "submit" => {
+                            view.state.discussion.comment_field.set("Ship it");
+                            view.run_comment_action(CommentAction::Submit, cx);
+                        }
+                        "resolve" => {
+                            view.run_comment_action(CommentAction::Resolve("c-1".into(), true), cx)
+                        }
+                        "delete" => {
+                            view.run_comment_action(CommentAction::Delete(("c-1".into(), None)), cx)
+                        }
+                        _ => view.run_inbox_action(InboxAction::ReadAll, cx),
+                    }
+                    held
+                });
+                assert!(held.is_some(), "{case}");
+                shell.advance(HOST_RETRY);
+                assert!(shell.update(|view, _| busy(view)), "{case}");
+                assert!(server.calls().is_empty(), "{case}");
+
+                match then {
+                    Then::Released => {
+                        drop(held);
+                        shell.advance(HOST_RETRY);
+                        assert_eq!(server.calls(), [call], "{case}");
+                        assert!(!shell.update(|view, _| busy(view) || error(view)), "{case}");
+                    }
+                    Then::Stale => {
+                        shell.update(|view, _| match inbox(action) {
+                            true => view.state.cloud.active_account = None,
+                            false => {
+                                view.state.open_comments_sheet(OTHER_DOC, None, 0.0);
+                            }
+                        });
+                        drop(held);
+                        shell.advance(HOST_RETRY * HOST_RETRIES);
+                        assert!(server.calls().is_empty(), "{case}");
+                        assert!(!shell.update(|view, _| error(view)), "{case}");
+                    }
+                    Then::Held => {
+                        shell.advance(HOST_RETRY * (HOST_RETRIES - 2));
+                        assert!(shell.update(|view, _| busy(view)), "{case}");
+                        shell.advance(HOST_RETRY);
+                        assert!(server.calls().is_empty(), "{case}");
+                        assert!(shell.update(|view, _| !busy(view) && error(view)), "{case}");
+                        drop(held);
+                    }
+                }
+            }
         }
     }
 }

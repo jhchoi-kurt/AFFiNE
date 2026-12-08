@@ -45,7 +45,7 @@ pub(super) fn render_notifications_content(
             )
             .child(
                 button(
-                    format!("{ROOT}.read_all"),
+                    "mobile.sheet.notifications.read_all",
                     d.mark_all_read,
                     ButtonKind::Secondary,
                     inbox.busy || (unread == 0 && !inbox.may_have_more_unread()),
@@ -60,7 +60,7 @@ pub(super) fn render_notifications_content(
     );
     if let Some(message) = &inbox.message {
         body = body.child(message_line(
-            &format!("{ROOT}.message"),
+            "mobile.sheet.notifications.message",
             message,
             palette,
             dir,
@@ -92,7 +92,7 @@ pub(super) fn render_notifications_content(
     }
     if inbox.has_more() || (inbox.message.is_some() && !inbox.loaded) {
         body = body.child(button(
-            format!("{ROOT}.load_more"),
+            "mobile.sheet.notifications.load_more",
             strings.collab.load_more,
             ButtonKind::Secondary,
             inbox.busy,
