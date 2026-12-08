@@ -1048,7 +1048,11 @@ void test('the desktop search reads the replica store of each shell workspace an
 void test('a cloud replica tells the search its shell workspace ID and store', async () => {
   const calls = [];
   const search = {
-    openReplica: (...args) => calls.push(['open', ...args]),
+    openReplica: (shellId, workspaceId, dbName, hooks) => {
+      assert.equal(typeof hooks?.flush, 'function');
+      assert.equal(typeof hooks?.committedWrites, 'function');
+      calls.push(['open', shellId, workspaceId, dbName]);
+    },
     closeReplica: (...args) => calls.push(['close', ...args]),
     forgetStore: async dbName => calls.push(['forget', dbName]),
   };

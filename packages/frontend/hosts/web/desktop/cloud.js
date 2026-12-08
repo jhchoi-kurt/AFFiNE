@@ -17,7 +17,15 @@ import {
  * @param {LockManager | undefined} locks
  * @param {() => Promise<void>} flush
  * @param {{
- *   openReplica: (shellId: string, workspaceId: string, dbName: string) => void,
+ *   openReplica: (
+ *     shellId: string,
+ *     workspaceId: string,
+ *     dbName: string,
+ *     replicaStore?: {
+ *       flush?: () => Promise<boolean | void>,
+ *       committedWrites?: () => number,
+ *     }
+ *   ) => void,
  *   closeReplica: (shellId: string, dbName: string) => void,
  *   forgetStore: (dbName: string) => Promise<void>,
  * }} [search] The block search, which reads the replica store of a workspace.
@@ -117,16 +125,26 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
       }
       const dbName = formatIdbName(options);
       const lease = createReplicatorLease({ dbName, locks });
-      search?.openReplica(shellId, id, dbName);
       let socket;
       let generation = 0;
       let events = [];
       let closed = false;
       let writing = false;
       let replay = false;
+      let committedWrites = 0;
       const writes = [];
+      /** @type {Array<() => void>} */
+      const flushWaiters = [];
+      const settleFlush = () => {
+        if (writing && !closed) return;
+        const waiters = flushWaiters.splice(0);
+        for (const resolve of waiters) resolve();
+      };
       const advanceWrites = () => {
-        if (closed || writing || !writes.length) return;
+        if (closed || writing || !writes.length) {
+          settleFlush();
+          return;
+        }
         let commit;
         try {
           commit = replay
@@ -134,13 +152,18 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
             : storage.writeDocOpsNow(writes[0]);
         } catch (error) {
           storageError = error;
+          settleFlush();
           return;
         }
-        if (!commit) return;
+        if (!commit) {
+          settleFlush();
+          return;
+        }
         writing = true;
         void commit.then(
           () => {
             writes.shift();
+            committedWrites += 1;
             storageError = undefined;
             writing = false;
             replay = false;
@@ -150,9 +173,21 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
             storageError = error;
             writing = false;
             replay = error?.name === 'QuotaExceededError';
+            settleFlush();
           }
         );
       };
+      const flushWrites = () => {
+        advanceWrites();
+        if (closed || !writing) return Promise.resolve();
+        return new Promise(resolve => {
+          flushWaiters.push(resolve);
+        });
+      };
+      search?.openReplica(shellId, id, dbName, {
+        flush: flushWrites,
+        committedWrites: () => committedWrites,
+      });
       const disconnect = () => {
         generation++;
         events.length = 0;
@@ -162,6 +197,7 @@ export function createDesktopCloud(env, origin, locks, flush, search) {
       };
       const close = () => {
         closed = true;
+        settleFlush();
         disconnect();
         lease.release();
         storage.close();

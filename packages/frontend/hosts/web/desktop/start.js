@@ -118,6 +118,8 @@ export async function openDesktopStore(workspaceIds, env = globalThis, search) {
    */
   /** @type {Map<string, WorkspaceSlot>} */
   const slots = new Map();
+  /** @type {Map<string, Promise<void>>} */
+  const pendingDeletes = new Map();
   /** @param {WorkspaceSlot} slot */
   const isCurrent = slot => !slot.deleted && slots.get(slot.id) === slot;
 
@@ -156,28 +158,34 @@ export async function openDesktopStore(workspaceIds, env = globalThis, search) {
 
   /** @param {WorkspaceSlot} slot */
   const openSlot = slot => {
+    const priorDelete = pendingDeletes.get(slot.id);
     /** @type {Promise<void>} */
     const opening = new Promise((resolve, reject) => {
       slot.cancelOpen = resolve;
-      void slot.storage.open().then(
-        () => {
-          if (isCurrent(slot)) {
-            slot.opening = null;
-            slot.cancelOpen = undefined;
-            resolve();
-          } else {
-            slot.storage.close();
+      const begin = () => {
+        if (!isCurrent(slot)) return;
+        void slot.storage.open().then(
+          () => {
+            if (isCurrent(slot)) {
+              slot.opening = null;
+              slot.cancelOpen = undefined;
+              resolve();
+            } else {
+              slot.storage.close();
+            }
+          },
+          error => {
+            if (isCurrent(slot)) {
+              slots.delete(slot.id);
+              slot.cancelOpen = undefined;
+              slot.storage.close();
+              reject(error);
+            }
           }
-        },
-        error => {
-          if (isCurrent(slot)) {
-            slots.delete(slot.id);
-            slot.cancelOpen = undefined;
-            slot.storage.close();
-            reject(error);
-          }
-        }
-      );
+        );
+      };
+      if (priorDelete) void priorDelete.then(begin);
+      else begin();
     });
     slot.opening = opening;
     return opening;
@@ -504,18 +512,43 @@ export async function openDesktopStore(workspaceIds, env = globalThis, search) {
         // Ignore unavailable localStorage when clearing deleted workspace state.
       }
       const dbName = localStoreName(workspaceId);
-      try {
-        // IndexedDB queues the next open for this name after this request.
-        indexedDB.deleteDatabase?.(dbName);
-      } catch {
-        // Ignore IDB implementations without deleteDatabase.
+      const deleteDb = () => {
+        try {
+          // IndexedDB queues the next open for this name after this request.
+          indexedDB.deleteDatabase?.(dbName);
+        } catch {
+          // Ignore IDB implementations without deleteDatabase.
+        }
+      };
+      if (typeof search?.forgetStore !== 'function') {
+        deleteDb();
+        return;
       }
-      void search?.forgetStore(dbName).catch(error => {
+      const warnForget = error => {
         console.warn(
           'AFFiNE Desktop kept the search index of a workspace',
           error
         );
-      });
+      };
+      let forget;
+      try {
+        forget = Promise.resolve(search.forgetStore(dbName)).catch(warnForget);
+      } catch (error) {
+        warnForget(error);
+        deleteDb();
+        return;
+      }
+      const previous = pendingDeletes.get(workspaceId);
+      const pending = (previous ? previous.then(() => forget) : forget).finally(
+        () => {
+          deleteDb();
+          if (pendingDeletes.get(workspaceId) === pending) {
+            pendingDeletes.delete(workspaceId);
+          }
+        }
+      );
+      pendingDeletes.set(workspaceId, pending);
+      void pending;
     },
     putBlob(workspaceId, blobId, bytes) {
       queueBlob(workspaceId, { blobKey: blobId, data: bytes });
@@ -671,13 +704,14 @@ function localStoreName(workspaceId) {
  * (`cloud_shell_workspace_id` in `affine-desktop`).
  */
 const CLOUD_SHELL_ID_PREFIX = 'cloud-';
+/** IndexedDB database holding persisted block search snapshots (`search-client.js`). */
+const SEARCH_CACHE_DB = 'affine-search-cache';
 
 /**
  * The block search of the desktop. It imports `search-client.js` at the
- * first search or store deletion, so a page that never searches requests
- * nothing for it. A local workspace searches its local store, and a cloud
- * workspace the replica store that `cloud.js` opened for its shell
- * workspace ID.
+ * first search, so a page that never searches requests nothing for it. A
+ * local workspace searches its local store, and a cloud workspace the
+ * replica store that `cloud.js` opened for its shell workspace ID.
  *
  * @param {{ Worker?: typeof Worker, indexedDB?: IDBFactory, location?: { href: string } }} env
  * @param {{ script?: string, wasm?: string }} [assets] `workers.search` of the
@@ -688,36 +722,64 @@ const CLOUD_SHELL_ID_PREFIX = 'cloud-';
 export function createDesktopSearch(env, assets, localStore = () => null) {
   /** @type {Promise<ReturnType<import('./search-client.js').createSearchClient>> | undefined} */
   let client;
+  /** @type {ReturnType<import('./search-client.js').createSearchClient> | undefined} */
+  let loaded;
   const load = () =>
     (client ??= import('./search-client.js').then(
-      ({ createSearchClient }) => createSearchClient(env, assets),
+      ({ createSearchClient }) => {
+        loaded = createSearchClient(env, assets);
+        return loaded;
+      },
       error => {
         client = undefined;
+        loaded = undefined;
         throw error;
       }
     ));
   /**
    * The cloud replica store of each shell workspace ID, with the workspace ID
-   * that the store holds.
+   * that the store holds and an optional pre-search flush hook.
    *
-   * @type {Map<string, { dbName: string, workspaceId: string }>}
+   * @typedef {{
+   *   dbName: string,
+   *   workspaceId: string,
+   *   flush?: () => Promise<boolean | void>,
+   *   committedWrites?: () => number,
+   * }} ReplicaEntry
+   * @type {Map<string, ReplicaEntry>}
    */
   const replicas = new Map();
-  /** The committed local writes at the last search of each local store. */
+  /** The committed writes at the last search of each store. */
   /** @type {Map<string, number>} */
   const searchedWrites = new Map();
   /**
    * @param {string} dbName
    * @param {string} workspaceId
    * @param {string} query
+   * @param {{ flush?: () => Promise<boolean | void>, committedWrites?: () => number } | null} store
+   * @param {boolean} trackMissingWrites
+   * @param {() => boolean} [isCurrent]
    */
-  const searchLocal = async (dbName, workspaceId, query) => {
-    const store = localStore();
-    await store?.flush().catch(() => {});
-    const writes = store?.committedWrites() ?? 0;
-    const changed = searchedWrites.get(dbName) !== writes;
-    searchedWrites.set(dbName, writes);
+  const searchStore = async (
+    dbName,
+    workspaceId,
+    query,
+    store,
+    trackMissingWrites,
+    isCurrent
+  ) => {
+    const flushed = await store?.flush?.().catch(() => false);
+    if (isCurrent && !isCurrent()) return null;
+    let changed = false;
+    if (typeof store?.committedWrites === 'function' || trackMissingWrites) {
+      const writes = store?.committedWrites?.() ?? 0;
+      changed = searchedWrites.get(dbName) !== writes;
+      searchedWrites.set(dbName, writes);
+    } else if (store?.flush) {
+      changed = flushed === undefined ? true : Boolean(flushed);
+    }
     const search = await load();
+    if (isCurrent && !isCurrent()) return null;
     return search.searchBlocks(dbName, workspaceId, query, changed);
   };
   return {
@@ -733,16 +795,24 @@ export function createDesktopSearch(env, assets, localStore = () => null) {
       const replica = replicas.get(shellId);
       try {
         if (replica) {
-          const search = await load();
-          return await search.searchBlocks(
+          return await searchStore(
             replica.dbName,
             replica.workspaceId,
-            query
+            query,
+            replica,
+            false,
+            () => replicas.get(shellId) === replica
           );
         }
         // A cloud workspace without an open replica has no local store.
         if (shellId.startsWith(CLOUD_SHELL_ID_PREFIX)) return null;
-        return await searchLocal(localStoreName(shellId), shellId, query);
+        return await searchStore(
+          localStoreName(shellId),
+          shellId,
+          query,
+          localStore(),
+          true
+        );
       } catch {
         return null;
       }
@@ -754,23 +824,64 @@ export function createDesktopSearch(env, assets, localStore = () => null) {
      * @param {string} shellId
      * @param {string} workspaceId
      * @param {string} dbName
+     * @param {(() => Promise<boolean | void>) | { flush?: () => Promise<boolean | void>, committedWrites?: () => number }} [replicaStore]
      */
-    openReplica(shellId, workspaceId, dbName) {
-      replicas.set(shellId, { dbName, workspaceId });
+    openReplica(shellId, workspaceId, dbName, replicaStore) {
+      const hooks =
+        typeof replicaStore === 'function'
+          ? { flush: replicaStore }
+          : replicaStore;
+      replicas.set(shellId, {
+        dbName,
+        workspaceId,
+        flush: hooks?.flush,
+        committedWrites: hooks?.committedWrites,
+      });
     },
     /**
      * @param {string} shellId
      * @param {string} dbName
      */
     closeReplica(shellId, dbName) {
-      if (replicas.get(shellId)?.dbName === dbName) replicas.delete(shellId);
+      if (replicas.get(shellId)?.dbName !== dbName) return;
+      replicas.delete(shellId);
+      if (![...replicas.values()].some(replica => replica.dbName === dbName)) {
+        searchedWrites.delete(dbName);
+        if (loaded) {
+          loaded.releaseStore(dbName);
+        } else if (client) {
+          void client.then(
+            search => search.releaseStore(dbName),
+            () => {}
+          );
+        }
+      }
     },
     /**
      * Drops the search index of store `dbName` before the store is deleted.
      *
      * @param {string} dbName
      */
-    forgetStore: dbName => load().then(search => search.forgetStore(dbName)),
+    async forgetStore(dbName) {
+      searchedWrites.delete(dbName);
+      if (loaded) {
+        await loaded.forgetStore(dbName);
+        return;
+      }
+      if (client) {
+        const search = await client;
+        await search.forgetStore(dbName);
+        return;
+      }
+      const indexedDB = env?.indexedDB;
+      if (!indexedDB) return;
+      if (typeof indexedDB.databases === 'function') {
+        const names = await indexedDB.databases();
+        if (!names?.some(db => db?.name === SEARCH_CACHE_DB)) return;
+      }
+      const search = await load();
+      await search.forgetStore(dbName);
+    },
   };
 }
 

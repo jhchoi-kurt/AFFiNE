@@ -6,9 +6,16 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { deflateSync } from 'node:zlib';
 
+import { createDesktopCloud } from '../desktop/cloud.js';
 import { installDesktopExternalDrop } from '../desktop/external-drop.js';
 import {
+  openSearchCache,
+  SEARCH_CACHE_DB,
+  SEARCH_CACHE_STORE,
+} from '../desktop/search-client.js';
+import {
   clearDesktopSplit,
+  createDesktopSearch,
   DESKTOP_START_LOCK,
   flushDesktopOnHide,
   openDesktopStore,
@@ -17,6 +24,7 @@ import {
 import { verifyZeroThirdPartyJs } from '../scripts/verify-zero-third-party-js.mjs';
 import {
   createIdbWorkspaceStorage,
+  formatIdbName,
   openWorkspaceIdb,
 } from '../src/idb-storage.js';
 import { createBroadcastBus, createMemoryIdbFactory } from './memory-idb.mjs';
@@ -2664,4 +2672,438 @@ void test('Escape keeps an external drag canceled across child transitions until
     assert.deepEqual(shield, [true, false, true]);
     emit('dragend');
   }
+});
+
+void test('deleteWorkspace waits for search forgetStore to settle before deleting IndexedDB and reopening the same workspace', async t => {
+  for (const outcome of ['resolve', 'reject']) {
+    await t.test(outcome, async t => {
+      const warnings = t.mock.method(console, 'warn', () => {});
+      let memory = createMemoryIdbFactory();
+      const events = [];
+      const indexedDB = {
+        open(name, version) {
+          events.push(['open', name]);
+          return memory.open(name, version);
+        },
+        deleteDatabase(name) {
+          events.push(['delete', name]);
+          memory = createMemoryIdbFactory();
+        },
+      };
+      const pendingForget = Promise.withResolvers();
+      const store = await openDesktopStore(
+        ['ws'],
+        { indexedDB },
+        {
+          forgetStore(dbName) {
+            events.push(['forget', dbName]);
+            return pendingForget.promise;
+          },
+        }
+      );
+      events.length = 0;
+
+      store.deleteWorkspace('ws');
+      store.registerWorkspace('ws');
+      store.pushUpdate('ws', 'page', Uint8Array.of(9));
+      const flushed = store.flush();
+      assert.deepEqual(events, [['forget', 'local:workspace:ws']]);
+
+      if (outcome === 'resolve') pendingForget.resolve();
+      else pendingForget.reject(new Error('forget failed'));
+      await flushed;
+
+      assert.deepEqual(events, [
+        ['forget', 'local:workspace:ws'],
+        ['delete', 'local:workspace:ws'],
+        ['open', 'local:workspace:ws'],
+      ]);
+      assert.equal(warnings.mock.callCount(), outcome === 'reject' ? 1 : 0);
+
+      const reopened = await openDesktopStore(['ws'], { indexedDB });
+      assert.deepEqual(reopened.docFrames('ws', 'page'), [Uint8Array.of(9)]);
+    });
+  }
+});
+
+void test('closeReplica and forgetStore never load the search client before a search and forward releaseStore and forgetStore after startup', async () => {
+  const created = [];
+  class FakeWorker {
+    constructor(url, options) {
+      this.url = url;
+      this.options = options;
+      this.messages = [];
+      created.push(this);
+    }
+    postMessage(message) {
+      this.messages.push(message);
+      if (message.type === 'search') {
+        queueMicrotask(() =>
+          this.onmessage({ data: { type: 'hits', id: message.id, hits: [] } })
+        );
+      } else if (message.type === 'forget') {
+        queueMicrotask(() =>
+          this.onmessage({ data: { type: 'forgotten', id: message.id } })
+        );
+      }
+    }
+    terminate() {}
+  }
+
+  let locationReads = 0;
+  const search = createDesktopSearch({
+    Worker: FakeWorker,
+    indexedDB: createMemoryIdbFactory(),
+    get location() {
+      locationReads += 1;
+      return { href: 'https://app.example/desktop/' };
+    },
+  });
+  const replicaA = 'affine-cloud@https%3A%2F%2Fapp.example|a:workspace:ws';
+  const replicaB = 'affine-cloud@https%3A%2F%2Fapp.example|b:workspace:ws';
+
+  search.openReplica('cloud-a', 'ws', replicaA);
+  search.closeReplica('cloud-a', replicaA);
+  await search.forgetStore(replicaA);
+  assert.equal(locationReads, 0);
+  assert.equal(created.length, 0);
+
+  search.openReplica('cloud-a', 'ws', replicaA);
+  search.openReplica('cloud-b', 'ws', replicaB);
+  assert.deepEqual(await search.searchBlocks('cloud-a', 'alpha'), []);
+  assert.equal(locationReads, 1);
+  assert.equal(created.length, 1);
+
+  const countBeforeMismatch = created[0].messages.length;
+  search.closeReplica('cloud-a', replicaB);
+  assert.equal(created[0].messages.length, countBeforeMismatch);
+
+  search.closeReplica('cloud-a', replicaA);
+  assert.deepEqual(created[0].messages.at(-1), {
+    type: 'release',
+    dbName: replicaA,
+  });
+
+  await search.forgetStore(replicaB);
+  assert.deepEqual(created[0].messages.at(-1), {
+    type: 'forget',
+    id: created[0].messages.at(-1).id,
+    dbName: replicaB,
+  });
+});
+
+void test('forgetStore deletes persisted search cache snapshots across reloads without starting a worker', async t => {
+  for (const hasDatabasesApi of [true, false]) {
+    await t.test(`databases=${hasDatabasesApi}`, async () => {
+      const memory = createMemoryIdbFactory();
+      const targetDb = 'local:workspace:deleted-ws';
+      const keptDb = 'local:workspace:kept-ws';
+      const cache = await openSearchCache(memory);
+      const tx = cache.transaction(SEARCH_CACHE_STORE, 'readwrite');
+      tx.objectStore(SEARCH_CACHE_STORE).put({
+        key: targetDb,
+        bytes: Uint8Array.of(1, 2, 3),
+      });
+      tx.objectStore(SEARCH_CACHE_STORE).put({
+        key: keptDb,
+        bytes: Uint8Array.of(4, 5, 6),
+      });
+      tx.commit();
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+      });
+      cache.close();
+
+      let workerCalls = 0;
+      class FakeWorker {
+        constructor() {
+          workerCalls += 1;
+        }
+      }
+      let locationReads = 0;
+      const indexedDB = hasDatabasesApi
+        ? memory
+        : { open: (...args) => memory.open(...args) };
+      const search = createDesktopSearch({
+        Worker: FakeWorker,
+        indexedDB,
+        get location() {
+          locationReads += 1;
+          return { href: 'https://app.example/desktop/' };
+        },
+      });
+
+      // Closing a replica before any search must not load the client or touch the cache.
+      search.openReplica('cloud-a', 'ws', keptDb);
+      search.closeReplica('cloud-a', keptDb);
+      assert.equal(locationReads, 0);
+      assert.equal(workerCalls, 0);
+
+      // Forgetting a store with an existing cache deletes only its snapshot with 0 Worker starts.
+      await search.forgetStore(targetDb);
+      assert.equal(workerCalls, 0);
+
+      const records = memory
+        .getMeta(SEARCH_CACHE_DB)
+        .stores.get(SEARCH_CACHE_STORE).records;
+      const keys = [...records.values()].map(({ key }) => key);
+      assert.deepEqual(keys, [keptDb]);
+    });
+  }
+});
+
+void test('cloud replica searchBlocks flushes pending writes before searching and aborts if closed during flush', async () => {
+  const created = [];
+  const events = [];
+  class FakeWorker {
+    constructor() {
+      this.messages = [];
+      created.push(this);
+    }
+    postMessage(message) {
+      this.messages.push(message);
+      if (message.type === 'search') {
+        events.push(['search', message.dbName, message.query, message.changed]);
+        queueMicrotask(() =>
+          this.onmessage({
+            data: {
+              type: 'hits',
+              id: message.id,
+              hits: [{ docId: 'doc-1', blockId: 'b-1', snippet: [] }],
+            },
+          })
+        );
+      }
+    }
+    terminate() {}
+  }
+
+  const search = createDesktopSearch({
+    Worker: FakeWorker,
+    indexedDB: createMemoryIdbFactory(),
+  });
+  const replicaA = 'affine-cloud@https%3A%2F%2Fapp.example|a:workspace:ws';
+  const replicaB = 'affine-cloud@https%3A%2F%2Fapp.example|b:workspace:ws';
+
+  let writes = 0;
+  let incrementOnFlush = true;
+  let flushGate = Promise.withResolvers();
+  search.openReplica('cloud-a', 'ws', replicaA, {
+    flush: async () => {
+      events.push(['flush-start', replicaA]);
+      await flushGate.promise;
+      if (incrementOnFlush) writes += 1;
+      events.push(['flush-done', replicaA]);
+    },
+    committedWrites: () => writes,
+  });
+
+  const pendingSearch = search.searchBlocks('cloud-a', 'alpha');
+  await turn();
+  assert.equal(created.length, 0);
+  assert.deepEqual(events, [['flush-start', replicaA]]);
+
+  flushGate.resolve();
+  assert.equal((await pendingSearch)?.length, 1);
+  assert.deepEqual(events, [
+    ['flush-start', replicaA],
+    ['flush-done', replicaA],
+    ['search', replicaA, 'alpha', true],
+  ]);
+
+  // Second search with no new writes passes changed=false after flush.
+  incrementOnFlush = false;
+  flushGate = Promise.withResolvers();
+  const second = search.searchBlocks('cloud-a', 'beta');
+  await turn();
+  assert.deepEqual(events.slice(3), [['flush-start', replicaA]]);
+  flushGate.resolve();
+  assert.equal((await second)?.[0].docId, 'doc-1');
+  assert.deepEqual(events.at(-1), ['search', replicaA, 'beta', false]);
+
+  // Search still succeeds when replica flush rejects.
+  search.openReplica('cloud-a', 'ws', replicaA, {
+    flush: () => Promise.reject(new Error('flush failed')),
+    committedWrites: () => writes,
+  });
+  assert.equal(
+    (await search.searchBlocks('cloud-a', 'gamma'))?.[0].docId,
+    'doc-1'
+  );
+  assert.deepEqual(events.at(-1), ['search', replicaA, 'gamma', false]);
+
+  // Closing the replica while flush is in-flight cancels the search.
+  const closeGate = Promise.withResolvers();
+  search.openReplica('cloud-b', 'ws', replicaB, () => {
+    events.push(['flush-start', replicaB]);
+    return closeGate.promise;
+  });
+  const canceled = search.searchBlocks('cloud-b', 'delta');
+  await turn();
+  search.closeReplica('cloud-b', replicaB);
+  closeGate.resolve();
+  assert.equal(await canceled, null);
+  assert.ok(!events.some(([kind, db]) => kind === 'search' && db === replicaB));
+});
+
+void test('createDesktopCloud wires replica flush and committedWrites into searchBlocks and settles pending flushes on close', async t => {
+  const memory = createMemoryIdbFactory();
+  const origin = 'https://app.example';
+  const db = await openWorkspaceIdb(
+    {
+      flavour: 'affine-cloud',
+      type: 'workspace',
+      id: 'ws-cloud',
+      account: { origin, userId: 'user-1' },
+    },
+    { indexedDB: memory }
+  );
+  t.after(() => db.close());
+  const expectedDb = formatIdbName({
+    flavour: 'affine-cloud',
+    type: 'workspace',
+    id: 'ws-cloud',
+    account: { origin, userId: 'user-1' },
+  });
+  let holdCommits = false;
+  /** @type {Array<() => void>} */
+  const heldCommits = [];
+  const transaction = db.transaction.bind(db);
+  t.mock.method(db, 'transaction', (stores, mode) => {
+    const tx = transaction(stores, mode);
+    if (mode === 'readwrite' && holdCommits) {
+      const commit = tx.commit.bind(tx);
+      tx.commit = () => {
+        heldCommits.push(commit);
+      };
+    }
+    return tx;
+  });
+  const indexedDB = {
+    open(name, version) {
+      if (name !== expectedDb) return memory.open(name, version);
+      const req = { result: db };
+      queueMicrotask(() => req.onsuccess?.({ target: req }));
+      return req;
+    },
+    databases: () => memory.databases(),
+  };
+
+  const created = [];
+  const storedAtSearch = [];
+  class FakeWorker {
+    constructor() {
+      this.messages = [];
+      created.push(this);
+    }
+    postMessage(message) {
+      this.messages.push(message);
+      if (message.type === 'search') {
+        const records = memory
+          .getMeta(message.dbName)
+          ?.stores.get('updates')?.records;
+        const docs = records
+          ? [...records.values()].map(({ value }) => value.docId)
+          : [];
+        storedAtSearch.push({ changed: message.changed, docs });
+        queueMicrotask(() =>
+          this.onmessage({
+            data: {
+              type: 'hits',
+              id: message.id,
+              hits: [{ docId: 'doc-1', blockId: 'b-1', snippet: [] }],
+            },
+          })
+        );
+      }
+    }
+    terminate() {}
+  }
+
+  const search = createDesktopSearch({ Worker: FakeWorker, indexedDB });
+  let capturedHooks;
+  const searchSpy = {
+    openReplica(shellId, workspaceId, dbName, hooks) {
+      capturedHooks = hooks;
+      search.openReplica(shellId, workspaceId, dbName, hooks);
+    },
+    closeReplica: (shellId, dbName) => search.closeReplica(shellId, dbName),
+    forgetStore: dbName => search.forgetStore(dbName),
+  };
+  const cloud = createDesktopCloud(
+    {
+      indexedDB,
+      BroadcastChannel: createBroadcastBus(),
+      crypto: globalThis.crypto,
+      WebSocket: class {},
+      setTimeout,
+    },
+    origin,
+    undefined,
+    async () => {},
+    searchSpy
+  );
+
+  const replica = await cloud.openWorkspace(
+    origin,
+    'user-1',
+    'ws-cloud',
+    'cloud-a'
+  );
+  assert.equal(typeof capturedHooks?.flush, 'function');
+  assert.equal(typeof capturedHooks?.committedWrites, 'function');
+  await capturedHooks.flush();
+
+  holdCommits = true;
+  replica.persist(
+    [{ docId: 'doc-1', bin: Uint8Array.of(1, 2), local: false }],
+    []
+  );
+  replica.persist(
+    [{ docId: 'doc-2', bin: Uint8Array.of(3, 4), local: false }],
+    []
+  );
+  assert.equal(heldCommits.length, 1);
+
+  const firstSearch = search.searchBlocks('cloud-a', 'alpha');
+  await turn();
+  assert.equal(created.length, 0);
+
+  heldCommits.shift()();
+  await turn();
+  assert.equal(created.length, 0);
+  assert.equal(heldCommits.length, 1);
+
+  heldCommits.shift()();
+  assert.equal((await firstSearch)?.[0].docId, 'doc-1');
+  assert.deepEqual(storedAtSearch, [
+    { changed: true, docs: ['doc-1', 'doc-2'] },
+  ]);
+
+  assert.equal(
+    (await search.searchBlocks('cloud-a', 'beta'))?.[0].docId,
+    'doc-1'
+  );
+  assert.deepEqual(storedAtSearch.at(-1), {
+    changed: false,
+    docs: ['doc-1', 'doc-2'],
+  });
+
+  replica.persist(
+    [{ docId: 'doc-3', bin: Uint8Array.of(5), local: false }],
+    []
+  );
+  assert.equal(heldCommits.length, 1);
+  let flushSettled = false;
+  const pendingFlush = capturedHooks.flush().then(() => {
+    flushSettled = true;
+  });
+  await turn();
+  assert.equal(flushSettled, false);
+
+  replica.close();
+  await pendingFlush;
+  assert.equal(flushSettled, true);
+  heldCommits.shift()();
 });
