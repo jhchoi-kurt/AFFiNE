@@ -87,7 +87,7 @@ fn changed_block_ids(commit: &SessionCommit<SelectionSnapshot>) -> Vec<String> {
 }
 
 impl PlaygroundView {
-    pub(crate) fn has_active_ime_composition(&self, cx: &Context<Self>) -> bool {
+    pub(crate) fn has_active_ime_composition(&self, cx: &ui::App) -> bool {
         self.editor.composing()
             || self.has_inline_preedit()
             || self

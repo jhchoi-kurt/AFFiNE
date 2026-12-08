@@ -427,6 +427,11 @@ impl PlaygroundView {
                 window,
                 cx,
             ),
+            SlashCommand::Host(key) => {
+                self.strip_slash_trigger(block_id, strip, window, cx)?;
+                self.run_slash_host_action(key, window, cx);
+                Ok(())
+            }
             SlashCommand::MoveUp | SlashCommand::MoveDown => {
                 let ids = self.resolve_multi_drag_ids(block_id);
                 let preserve_caret = self.editor.block_selection.is_empty();

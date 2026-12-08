@@ -21,6 +21,7 @@ mod equation;
 mod events;
 mod find_bar;
 mod helpers;
+mod host_actions;
 mod image_lightbox;
 mod image_toolbar;
 mod input_field;
@@ -78,6 +79,7 @@ pub use embed_url::{card_embed_kind_for_url, embed_view_kind_for_url};
 pub use equation::{EquationEditor, EquationTarget};
 use helpers::place_touch_docked_toolbar;
 use helpers::typed_text;
+pub use host_actions::{HostAction, HostActionRequest, HostActionSurface};
 pub use image_lightbox::ImageLightboxState;
 pub use image_toolbar::{ImageResizeSide, ImageToolbarAction};
 use input_field::{
@@ -457,6 +459,8 @@ pub struct Overlays {
     pub(super) slash: Option<SlashMenu>,
     toolbar: Option<FormatToolbar>,
     comment_enabled: bool,
+    host_toolbar_actions: Vec<HostAction>,
+    host_slash_actions: Vec<HostAction>,
     drag: Option<BlockDrag>,
     /// Smooth 100 ms transition for the drop indicator line geometry.
     drop_indicator_motion: Option<DropIndicatorMotion>,

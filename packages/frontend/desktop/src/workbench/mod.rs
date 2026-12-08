@@ -130,7 +130,8 @@ impl DesktopShellView {
         let saved_sidebar = preferences::SidebarPrefs::of(&state.sidebar, None);
         let clock = cx.background_executor().clone();
         let started = clock.now();
-        let contributions = crate::contributions::Contributions::new(state.theme, cx);
+        let locale = crate::i18n::Locale::parse(&state.display_language);
+        let contributions = crate::contributions::Contributions::new(state.theme, locale, cx);
         Self {
             state,
             cloud: Default::default(),
@@ -299,6 +300,7 @@ impl Render for DesktopShellView {
             self.editor_host.begin_html_embed_frame();
 
             self.editor_host.sync_editor_settings(&self.state, cx);
+            self.sync_contributions(cx);
         }
         let palette = palette_for(self.state.theme);
         let mut root = div()
@@ -554,6 +556,7 @@ impl Render for DesktopShellView {
 
             let pane_id = self.state.split.panes[idx].id;
             self.connect_comment_editor(pane_id, cx);
+            self.connect_editor_actions(pane_id, cx);
             pane_el = pane_el.children(crate::dnd::pane_drop_zone(&self.dnd, pane_id));
             if !last {
                 pane_el = pane_el.child(
@@ -744,6 +747,11 @@ impl Render for DesktopShellView {
             (sidebar_w, native_tabs_h),
             hide_header_overlays,
             palette,
+            cx,
+        ));
+        root = root.children(crate::contributions::render_anchored_panel(
+            self,
+            (vp_w, vp_h),
             cx,
         ));
         root = root.child(self.dnd.preview.clone());

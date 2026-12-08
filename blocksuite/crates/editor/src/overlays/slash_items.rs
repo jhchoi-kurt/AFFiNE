@@ -9,8 +9,8 @@ use blocksuite_playground_doc::{
 use ui_tokens::icons;
 
 use super::{
-    KeyboardToolbarDateKind, SlashCommand, SlashContext, SlashEmbedKind, SlashSurfaceRef,
-    format_slash_date,
+    HostAction, KeyboardToolbarDateKind, SlashCommand, SlashContext, SlashEmbedKind,
+    SlashSurfaceRef, format_slash_date,
 };
 
 /// One entry of the single authoritative editor block command registry
@@ -670,6 +670,7 @@ pub enum SlashEntry {
         icon: &'static str,
     },
     SurfaceRef(SlashSurfaceRef),
+    Host(HostAction),
 }
 
 impl SlashEntry {
@@ -678,6 +679,7 @@ impl SlashEntry {
             Self::Item(item) => item.id,
             Self::Submenu { id, .. } => id,
             Self::SurfaceRef(target) => &target.row_id,
+            Self::Host(action) => action.id,
         }
     }
 
@@ -686,6 +688,7 @@ impl SlashEntry {
             Self::Item(item) => item.title,
             Self::Submenu { title, .. } => title,
             Self::SurfaceRef(target) => &target.title,
+            Self::Host(action) => action.label,
         }
     }
 
@@ -701,6 +704,7 @@ impl SlashEntry {
             },
             Self::Submenu { description, .. } => (*description).into(),
             Self::SurfaceRef(_) => "".into(),
+            Self::Host(action) => action.description.into(),
         }
     }
 
@@ -709,6 +713,7 @@ impl SlashEntry {
             Self::Item(item) => item.group,
             Self::Submenu { group, .. } => group,
             Self::SurfaceRef(_) => "Edgeless Element",
+            Self::Host(action) => action.group,
         }
     }
 
@@ -717,6 +722,7 @@ impl SlashEntry {
             Self::Item(item) => item.icon,
             Self::Submenu { icon, .. } => icon,
             Self::SurfaceRef(target) => target.icon,
+            Self::Host(action) => action.icon,
         }
     }
 
@@ -726,6 +732,7 @@ impl SlashEntry {
             Self::Item(item) => Some(item.command),
             Self::Submenu { .. } => None,
             Self::SurfaceRef(target) => Some(target.command()),
+            Self::Host(action) => Some(SlashCommand::Host(action.key())),
         }
     }
 }

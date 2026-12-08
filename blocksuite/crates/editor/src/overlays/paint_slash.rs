@@ -18,6 +18,7 @@ fn slash_context_for_scene(
     scene: &OverlayScene<'_>,
     block_id: &str,
     calendar_now: Option<(i64, i32)>,
+    host_actions: &[HostAction],
 ) -> SlashContext {
     let in_edgeless_canvas = scene.screen_transform.is_some();
     let mut in_edgeless_text = false;
@@ -42,6 +43,7 @@ fn slash_context_for_scene(
         flatten_submenus: scene.is_touch || scene.form_factor.is_touch_form_factor(),
         surface_refs: slash_surface_refs(scene.snapshot),
         calendar_now,
+        host_actions: host_actions.to_vec(),
     }
 }
 
@@ -82,7 +84,12 @@ impl Overlays {
         let anchor = scene.world_to_screen(&anchor_world);
         let viewport = scene.popover_viewport();
 
-        menu.context = slash_context_for_scene(scene, &menu.block_id, menu.context.calendar_now);
+        menu.context = slash_context_for_scene(
+            scene,
+            &menu.block_id,
+            menu.context.calendar_now,
+            &self.host_slash_actions,
+        );
         let caps = self.keyboard_toolbar.capabilities;
         let entries = slash_entries_in_context(
             &menu.query,
@@ -248,7 +255,9 @@ impl Overlays {
                             }
                             _ => icon(item.icon, 20.0, palette.icon).into_any_element(),
                         },
-                        SlashEntry::Submenu { .. } | SlashEntry::SurfaceRef(_) => {
+                        SlashEntry::Submenu { .. }
+                        | SlashEntry::SurfaceRef(_)
+                        | SlashEntry::Host(_) => {
                             icon(entry.icon(), 20.0, palette.icon).into_any_element()
                         }
                     };
@@ -538,7 +547,8 @@ impl Overlays {
         out
     }
 
-    fn current_slash_entries(&self, query: &str, context: SlashContext) -> Vec<SlashEntry> {
+    fn current_slash_entries(&self, query: &str, mut context: SlashContext) -> Vec<SlashEntry> {
+        context.host_actions = self.host_slash_actions().to_vec();
         let caps = self.keyboard_toolbar.capabilities;
         slash_entries_in_context(
             query,

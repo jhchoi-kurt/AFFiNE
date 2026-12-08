@@ -6,9 +6,9 @@ use crate::block_flow::FlowRect;
 use super::{
     ActiveSelection, AttachmentToolbarAction, BlockToolbarSubmenu, BookmarkToolbarAction,
     CalloutAction, CodeMoreActionKind, ContextMenuAction, EmbedToolbarAction, EquationTarget,
-    FormatAction, FormatMoreAction, HighlightColor, ImageResizeSide, ImageToolbarAction,
-    KeyboardToolbarAction, LinkEditField, LinkPopupAction, LinkedDocSource, PdfViewerEvent,
-    SlashCommand, SlashEmbedKind, ToolbarTooltip,
+    FormatAction, FormatMoreAction, HighlightColor, HostActionRequest, ImageResizeSide,
+    ImageToolbarAction, KeyboardToolbarAction, LinkEditField, LinkPopupAction, LinkedDocSource,
+    PdfViewerEvent, SlashCommand, SlashEmbedKind, ToolbarTooltip,
 };
 
 /// Actions available for the selected content.
@@ -156,6 +156,8 @@ pub enum OverlayEvent {
     SetSelection(Option<ActiveSelection>),
     Format(FormatAction),
     CreateComment,
+    /// Run the host action at this index of the formatting toolbar.
+    HostAction(usize),
     /// Execute a block conversion from desktop `FormatToolbar`'s `Turn into ▾` dropdown.
     FormatTurnInto(SlashCommand),
     /// Apply or clear a foreground text color from desktop `FormatToolbar`'s `Highlight` palette.
@@ -505,6 +507,8 @@ pub struct OverlayEffects {
     pub slash_preview_timer: bool,
     /// Restore keyboard focus to the playground editor after an overlay commits or closes.
     pub restore_editor_focus: bool,
+    /// A host action that the user started.
+    pub host_action: Option<HostActionRequest>,
     pub redraw: bool,
     /// Whether a key was consumed.
     pub handled: bool,

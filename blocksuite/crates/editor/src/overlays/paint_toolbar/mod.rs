@@ -46,6 +46,7 @@ impl Overlays {
         let suppress_buttons = self.keyboard_toolbar.visible
             || scene.suppress_floating_format_buttons
             || standalone_link;
+        let mut host_actions = self.host_toolbar_actions().to_vec();
         let Some(toolbar) = self.toolbar.as_mut() else {
             return out;
         };
@@ -94,6 +95,9 @@ impl Overlays {
         let compact_blocks = !wide && block_actions && text_actions;
         let comment_enabled =
             self.comment_enabled && !standalone_link && !cell_text && !whole_blocks;
+        if !text_actions || cell_text {
+            host_actions.clear();
+        }
 
         // Compute exact content width for grouped ToolbarChrome layout.
         let btn = TOOLBAR_CHROME_BTN;
@@ -127,6 +131,10 @@ impl Overlays {
             group_count += 1;
             items_total += w;
         };
+        if !host_actions.is_empty() {
+            let count = host_actions.len();
+            add_group(count as f32 * btn + (count - 1) as f32 * inner_gap);
+        }
         if text_actions {
             if !cell_text {
                 add_group(menu_btn_w);
@@ -298,6 +306,27 @@ impl Overlays {
             };
 
             let mut groups = Vec::new();
+            if !host_actions.is_empty() {
+                let mut g_host = Vec::with_capacity(host_actions.len());
+                for (index, action) in host_actions.iter().enumerate() {
+                    g_host.push(toolbar_icon_button(
+                        action.id,
+                        ui::snap_id!("overlay.format_toolbar.{}", action.id),
+                        "overlay.format_toolbar",
+                        action.label,
+                        FlowRect::new(cursor_x, btn_y, btn, btn),
+                        false,
+                        interactive,
+                        icon(action.icon, TOOLBAR_CHROME_ICON, palette.icon).into_any_element(),
+                        OverlayEvent::HostAction(index),
+                        palette,
+                        cx,
+                    ));
+                    cursor_x += btn + inner_gap;
+                }
+                cursor_x += group_gap + sep_w + group_gap - inner_gap;
+                groups.push(g_host);
+            }
             if text_actions {
                 if !cell_text {
                     let turn_active = active_submenu == Some(ToolbarSubmenu::TurnInto);

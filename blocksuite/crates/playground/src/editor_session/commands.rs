@@ -596,6 +596,11 @@ impl PlaygroundView {
         if self.page_find_key(e, w, cx) || self.route_editor_key_before_document(e, w, cx) {
             return;
         }
+        if self.take_empty_paragraph_space(e, w, cx) {
+            w.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         let m = e.keystroke.modifiers;
         let cmd = m.secondary(cx);
         let key = e.keystroke.key.as_str();

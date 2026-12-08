@@ -138,13 +138,16 @@ fn tab_meta(
             ui_tokens::icons::COMMENT.svg.as_bytes(),
         ),
         DocInspectorTab::Frame => ("desktop.inspector.tab.frame", "Frame", FRAME.svg.as_bytes()),
-        DocInspectorTab::Contributed(id) => shell
-            .read(app)
-            .contributions
-            .tab(id)
-            .map_or((id, id, &[]), |tab| {
-                (id, tab.label, tab.icon.svg.as_bytes())
-            }),
+        DocInspectorTab::Contributed(id) => {
+            shell
+                .read(app)
+                .contributions
+                .tab(id)
+                .map_or((id, id, &[]), |tab| {
+                    let locale = shell.read(app).shell_locale();
+                    (id, tab.label(locale), tab.icon.svg.as_bytes())
+                })
+        }
     }
 }
 
@@ -159,8 +162,8 @@ pub(crate) fn render_doc_inspector(
         .then(|| super::journals::journal_month_picker(palette, cx).into_any_element());
     let workspace_id = shell.state.store.active_workspace().id.clone();
     let scope = doc_id.map(|doc| shell.doc_scope(doc));
-    shell.contributions.set_theme(shell.state.theme, cx);
-    let contributed = shell.contributions.sidebar_view(tab, scope, cx);
+    let epoch = scope.as_ref().and_then(|scope| shell.scope_epoch(scope));
+    let contributed = shell.contributions.sidebar_view(tab, scope, epoch, cx);
     ui::ViewElement::new(RightSidebar {
         tab,
         doc_id: doc_id.map(ToOwned::to_owned),

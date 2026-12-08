@@ -21,7 +21,11 @@ mod doc_panel;
 pub mod edgeless;
 mod edgeless_find;
 mod full_doc_capture;
+mod host_actions;
 pub use full_doc_capture::{CaptureError, DocumentCapture, PaperSize};
+pub use host_actions::{
+    EditorSelection, HostAction, HostActionEvent, HostActionHandler, HostActionSurface, HostActions,
+};
 pub mod editor_session;
 mod editor_typography;
 #[cfg(test)]
@@ -166,6 +170,7 @@ pub(crate) use touch_interaction::{ModalTouchTarget, PopoverFlingTarget, TouchSt
 /// Interactive GPUI root view for desktop, Web canvas, and headless verification sessions.
 pub struct PlaygroundView {
     pub(crate) comment_hooks: comments::CommentHooks,
+    pub(crate) host_actions: host_actions::HostActionState,
     pub(crate) mode: PlaygroundMode,
     pub(crate) theme: PlaygroundTheme,
     theme_follows_system: bool,
@@ -371,6 +376,7 @@ impl PlaygroundView {
         flow.database_state.mobile_readonly = database_readonly;
         let mut view = Self {
             comment_hooks: Default::default(),
+            host_actions: Default::default(),
             mode: options.mode,
             theme: options.theme,
             theme_follows_system: false,

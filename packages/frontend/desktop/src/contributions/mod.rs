@@ -1,17 +1,37 @@
-//! What an app root adds to the shell of each window: right sidebar tabs. A public build adds
-//! none, so the shell is the same as without this module.
+//! What an app root adds to the shell of each window: right sidebar tabs and editor actions.
+//! A public build adds none, so the shell is the same as without this module.
 
-use std::rc::Rc;
+mod editor_actions;
+mod editor_handle;
+#[cfg(test)]
+mod editor_tests;
+#[cfg(test)]
+mod tab_cache_tests;
+
+use std::{collections::BTreeMap, rc::Rc};
 
 use affine_client::remote::OpaqueEventHub;
 use affine_store::AccountScope;
-use ui::{AnyView, App, AppContext as _, Entity};
+use ui::{AnyView, App, AppContext as _, Context, Entity, EntityId};
 use ui_tokens::{ThemeMode, icons::IconDef};
 
-use crate::{DesktopShellView, DocInspectorTab, cloud::StreamPorts};
+use editor_actions::AnchoredPanel;
+pub(crate) use editor_actions::render_anchored_panel;
+pub use editor_actions::{EditorAction, EditorActionEvent, PanelHandle};
+pub(crate) use editor_handle::LivePanes;
+pub use editor_handle::{EditorError, EditorHandle, ShellEditors};
+pub use playground::{EditRejected, EditorSelection, HostAction, HostActionSurface, PageEdit};
+
+use crate::{
+    DesktopShellView, DocInspectorTab, cloud::StreamPorts, i18n::Locale, split_view::PaneId,
+};
 
 /// The start of every contributed ID, so that it never names a built-in element.
 pub const CONTRIBUTED_ID_PREFIX: &str = "contrib.";
+
+/// How many documents each contributed tab keeps a view for. The least recently shown view
+/// goes first.
+pub const TAB_VIEWS_PER_TAB: usize = 8;
 
 /// The document that a contributed tab works on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,19 +52,29 @@ pub enum SidebarTabPlacement {
 }
 
 /// A right sidebar tab of a document route. The shell builds its view when the tab shows a
-/// document for the first time and keeps that view while the tab shows the same document.
+/// document for the first time and keeps the views of the last [`TAB_VIEWS_PER_TAB`] documents
+/// that the tab showed. It drops the view of a document that is deleted or in the trash, and
+/// the views of an account when it signs out or signs in again.
 #[derive(Clone)]
 pub struct SidebarTab {
     /// Starts with [`CONTRIBUTED_ID_PREFIX`] and is unique among contributed tabs. A remembered
     /// tab ID that no shown tab has shows the first built-in tab of the route.
     pub id: &'static str,
     pub label: &'static str,
+    /// The label in a shell language. `None` shows `label` in every language.
+    pub label_in: Option<fn(Locale) -> &'static str>,
     pub icon: IconDef,
     pub placement: SidebarTabPlacement,
     /// Whether the tab shows for a document. `None` shows it for every document.
     pub visible: Option<Rc<dyn Fn(&DocScope, &App) -> bool>>,
     /// Runs while the shell renders, so it must not update the shell.
     pub build: Rc<dyn Fn(&DocScope, &mut App) -> AnyView>,
+}
+
+impl SidebarTab {
+    pub(crate) fn label(&self, locale: Locale) -> &'static str {
+        self.label_in.map_or(self.label, |label| label(locale))
+    }
 }
 
 /// The theme of the shell. A contributed view that reads it while it renders renders again when
@@ -54,6 +84,17 @@ pub struct ShellTheme(Entity<ThemeMode>);
 
 impl ShellTheme {
     pub fn get(&self, cx: &App) -> ThemeMode {
+        *self.0.read(cx)
+    }
+}
+
+/// The display language of the shell. A contributed view that reads it while it renders
+/// renders again when the language changes, and the shell does not build the view again.
+#[derive(Clone)]
+pub struct ShellLocale(Entity<Locale>);
+
+impl ShellLocale {
+    pub fn get(&self, cx: &App) -> Locale {
         *self.0.read(cx)
     }
 }
@@ -73,7 +114,21 @@ impl WindowContributions<'_> {
         }
         let tabs = &mut self.shell.contributions.tabs;
         tabs.retain(|(known, _)| known.id != tab.id);
-        tabs.push((tab, None));
+        tabs.push((tab, Vec::new()));
+    }
+
+    /// Add an editor action. An action with the same ID replaces it. An action whose ID does
+    /// not start with [`CONTRIBUTED_ID_PREFIX`] is not added.
+    pub fn add_editor_action(&mut self, action: EditorAction) {
+        if !action.action.id.starts_with(CONTRIBUTED_ID_PREFIX) {
+            return;
+        }
+        let contributions = &mut self.shell.contributions;
+        contributions
+            .actions
+            .retain(|known| known.action.id != action.action.id);
+        contributions.actions.push(action);
+        contributions.actions_revision += 1;
     }
 
     /// The maker of streamed-response ports of the signed-in accounts, or `None` when the host
@@ -89,9 +144,19 @@ impl WindowContributions<'_> {
         self.shell.collab_runtime.opaque_events.clone()
     }
 
-    /// The theme of this shell, for the views of contributed tabs.
+    /// The theme of this shell, for the views of contributions.
     pub fn theme(&self) -> ShellTheme {
         self.shell.contributions.theme.clone()
+    }
+
+    /// The display language of this shell, for the views of contributions.
+    pub fn locale(&self) -> ShellLocale {
+        self.shell.contributions.locale.clone()
+    }
+
+    /// The document editors of this shell.
+    pub fn editors(&self) -> ShellEditors {
+        ShellEditors::new(self.shell.contributions.live.clone())
     }
 }
 
@@ -99,26 +164,40 @@ impl WindowContributions<'_> {
 /// attaches its services.
 pub type ShellConfigure = fn(&mut WindowContributions<'_>);
 
+/// A view of a contributed tab for one document.
+struct TabView {
+    scope: DocScope,
+    /// The sign-in generation of the account of `scope` when the view was built.
+    epoch: Option<u64>,
+    view: AnyView,
+}
+
 pub(crate) struct Contributions {
-    tabs: Vec<(SidebarTab, Option<(DocScope, AnyView)>)>,
+    /// Each tab with its views, the most recently shown view last.
+    tabs: Vec<(SidebarTab, Vec<TabView>)>,
     theme: ShellTheme,
+    locale: ShellLocale,
+    actions: Vec<EditorAction>,
+    actions_revision: u64,
+    live: Rc<std::cell::RefCell<LivePanes>>,
+    /// The editor and the action set that each pane editor got.
+    bound: BTreeMap<PaneId, (EntityId, u64)>,
+    panel: Option<AnchoredPanel>,
+    panel_ids: u64,
 }
 
 impl Contributions {
-    pub(crate) fn new(theme: ThemeMode, cx: &mut App) -> Self {
+    pub(crate) fn new(theme: ThemeMode, locale: Locale, cx: &mut App) -> Self {
         Self {
             tabs: Vec::new(),
             theme: ShellTheme(cx.new(|_| theme)),
-        }
-    }
-
-    /// Set the theme that contributed views read, and render them again when it changes.
-    pub(crate) fn set_theme(&self, theme: ThemeMode, cx: &mut App) {
-        if self.theme.get(cx) != theme {
-            self.theme.0.update(cx, |shown, cx| {
-                *shown = theme;
-                cx.notify();
-            });
+            locale: ShellLocale(cx.new(|_| locale)),
+            actions: Vec::new(),
+            actions_revision: 0,
+            live: Default::default(),
+            bound: BTreeMap::new(),
+            panel: None,
+            panel_ids: 0,
         }
     }
 
@@ -142,28 +221,63 @@ impl Contributions {
             .find(|tab| tab.id == id)
     }
 
-    /// The view of the contributed tab `tab` for `scope`, built at most once for each scope,
-    /// or `None` when the tab does not show for `scope`.
+    /// The view of the contributed tab `tab` for `scope`, or `None` when the tab does not show
+    /// for `scope`. A kept view of `scope` built in the sign-in generation `epoch` comes back
+    /// without a new build.
     pub(crate) fn sidebar_view(
         &mut self,
         tab: DocInspectorTab,
         scope: Option<DocScope>,
+        epoch: Option<u64>,
         cx: &mut App,
     ) -> Option<AnyView> {
         let (DocInspectorTab::Contributed(id), Some(scope)) = (tab, scope) else {
             return None;
         };
-        let (tab, view) = self.tabs.iter_mut().find(|(tab, _)| tab.id == id)?;
+        let (tab, views) = self.tabs.iter_mut().find(|(tab, _)| tab.id == id)?;
         if !shows(tab, &scope, cx) {
             return None;
         }
-        match view {
-            Some((shown, view)) if *shown == scope => Some(view.clone()),
-            _ => {
-                let built = (tab.build)(&scope, cx);
-                *view = Some((scope, built.clone()));
-                Some(built)
-            }
+        let kept = views
+            .iter()
+            .position(|kept| kept.scope == scope && kept.epoch == epoch);
+        let shown = match kept {
+            Some(index) => views.remove(index),
+            None => TabView {
+                view: (tab.build)(&scope, cx),
+                scope,
+                epoch,
+            },
+        };
+        let view = shown.view.clone();
+        views.push(shown);
+        if views.len() > TAB_VIEWS_PER_TAB {
+            views.remove(0);
+        }
+        Some(view)
+    }
+
+    /// Drop each kept tab view for which `keep` answers `false`.
+    pub(crate) fn retain_tab_views(&mut self, keep: impl Fn(&DocScope, Option<u64>) -> bool) {
+        for (_, views) in &mut self.tabs {
+            views.retain(|view| keep(&view.scope, view.epoch));
+        }
+    }
+
+    /// Set the theme and the language that contributed views read, and render them again when
+    /// one changes.
+    fn set_shell_inputs(&self, theme: ThemeMode, locale: Locale, cx: &mut App) {
+        if self.theme.get(cx) != theme {
+            self.theme.0.update(cx, |shown, cx| {
+                *shown = theme;
+                cx.notify();
+            });
+        }
+        if self.locale.get(cx) != locale {
+            self.locale.0.update(cx, |shown, cx| {
+                *shown = locale;
+                cx.notify();
+            });
         }
     }
 }
@@ -190,6 +304,58 @@ impl DesktopShellView {
             account,
             workspace_id,
             doc_id: doc_id.to_owned(),
+        }
+    }
+
+    /// The sign-in generation of the account of `scope`, `None` for a local workspace or an
+    /// account that is not signed in.
+    pub(crate) fn scope_epoch(&self, scope: &DocScope) -> Option<u64> {
+        let account = scope.account.as_ref()?;
+        self.cloud.auth_generations.get(account).copied()
+    }
+
+    pub(crate) fn shell_locale(&self) -> Locale {
+        Locale::parse(&self.state.display_language)
+    }
+
+    /// Bring the contributions in line with the shell before it renders: the theme and the
+    /// language, the kept tab views, the shown editors, and the anchored panel.
+    pub(crate) fn sync_contributions(&mut self, cx: &mut Context<Self>) {
+        let locale = self.shell_locale();
+        self.contributions
+            .set_shell_inputs(self.state.theme, locale, cx);
+        let active = self.doc_scope("");
+        let store = &self.state.store;
+        let epochs = &self.cloud.auth_generations;
+        self.contributions.retain_tab_views(|scope, epoch| {
+            let current = scope
+                .account
+                .as_ref()
+                .and_then(|account| epochs.get(account).copied());
+            let other_workspace =
+                scope.account != active.account || scope.workspace_id != active.workspace_id;
+            current == epoch
+                && (other_workspace
+                    || store
+                        .get_doc(&scope.doc_id)
+                        .is_some_and(|doc| !doc.meta.trashed))
+        });
+        let mounted = self.state.split.mounted_pane_ids();
+        let active_pane = self.state.split.active().id;
+        self.contributions
+            .bound
+            .retain(|pane, _| mounted.contains(pane));
+        let mut live = self.contributions.live.borrow_mut();
+        live.panes.retain(|pane, _| mounted.contains(pane));
+        live.active = Some(active_pane);
+        let panel_open = self.contributions.panel.as_ref().is_some_and(|panel| {
+            live.panes
+                .get(&panel.pane_id)
+                .is_some_and(|pane| pane.scope == panel.scope)
+        });
+        drop(live);
+        if !panel_open {
+            self.contributions.panel = None;
         }
     }
 }
@@ -226,6 +392,7 @@ mod tests {
         SidebarTab {
             id,
             label: id,
+            label_in: None,
             icon: icons::INFORMATION,
             placement,
             visible: None,
@@ -279,8 +446,8 @@ mod tests {
             (&first, sample, true, (1, true, true)),
             (&first, missing, true, (1, false, true)),
             (&second, sample, true, (2, true, true)),
-            (&first, sample, true, (3, true, true)),
-            (&first, sample, false, (3, false, false)),
+            (&first, sample, true, (2, true, true)),
+            (&first, sample, false, (2, false, false)),
         ];
         for (index, (doc, tab, visible, expected)) in steps.into_iter().enumerate() {
             SAMPLE_VISIBLE.with(|shown| shown.set(visible));
@@ -333,7 +500,7 @@ mod tests {
         let expected = DocScope {
             account: None,
             workspace_id: workspace,
-            doc_id: first,
+            doc_id: second,
         };
         assert_eq!(last, expected);
     }

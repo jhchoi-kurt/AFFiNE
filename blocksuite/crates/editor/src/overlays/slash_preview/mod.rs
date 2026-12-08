@@ -54,7 +54,7 @@ const fn tooltip_height(figure_height: f32) -> f32 {
 fn tooltip(entry: &SlashEntry) -> Option<(&'static str, &'static Figure)> {
     let item = match entry {
         SlashEntry::Item(item) => item,
-        SlashEntry::Submenu { .. } => return None,
+        SlashEntry::Submenu { .. } | SlashEntry::Host(_) => return None,
         SlashEntry::SurfaceRef(_) => return Some(("Edgeless", &media::EDGELESS)),
     };
     Some(match item.id {

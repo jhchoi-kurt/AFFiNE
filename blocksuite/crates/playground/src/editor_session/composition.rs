@@ -339,6 +339,7 @@ impl PlaygroundView {
     ) -> Vec<AnyElement> {
         let mut el = Vec::new();
         self.block_selection_elements(layout, v, palette, &mut el);
+        el.extend(self.host_highlight_element(layout, v, palette));
         let scrolled = self.overlays.scrolled_code(layout);
         let mut first_box = true;
         let mut draw = |mut r: FlowRect, color: ui::Hsla, caret: bool| {

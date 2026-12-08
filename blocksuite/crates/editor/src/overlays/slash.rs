@@ -66,6 +66,8 @@ pub struct SlashContext {
     pub surface_refs: Vec<SlashSurfaceRef>,
     /// Local calendar clock `(utc_epoch_ms, utc_offset_minutes)` for the `Date` subtitles.
     pub calendar_now: Option<(i64, i32)>,
+    /// Host rows, listed before the built-in rows.
+    pub host_actions: Vec<HostAction>,
 }
 
 /// A frame or a group of the document offered as `Frame: <title>` or `Group: <title>`
@@ -298,6 +300,8 @@ pub enum SlashCommand {
     Duplicate,
     /// Deletes the anchor block.
     Delete,
+    /// Removes the typed `/filter` and reports the host action whose [`HostAction::key`] this is.
+    Host(u64),
 }
 
 impl SlashCommand {
@@ -323,6 +327,7 @@ impl SlashCommand {
                 | Self::Copy
                 | Self::Duplicate
                 | Self::Delete
+                | Self::Host(_)
         )
     }
 
@@ -393,7 +398,8 @@ impl SlashCommand {
             | Self::MoveDown
             | Self::Copy
             | Self::Duplicate
-            | Self::Delete => BlockSpec::Paragraph {
+            | Self::Delete
+            | Self::Host(_) => BlockSpec::Paragraph {
                 paragraph_type: ParagraphType::Text,
                 text: String::new(),
             },
@@ -437,7 +443,10 @@ pub fn slash_entries_in_context(
     context: SlashContext,
 ) -> Vec<SlashEntry> {
     let needle = slash_needle(query);
-    let mut entries = Vec::with_capacity(SLASH_ITEMS.len() + context.surface_refs.len());
+    let mut entries = Vec::with_capacity(
+        context.host_actions.len() + SLASH_ITEMS.len() + context.surface_refs.len(),
+    );
+    entries.extend(context.host_actions.iter().copied().map(SlashEntry::Host));
     for item in SLASH_ITEMS.iter().filter(|item| {
         slash_item_enabled(
             item,
@@ -534,6 +543,7 @@ impl SlashEntry {
             Self::Item(item) => item.matches(needle),
             Self::Submenu { .. } => false,
             Self::SurfaceRef(target) => is_fuzzy_match(&target.title, needle),
+            Self::Host(action) => action.matches(needle, is_fuzzy_match),
         }
     }
 }

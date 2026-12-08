@@ -565,6 +565,7 @@ impl PlaygroundView {
         self.database_record_sheet = None;
         self.database_hover = Default::default();
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
+        self.bump_page_generation();
         self.state = state;
         self.default_doc_directory = crate::directory::InMemoryDocDirectory::with_namespace(
             format!("doc:{:x}", self.state.awareness.local_client_id()),

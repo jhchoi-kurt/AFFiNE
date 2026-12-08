@@ -300,6 +300,9 @@ impl PlaygroundView {
         {
             eprintln!("overlay embed insert: {error}");
         }
+        if let Some(request) = effects.host_action {
+            self.run_host_action_request(request, window, cx);
+        }
         if let Some(text) = effects.clipboard {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }

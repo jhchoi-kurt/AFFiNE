@@ -107,6 +107,7 @@ impl PlaygroundView {
                     .find(|page| page.id == HOME_PAGE_ID)
                     .or(pages.first())
                     .map(|page| page.id.clone());
+                self.bump_page_generation();
             }
         } else if self
             .page_id
@@ -114,6 +115,7 @@ impl PlaygroundView {
             .is_some_and(|id| self.state.workspace.page(id).is_none())
         {
             self.page_id = None;
+            self.bump_page_generation();
         }
         if let Some(full_width) = self.state.workspace.full_width_pages()
             && full_width != self.full_width_pages

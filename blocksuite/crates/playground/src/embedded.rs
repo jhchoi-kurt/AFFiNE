@@ -259,6 +259,7 @@ impl PlaygroundView {
         self.cancel_image_resize_drag();
         self.scroll_y = 0.0;
         self.page_id = Some(page_id.to_string());
+        self.bump_page_generation();
         self.refresh_document();
         if notify_host && let Some(cb) = self.on_active_doc_changed.as_mut() {
             cb(page_id);
