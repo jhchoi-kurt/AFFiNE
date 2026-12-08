@@ -1,3 +1,7 @@
+#[macro_use]
+#[path = "../support/settings_ports.rs"]
+mod settings_ports;
+
 mod bs_zip_snapshot_interop;
 mod cloud_startup_probe;
 mod collab_shell;

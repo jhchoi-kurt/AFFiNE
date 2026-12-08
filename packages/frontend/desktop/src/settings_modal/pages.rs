@@ -22,6 +22,7 @@ pub(super) enum Page {
     Account,
     Editor,
     Shortcuts,
+    Notifications,
     Preference,
     Properties,
     Members,
@@ -50,6 +51,13 @@ impl Page {
         Self::About,
     ];
     pub(super) const GENERAL: [Self; 3] = [Self::Appearance, Self::Editor, Self::Shortcuts];
+    /// The general pages of a signed-in account, in the order of the web `0.27.5` sidebar.
+    pub(super) const GENERAL_SIGNED_IN: [Self; 4] = [
+        Self::Appearance,
+        Self::Editor,
+        Self::Shortcuts,
+        Self::Notifications,
+    ];
     pub(super) const WORKSPACE: [Self; 3] = [Self::Preference, Self::Properties, Self::Storage];
     pub(super) const WORKSPACE_CLOUD: [Self; 4] = [
         Self::Preference,
@@ -64,6 +72,7 @@ impl Page {
             Self::Appearance => ("Appearance", "desktop.settings.appearance"),
             Self::Editor => ("Editor", "desktop.settings.editor"),
             Self::Shortcuts => ("Shortcuts", "desktop.settings.shortcuts"),
+            Self::Notifications => ("Notifications", "desktop.settings.notifications"),
             Self::Preference => ("Preference", "desktop.settings.preference"),
             Self::Properties => ("Properties", "desktop.settings.properties"),
             Self::Members => ("Members", "desktop.settings.members"),
@@ -82,6 +91,7 @@ impl Page {
             Self::Appearance => t.nav_appearance,
             Self::Editor => t.nav_editor,
             Self::Shortcuts => t.nav_shortcuts,
+            Self::Notifications => t.cloud.nav_notifications,
             Self::Preference => t.nav_preference,
             Self::Properties => t.nav_properties,
             Self::Members => t.nav_members,
@@ -101,6 +111,7 @@ impl Page {
             Self::Appearance => &icons::APPEARANCE,
             Self::Editor => &icons::PEN,
             Self::Shortcuts => &icons::KEYBOARD,
+            Self::Notifications => &icons::NOTIFICATION,
             Self::Preference => &icons::SETTINGS,
             Self::Properties => &icons::PROPERTY,
             Self::Members => &icons::COLLABORATION,
@@ -141,6 +152,11 @@ impl SettingsModal {
                 t.shortcuts_title,
                 t.shortcuts_desc,
                 super::shortcuts_page::shortcuts(app.platform_info().is_mac(), t, palette),
+            ),
+            Page::Notifications => (
+                t.cloud.nav_notifications,
+                t.cloud.notifications_desc,
+                self.notification_sections(t, stacked, stops, window, app),
             ),
             Page::Preference => (
                 t.preference_title,

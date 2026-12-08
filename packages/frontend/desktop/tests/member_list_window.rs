@@ -2,6 +2,10 @@
 //! frame builds, rows that stay in place while the page scrolls, the last page and `Load more`,
 //! a filter that shrinks the list under a deep scroll, and the frame cost report.
 
+#[macro_use]
+#[path = "support/settings_ports.rs"]
+mod settings_ports;
+
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::{Cell, RefCell},
@@ -269,6 +273,8 @@ impl CatalogPort for Cloud {
         unused()
     }
 }
+
+unsupported_settings_ports!(Cloud);
 
 impl ServerProbePort for Cloud {
     fn probe<'a>(&'a mut self, _: &'a CanonicalOrigin) -> RemoteFuture<'a, ServerProbe> {

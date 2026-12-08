@@ -1,6 +1,7 @@
 use super::SettingsStrings;
 
 pub(super) const ZH_HANS: SettingsStrings = SettingsStrings {
+    cloud: &super::cloud::cjk::ZH_HANS,
     account: [
         "账户",
         "管理 AFFiNE Cloud 账户。",
@@ -176,6 +177,7 @@ pub(super) const ZH_HANS: SettingsStrings = SettingsStrings {
 };
 
 pub(super) const ZH_HANT: SettingsStrings = SettingsStrings {
+    cloud: &super::cloud::cjk::ZH_HANT,
     account: [
         "帳戶",
         "管理 AFFiNE Cloud 帳戶。",
@@ -344,6 +346,7 @@ pub(super) const ZH_HANT: SettingsStrings = SettingsStrings {
 };
 
 pub(super) const JA: SettingsStrings = SettingsStrings {
+    cloud: &super::cloud::cjk::JA,
     account: [
         "アカウント",
         "AFFiNE Cloud のアカウントを管理します。",
@@ -512,6 +515,7 @@ pub(super) const JA: SettingsStrings = SettingsStrings {
 };
 
 pub(super) const KO: SettingsStrings = SettingsStrings {
+    cloud: &super::cloud::cjk::KO,
     account: [
         "계정",
         "AFFiNE Cloud 계정을 관리합니다.",

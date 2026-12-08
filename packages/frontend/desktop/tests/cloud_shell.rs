@@ -1,3 +1,7 @@
+#[macro_use]
+#[path = "support/settings_ports.rs"]
+mod settings_ports;
+
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -246,6 +250,8 @@ impl CatalogPort for PendingOnceCloudHost {
         unsupported()
     }
 }
+
+unsupported_settings_ports!(PendingOnceCloudHost);
 
 impl ServerProbePort for PendingOnceCloudHost {
     fn probe<'a>(&'a mut self, _: &'a CanonicalOrigin) -> RemoteFuture<'a, ServerProbe> {

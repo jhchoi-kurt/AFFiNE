@@ -159,6 +159,8 @@ impl SessionPort for Host {
     }
 }
 
+unsupported_settings_ports!(Host);
+
 impl ServerProbePort for Host {
     fn probe<'a>(&'a mut self, origin: &'a CanonicalOrigin) -> RemoteFuture<'a, ServerProbe> {
         let mut server = self.0.borrow_mut();

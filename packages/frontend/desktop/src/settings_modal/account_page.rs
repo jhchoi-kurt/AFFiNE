@@ -189,11 +189,34 @@ impl SettingsModal {
                     view.cloud.current_session_id(scope).map(str::to_owned),
                 )
             };
+            let settings = self
+                .shell
+                .read(app)
+                .cloud
+                .settings
+                .accounts
+                .get(scope)
+                .cloned()
+                .unwrap_or_default();
+            let known_email =
+                super::account_delete::account_email(self.shell.read(app), scope).is_some();
+            sections
+                .push(self.account_profile_section(labels, scope, &settings, stops, window, app));
+            sections
+                .push(self.account_sign_in_section(labels, scope, &settings, stops, window, app));
             sections.push(self.account_storage_section(scope, sec.as_ref(), stops, window, app));
             sections.push(self.account_devices_section(
                 scope,
                 current_sid.as_deref(),
                 sec.as_ref(),
+                stops,
+                window,
+                app,
+            ));
+            sections.push(self.account_delete_section(
+                labels.cloud,
+                scope,
+                known_email,
                 stops,
                 window,
                 app,
@@ -239,6 +262,12 @@ impl AccountCard {
             Some(AccountAccess::ReauthRequired) => Self::SignIn(active.cloned()),
             _ => Self::SignIn(None),
         }
+    }
+
+    /// Whether the settings list the notification mails: for an active account, and for one
+    /// that must sign in again, whose page asks for the sign-in.
+    pub(super) fn shows_notifications(&self) -> bool {
+        matches!(self, Self::Profile { .. } | Self::SignIn(Some(_)))
     }
 
     pub(super) fn opens_account(&self) -> bool {

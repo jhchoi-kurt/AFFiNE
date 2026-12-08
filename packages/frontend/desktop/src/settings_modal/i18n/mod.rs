@@ -1,7 +1,10 @@
 //! Localized UI copy for the desktop settings modal.
 
 mod cjk;
+mod cloud;
 mod european;
+
+pub(super) use cloud::CloudStrings;
 
 /// Localized strings rendered by the settings modal for a single display language.
 #[derive(Clone, Copy)]
@@ -18,6 +21,7 @@ pub(super) struct SettingsStrings {
     pub nav_storage: &'static str,
     pub nav_members: &'static str,
     pub account: [&'static str; 9],
+    pub cloud: &'static CloudStrings,
     pub nav_about: &'static str,
 
     pub appearance_title: &'static str,
@@ -192,6 +196,7 @@ pub(super) const EN: SettingsStrings = SettingsStrings {
         "Your session expired. Sign in to resume sync.",
         "Server",
     ],
+    cloud: &cloud::EN,
     settings: "Settings",
     general_group: "General",
     workspace_group: "Workspace",
@@ -386,6 +391,25 @@ pub(super) fn strings_for(language_code: &str) -> &'static SettingsStrings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_copy_has_no_html_entities() {
+        let sources = [
+            ("mod.rs", include_str!("mod.rs")),
+            ("cjk.rs", include_str!("cjk.rs")),
+            ("european.rs", include_str!("european.rs")),
+            ("cloud/mod.rs", include_str!("cloud/mod.rs")),
+            ("cloud/cjk.rs", include_str!("cloud/cjk.rs")),
+            ("cloud/european.rs", include_str!("cloud/european.rs")),
+        ];
+        // Built at run time, so that this test does not find its own patterns.
+        let entities = ["#", "amp;", "lt;", "gt;", "quot;", "apos;"].map(|tail| format!("&{tail}"));
+        for (file, source) in sources {
+            for entity in &entities {
+                assert!(!source.contains(entity.as_str()), "{entity} in {file}");
+            }
+        }
+    }
 
     #[test]
     fn translated_languages_have_localized_delete_confirm_and_sync_copy() {

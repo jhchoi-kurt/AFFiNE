@@ -10,8 +10,10 @@ use ui_tokens::{ThemeMode, icons};
 
 use super::{
     MODAL_ID, SettingsModal, WorkspaceSummary,
+    account_security::retry_button,
     controls::{FocusStops, control_row, description_text, focus_stop, section, value_row},
     i18n::strings_for,
+    notifications_page::error_line,
     template_picker::{TemplateTarget, menu_state, template_selector, toggle_switch},
 };
 use crate::{
@@ -32,6 +34,7 @@ const RESET_SYNC_ID: &str = "desktop.settings.preference.reset_sync";
 const DELETE_WORKSPACE_ID: &str = "desktop.settings.preference.delete_workspace";
 const LEAVE_WORKSPACE_ID: &str = "desktop.settings.preference.leave_workspace";
 const WORKSPACE_ROLE_PENDING_ID: &str = "desktop.settings.preference.workspace_access_loading";
+const WORKSPACE_ROLE_RETRY_ID: &str = "desktop.settings.preference.workspace_access.retry";
 
 pub(super) struct DeleteWorkspacePrompt {
     pub(super) open: bool,
@@ -110,6 +113,7 @@ impl SettingsModal {
         let mode = state.theme;
         let palette = self.palette;
         let t = strings_for(&state.display_language);
+        let c = t.cloud;
         let ls = crate::i18n::local_share(crate::i18n::Locale::parse(&state.display_language));
         let template_settings = state.store.template_settings();
         let active_doc = state
@@ -203,7 +207,7 @@ impl SettingsModal {
                 .child(enable_stop.probe());
             info_rows.push(control_row(
                 ls.sync_affine_cloud,
-                "Access this workspace from your other devices.",
+                c.enable_cloud_desc,
                 btn,
                 stacked,
                 palette,
@@ -331,20 +335,30 @@ impl SettingsModal {
         }
         let template_section = section(Some(t.template_section), template_rows, palette);
 
+        let (storage, sharing) = match cloud_owner {
+            Some(owner) => {
+                self.workspace_cloud_sections(t, owner == Some(true), stacked, stops, window, app)
+            }
+            None => (None, None),
+        };
+        let role_failed = cloud_owner == Some(None) && {
+            let members = &self.shell.read(app).collab.members;
+            !members.is_busy() && members.error().is_some()
+        };
         let (danger_id, danger_label, danger_desc, danger_fg, role_pending, is_non_owner_cloud) =
             match cloud_owner {
                 Some(None) => (
                     WORKSPACE_ROLE_PENDING_ID,
-                    "Checking workspace role…",
-                    "Loading workspace permissions…",
+                    c.checking_role,
+                    c.checking_role_desc,
                     palette.text_secondary,
                     true,
                     false,
                 ),
                 Some(Some(false)) => (
                     LEAVE_WORKSPACE_ID,
-                    "Leave workspace",
-                    "Remove your access to this cloud workspace.",
+                    c.leave_workspace,
+                    c.leave_workspace_desc,
                     palette.danger,
                     false,
                     true,
@@ -448,7 +462,33 @@ impl SettingsModal {
                 .text_color(palette.text_secondary),
         );
 
-        let mut action_rows = vec![div().child(delete_row)];
+        let mut action_rows = vec![if role_failed {
+            let shell = self.shell.downgrade();
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .p(px(10.0))
+                .child(error_line(
+                    "desktop.settings.preference.workspace_access.error",
+                    c.role_failed,
+                    palette,
+                ))
+                .child(retry_button(
+                    WORKSPACE_ROLE_RETRY_ID,
+                    c.retry,
+                    palette,
+                    stops,
+                    window,
+                    app,
+                    move |app| {
+                        let _ = shell.update(app, |view, cx| view.load_workspace_members(true, cx));
+                    },
+                ))
+        } else {
+            div().child(delete_row)
+        }];
         if can_reset_sync {
             let stop = focus_stop(RESET_SYNC_ID, stops, window, app);
             let focused = stop.handle.is_focused(window);
@@ -508,12 +548,9 @@ impl SettingsModal {
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.text_secondary)
-                                .child("Reset sync status"),
+                                .child(c.reset_sync),
                         )
-                        .child(description_text(
-                            "Reset local sync state and pull changes from the server.",
-                            palette,
-                        )),
+                        .child(description_text(c.reset_sync_desc, palette)),
                 )
                 .child(
                     svg()
@@ -525,11 +562,11 @@ impl SettingsModal {
             action_rows.push(div().child(reset_row));
         }
 
-        vec![
-            info_section,
-            template_section,
-            section(None, action_rows, palette),
-        ]
+        let mut sections = vec![info_section, template_section];
+        sections.extend(sharing);
+        sections.push(section(None, action_rows, palette));
+        sections.extend(storage);
+        sections
     }
 }
 
@@ -637,16 +674,16 @@ pub(super) fn render_delete_confirm_overlay(
             description: ui::snap_id!("desktop.settings.delete_workspace_confirm.description"),
         },
         title: if leave {
-            "Leave workspace?".into()
+            t.cloud.leave_title.into()
         } else {
             t.delete_workspace_title.into()
         },
         description: if leave {
-            format!("Leaving ({ws_name}) will remove your access to this cloud workspace.").into()
+            t.cloud.leave_workspace_desc.into()
         } else {
             t.delete_workspace_confirm_desc(&ws_name).into()
         },
-        confirm_label: if leave { "Leave" } else { t.delete },
+        confirm_label: if leave { t.cloud.leave } else { t.delete },
         language: &shell_read.state().display_language,
         writable,
         focus: &state.buttons,

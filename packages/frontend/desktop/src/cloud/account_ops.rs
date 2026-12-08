@@ -4,12 +4,12 @@ use std::{cell::RefCell, rc::Rc};
 
 use affine_client::{
     auth::AccountAccess,
-    remote::{Quota, RemoteError, SessionInfo},
+    remote::{AccountSecurity as AccountSignInMeta, Quota, RemoteError, SessionInfo},
 };
 use affine_store::AccountScope;
 use ui::Context;
 
-use super::controller::{DesktopCloud, DesktopCloudServices};
+use super::{DesktopCloudServices, controller::DesktopCloud};
 use crate::{DesktopShellView, doc_store::WorkspaceKind};
 
 pub(super) fn services_mut(
@@ -47,6 +47,9 @@ impl DesktopCloud {
         state
             .account_security
             .retain(|scope, _| self.coordinator.access(scope) != AccountAccess::SignedOut);
+        state
+            .settings
+            .retain_active(|scope| self.coordinator.access(scope) == AccountAccess::Active);
     }
 
     pub(super) async fn fetch_quota(&mut self, scope: &AccountScope) -> Result<Quota, RemoteError> {
@@ -113,14 +116,19 @@ impl DesktopShellView {
         expected_generation: Option<u64>,
         quota: Option<Result<Quota, RemoteError>>,
         sessions: Option<Result<Vec<SessionInfo>, RemoteError>>,
+        sign_in: Option<Result<AccountSignInMeta, RemoteError>>,
         cx: &mut Context<Self>,
     ) {
         if self.cloud.access(&scope) != AccountAccess::Active
             || self.cloud.auth_generation(&scope) != expected_generation
         {
             self.cloud.account_security.remove(&scope);
+            self.cloud.settings.forget(&scope);
             cx.notify();
             return;
+        }
+        if let Some(result) = sign_in {
+            self.cloud.settings.apply_sign_in(&scope, result);
         }
         let entry = self.cloud.account_security.entry(scope).or_default();
         if let Some(res) = quota {
@@ -178,19 +186,34 @@ impl DesktopShellView {
         cx.notify();
     }
 
-    /// Load missing quota and/or active-device sessions for `scope` inside one `run_cloud` pass so
-    /// concurrent initial requests never contend on `cloud_runtime`.
+    /// Load missing quota, active-device sessions, and sign-in facts (email and password state)
+    /// for `scope` inside one `run_cloud` pass so concurrent initial requests never contend on
+    /// `cloud_runtime`.
     pub fn fetch_account_security(
         &mut self,
         scope: AccountScope,
         want_quota: bool,
         want_sessions: bool,
+        want_sign_in: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.cloud_available()
-            || self.cloud_runtime.is_none()
-            || self.cloud.access(&scope) != AccountAccess::Active
-        {
+        if !self.cloud_available() || self.cloud.access(&scope) != AccountAccess::Active {
+            return;
+        }
+        if self.cloud_runtime.is_none() {
+            // Another account action holds the runtime. Clearing the asked errors lets the page
+            // load them again once the runtime is back, so a Retry is never lost.
+            let state = self
+                .cloud
+                .account_security
+                .entry(scope.clone())
+                .or_default();
+            let mut cleared = want_quota && state.quota_error.take().is_some();
+            cleared |= want_sessions && state.sessions_error.take().is_some();
+            cleared |= want_sign_in && self.cloud.settings.clear_sign_in_error(&scope);
+            if cleared {
+                cx.notify();
+            }
             return;
         }
         let state = self
@@ -200,7 +223,13 @@ impl DesktopShellView {
             .or_default();
         let need_quota = want_quota && !state.quota_loading;
         let need_sessions = want_sessions && !state.sessions_loading;
-        if !need_quota && !need_sessions {
+        let need_sign_in = want_sign_in && self.cloud.settings.begin_sign_in(&scope);
+        let state = self
+            .cloud
+            .account_security
+            .entry(scope.clone())
+            .or_default();
+        if !need_quota && !need_sessions && !need_sign_in {
             return;
         }
         if need_quota {
@@ -226,10 +255,22 @@ impl DesktopShellView {
                 } else {
                     None
                 };
-                Ok((quota, sessions))
+                let sign_in = if need_sign_in {
+                    Some(cloud.sign_in_meta(&task_scope).await)
+                } else {
+                    None
+                };
+                Ok((quota, sessions, sign_in))
             },
-            move |this, (quota, sessions), cx| {
-                this.apply_account_security_result(scope, expected_generation, quota, sessions, cx);
+            move |this, (quota, sessions, sign_in), cx| {
+                this.apply_account_security_result(
+                    scope,
+                    expected_generation,
+                    quota,
+                    sessions,
+                    sign_in,
+                    cx,
+                );
             },
             cx,
         );
@@ -237,12 +278,12 @@ impl DesktopShellView {
 
     /// Load storage quota for `scope` unless it is already loading.
     pub fn fetch_account_quota(&mut self, scope: AccountScope, cx: &mut Context<Self>) {
-        self.fetch_account_security(scope, true, false, cx);
+        self.fetch_account_security(scope, true, false, false, cx);
     }
 
     /// Load signed-in sessions / devices for `scope` unless already loading.
     pub fn fetch_account_sessions(&mut self, scope: AccountScope, cx: &mut Context<Self>) {
-        self.fetch_account_security(scope, false, true, cx);
+        self.fetch_account_security(scope, false, true, false, cx);
     }
 
     /// Revoke one device session. If `session_id` matches the active local session, route through

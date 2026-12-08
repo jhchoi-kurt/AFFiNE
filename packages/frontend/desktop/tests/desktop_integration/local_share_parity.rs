@@ -301,6 +301,8 @@ impl CatalogPort for MockCloudHost {
     }
 }
 
+unsupported_settings_ports!(MockCloudHost);
+
 impl ServerProbePort for MockCloudHost {
     fn probe<'a>(&'a mut self, _: &'a CanonicalOrigin) -> RemoteFuture<'a, ServerProbe> {
         Box::pin(async {

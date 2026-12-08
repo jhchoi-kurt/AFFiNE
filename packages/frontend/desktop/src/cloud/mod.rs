@@ -18,6 +18,7 @@ mod migration;
 pub(crate) mod notifications;
 pub mod public_reader;
 mod replica_clock;
+mod settings_ops;
 mod share_ops;
 mod shell;
 mod sign_in_style;
@@ -28,6 +29,7 @@ pub(crate) mod view;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 pub mod web_replica;
+mod workspace_settings_ops;
 
 pub use account_ops::AccountSecurityState;
 pub use collab::{
@@ -35,13 +37,17 @@ pub use collab::{
     HistoryModalState, HistoryTab, InviteModalState, InviteOutcomeKind, LeaveWorkspaceChoice,
     MembersPanelState, SharePublishState, StreamPorts,
 };
-pub use controller::{DesktopCloud, DesktopCloudHost, DesktopCloudServices, DesktopSignInAction};
+pub use controller::{DesktopCloud, DesktopCloudHost, DesktopSignInAction};
 pub use deployment::DesktopReleaseChannel;
 #[cfg(not(target_family = "wasm"))]
 pub use loopback::{DesktopOAuthCallback, DesktopOAuthListener};
 pub use migration::{DesktopMigration, DesktopMigrationHost};
 pub use public_reader::{
     PUBLIC_SECTION_PAGE_SIZE, PublicDocView, PublicParagraph, PublicReaderState, PublicReaderView,
+};
+pub use settings_ops::{
+    AccountSettingsState, CloudSettingsState, DeleteAccountError, NotificationMail,
+    NotificationSettingsState, SettingsError, WorkspaceSettingsState,
 };
 pub use sign_in_style::ExternalUrlObserver;
 #[cfg(not(target_family = "wasm"))]
@@ -56,7 +62,10 @@ use affine_client::{
     WorkspaceSession, WorkspaceSyncStatus,
     auth::{AccountAccess, SignInStep, SignOutChoice},
     enable_cloud::EnableCloudPhase,
-    remote::{AccountProfile, LoginMethod, RemoteError, RemoteWorkspace},
+    remote::{
+        AccountPort, AccountProfile, CatalogPort, LoginMethod, RemoteError, RemoteWorkspace,
+        ServerProbePort, SessionPort, UserSettingsPort, WorkspaceSettingsPort,
+    },
     server::ServerEntry,
     space_sync::Collaborator,
 };
@@ -68,6 +77,21 @@ pub use affine_store::{
 use sha2::{Digest, Sha256};
 
 use crate::{DesktopDocStore, DesktopWorkspace, WorkspaceKind};
+
+/// Services supplied by the composition root. These ports carry domain types.
+pub trait DesktopCloudServices:
+    SessionPort + CatalogPort + ServerProbePort + UserSettingsPort + AccountPort + WorkspaceSettingsPort
+{
+}
+impl<T> DesktopCloudServices for T where
+    T: SessionPort
+        + CatalogPort
+        + ServerProbePort
+        + UserSettingsPort
+        + AccountPort
+        + WorkspaceSettingsPort
+{
+}
 
 /// Platform delivery for a flow that the shell already opened.
 pub enum DesktopAuthCallback {
@@ -100,6 +124,7 @@ pub struct DesktopCloudState {
     pub(crate) servers: Vec<ServerEntry>,
     pub(crate) accounts: BTreeMap<AccountScope, DesktopCloudAccount>,
     pub(crate) account_security: BTreeMap<AccountScope, AccountSecurityState>,
+    pub(crate) settings: CloudSettingsState,
     pub(crate) session_ids: BTreeMap<AccountScope, String>,
     pub(crate) access: BTreeMap<AccountScope, AccountAccess>,
     pub(crate) auth_generations: BTreeMap<AccountScope, u64>,

@@ -317,6 +317,8 @@ impl CatalogPort for TestCloud {
     }
 }
 
+unsupported_settings_ports!(TestCloud);
+
 impl ServerProbePort for TestCloud {
     fn probe<'a>(&'a mut self, _: &'a CanonicalOrigin) -> RemoteFuture<'a, ServerProbe> {
         Box::pin(async {

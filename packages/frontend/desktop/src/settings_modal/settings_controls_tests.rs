@@ -46,26 +46,27 @@ fn test_origin() -> CanonicalOrigin {
     CanonicalOrigin::parse("https://app.affine.pro").expect("origin")
 }
 
-fn test_scope() -> AccountScope {
+pub(super) fn test_scope() -> AccountScope {
     AccountScope {
         origin: test_origin(),
         user_id: "lin".into(),
     }
 }
 
-struct MockState {
-    signed_in: bool,
-    fail_quota: bool,
-    protocol_error_quota: bool,
-    fail_sessions: bool,
-    quota: Option<Quota>,
-    sessions: Vec<SessionInfo>,
-    revoked_sessions: Vec<String>,
-    left_workspaces: Vec<String>,
-    fail_leave: bool,
-    is_owner: bool,
-    pending_pushes: Arc<AtomicUsize>,
-    reset_inventory_calls: Arc<AtomicUsize>,
+pub(super) struct MockState {
+    pub(super) signed_in: bool,
+    pub(super) fail_quota: bool,
+    pub(super) protocol_error_quota: bool,
+    pub(super) fail_sessions: bool,
+    pub(super) quota: Option<Quota>,
+    pub(super) sessions: Vec<SessionInfo>,
+    pub(super) revoked_sessions: Vec<String>,
+    pub(super) left_workspaces: Vec<String>,
+    pub(super) fail_leave: bool,
+    pub(super) is_owner: bool,
+    pub(super) pending_pushes: Arc<AtomicUsize>,
+    pub(super) reset_inventory_calls: Arc<AtomicUsize>,
+    pub(super) settings: super::settings_cloud_ui_tests::SettingsMock,
 }
 
 impl Default for MockState {
@@ -97,12 +98,13 @@ impl Default for MockState {
             is_owner: false,
             pending_pushes: Arc::new(AtomicUsize::new(0)),
             reset_inventory_calls: Arc::new(AtomicUsize::new(0)),
+            settings: Default::default(),
         }
     }
 }
 
 #[derive(Clone)]
-struct MockCloud(Rc<RefCell<MockState>>);
+pub(super) struct MockCloud(pub(super) Rc<RefCell<MockState>>);
 
 struct TrackingPeer {
     pending_pushes: Arc<AtomicUsize>,
@@ -444,8 +446,14 @@ impl WorkspaceMembersPort for MockMembers {
         _: &'a AccountScope,
         _: &'a str,
     ) -> RemoteFuture<'a, WorkspaceCapabilities> {
-        let is_owner = self.0.borrow().is_owner;
+        let (is_owner, fail) = {
+            let state = self.0.borrow();
+            (state.is_owner, state.settings.fail_capabilities)
+        };
         Box::pin(async move {
+            if fail {
+                return Err(RemoteError::TransientNetwork);
+            }
             Ok(WorkspaceCapabilities {
                 users_read: true,
                 users_manage: true,
@@ -572,7 +580,7 @@ impl WorkspaceMembersPort for MockMembers {
     }
 }
 
-fn attach_mock_cloud(session: &Session, shared: &Rc<RefCell<MockState>>) {
+pub(super) fn attach_mock_cloud(session: &Session, shared: &Rc<RefCell<MockState>>) {
     let mock = MockCloud(shared.clone());
     let members = MockMembers(shared.clone());
     session.shell(|view, _, cx| {
@@ -645,8 +653,16 @@ mod cases {
 
         shared.borrow_mut().fail_quota = false;
         shared.borrow_mut().fail_sessions = false;
+        scroll_settings_down(&session);
         session.click("desktop.settings.account.quota.retry");
         session.run_until_parked();
+        session.shell(|_, window, _| {
+            let elements = &window.frame_snapshot().elements;
+            let quota = elements
+                .get("desktop.settings.account.quota")
+                .expect("quota bar");
+            assert_eq!(quota.text.as_deref(), Some("1.45 GB / 10.00 GB"));
+        });
         scroll_settings_down(&session);
         session.click("desktop.settings.account.devices.retry");
         session.run_until_parked();
@@ -654,10 +670,6 @@ mod cases {
 
         session.shell(|view, window, _| {
             let elements = &window.frame_snapshot().elements;
-            let quota = elements
-                .get("desktop.settings.account.quota")
-                .expect("quota bar");
-            assert_eq!(quota.text.as_deref(), Some("1.45 GB / 10.00 GB"));
             assert!(elements.contains_key("desktop.settings.account.device.0"));
             assert!(elements.contains_key("desktop.settings.account.device.1"));
             assert_eq!(view.cloud.current_session_id(&test_scope()), Some("sess-1"));
@@ -922,7 +934,7 @@ mod cases {
     }
 
     fn tab_to_snapshot(session: &Session, id: &str) {
-        for _ in 0..32 {
+        for _ in 0..64 {
             let focused = session.shell(|_, window, _| {
                 window
                     .frame_snapshot()
@@ -980,6 +992,7 @@ mod cases {
                     storage_limit_bytes: Some(100),
                 })),
                 Some(Ok(shared.borrow().sessions.clone())),
+                None,
                 cx,
             );
             assert!(
@@ -995,6 +1008,7 @@ mod cases {
                 old_gen,
                 None,
                 Some(Ok(shared.borrow().sessions.clone())),
+                None,
                 cx,
             );
             view.apply_revoke_session_result(scope.clone(), "sess-2", old_gen, Ok(()), cx);
@@ -1004,7 +1018,7 @@ mod cases {
             );
 
             view.cloud.access.insert(scope.clone(), AccountAccess::Active);
-            view.fetch_account_security(scope, true, true, cx);
+            view.fetch_account_security(scope, true, true, false, cx);
         });
         session.run_until_parked();
 
@@ -1012,6 +1026,8 @@ mod cases {
         shared.borrow_mut().protocol_error_quota = false;
         tab_to_snapshot(&session, "desktop.settings.account.quota.retry");
         press_key(&session, "enter");
+        // The frame after the first wait loads what the busy runtime deferred.
+        session.run_until_parked();
         session.run_until_parked();
         session.shell(|_, window, _| {
             assert!(

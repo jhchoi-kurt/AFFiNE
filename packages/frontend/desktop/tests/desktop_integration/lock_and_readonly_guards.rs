@@ -396,6 +396,8 @@ impl CatalogPort for ReadonlyCloudHost {
     }
 }
 
+unsupported_settings_ports!(ReadonlyCloudHost);
+
 impl ServerProbePort for ReadonlyCloudHost {
     fn probe<'a>(&'a mut self, _: &'a CanonicalOrigin) -> RemoteFuture<'a, ServerProbe> {
         Box::pin(async {

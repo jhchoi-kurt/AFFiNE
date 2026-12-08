@@ -10,22 +10,18 @@ use affine_client::{
     },
     host::PlatformKind,
     remote::{
-        CaptchaProof, CatalogPort, LoginExchange, LoginMethod, LoginPreflight, OAuthStart,
-        RefreshAttempt, RemoteError, RemoteFuture, RemoteWorkspace, ServerProbe, ServerProbePort,
-        SessionGrant, SessionInfo, SessionPort, ensure_supported_server_version,
+        CaptchaProof, LoginExchange, LoginMethod, LoginPreflight, OAuthStart, RefreshAttempt,
+        RemoteError, RemoteFuture, RemoteWorkspace, ServerProbe, SessionGrant, SessionInfo,
+        SessionPort, ensure_supported_server_version,
     },
     server::{ServerEntry, ServerRegistry},
 };
 use affine_store::{AccountScope, CanonicalOrigin};
 
 use super::{
-    DesktopCloudAccount, DesktopCloudState, DesktopCloudWorkspace, DesktopMigration,
-    DesktopReleaseChannel, account_ops::services_mut, valid_sign_in_email,
+    DesktopCloudAccount, DesktopCloudServices, DesktopCloudState, DesktopCloudWorkspace,
+    DesktopMigration, DesktopReleaseChannel, account_ops::services_mut, valid_sign_in_email,
 };
-
-/// Services supplied by the composition root. These ports carry domain types.
-pub trait DesktopCloudServices: SessionPort + CatalogPort + ServerProbePort {}
-impl<T: SessionPort + CatalogPort + ServerProbePort> DesktopCloudServices for T {}
 
 /// Host work that applies account changes to storage and the running transports.
 pub trait DesktopCloudHost {
@@ -113,7 +109,7 @@ pub struct DesktopCloud {
     flow: Option<SignInFlow>,
     pub(crate) migration: Option<DesktopMigration>,
     required_scope: Option<AccountScope>,
-    accounts: std::collections::BTreeMap<AccountScope, DesktopCloudAccount>,
+    pub(super) accounts: std::collections::BTreeMap<AccountScope, DesktopCloudAccount>,
     // A server can require a captcha before it sends a code or link.
     checked_flow: bool,
     pub(crate) notice: Option<String>,

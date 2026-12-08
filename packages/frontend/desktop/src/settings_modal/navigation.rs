@@ -95,6 +95,7 @@ impl SettingsModal {
             .line_height(px(26.0))
             .font_weight(FontWeight::SEMIBOLD)
             .child(t.settings);
+        let notifications = account.shows_notifications();
         let card = account.render(self, page, selection, stops, window, app);
         let avatar = workspace_avatar(&workspace, &self.shell, app);
         stops.set_scroll(scroll.cloned());
@@ -173,7 +174,14 @@ impl SettingsModal {
                 .min_h(ui::relative(1.0))
                 .gap(px(16.0))
                 .pb(px(12.0))
-                .child(group(general_header, &Page::GENERAL))
+                .child(group(
+                    general_header,
+                    if notifications {
+                        &Page::GENERAL_SIGNED_IN
+                    } else {
+                        &Page::GENERAL
+                    },
+                ))
                 .child(group(workspace_header, tabs))
                 .child(div().flex_1())
                 .child(item(Page::About));
@@ -187,12 +195,17 @@ impl SettingsModal {
             } else {
                 &Page::ALL
             };
+            let tabs = tabs.iter().copied().flat_map(|tab| {
+                let extra =
+                    (notifications && tab == Page::Shortcuts).then_some(Page::Notifications);
+                std::iter::once(tab).chain(extra)
+            });
             nav.pt(px(12.0)).pb(px(6.0)).child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap(px(4.0))
-                    .children(tabs.iter().copied().map(&mut item)),
+                    .children(tabs.map(&mut item)),
             )
         }
     }

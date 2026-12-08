@@ -90,6 +90,10 @@ pub(super) fn scroll_area(id: &'static str, region: &ScrollRegion, body: Div) ->
         .min_h_0()
         .overflow_hidden()
         .on_scroll(region.scroll_handler())
+        .snapshot_scroll_range(
+            ui::point(px(0.0), px(region.axis.get().offset)),
+            ui::point(px(0.0), px(region.axis.get().max)),
+        )
         .child(ScrollBody {
             body: body.into_any_element(),
             region: region.clone(),
@@ -219,6 +223,10 @@ pub(super) struct FocusStops {
 impl FocusStops {
     pub(super) fn set_scroll(&mut self, scroll: Option<ScrollRegion>) {
         self.scroll = scroll;
+    }
+
+    pub(super) fn first(&self) -> Option<FocusHandle> {
+        self.stops.first().map(|stop| stop.handle.clone())
     }
 
     pub(super) fn step(&self, backward: bool, window: &mut Window, app: &mut App) -> bool {

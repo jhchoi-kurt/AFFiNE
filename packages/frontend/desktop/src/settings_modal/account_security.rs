@@ -122,7 +122,7 @@ fn format_session_expiry(expires_at_ms: Option<i64>) -> String {
 
 /// Kick off initial quota and session fetches once per active account while inside Account page.
 pub(super) fn ensure_loaded(shell: &Entity<DesktopShellView>, scope: &AccountScope, app: &mut App) {
-    let (need_quota, need_sessions) = {
+    let (need_quota, need_sessions, need_sign_in) = {
         let view = shell.read(app);
         if !view.cloud_available() || view.cloud.access(scope) != AccountAccess::Active {
             return;
@@ -133,18 +133,23 @@ pub(super) fn ensure_loaded(shell: &Entity<DesktopShellView>, scope: &AccountSco
         let need_sessions = sec.is_none_or(|s| {
             !s.sessions_loading && !s.sessions_loaded && s.sessions_error.is_none()
         });
-        (need_quota, need_sessions)
+        let need_sign_in =
+            view.cloud.settings.accounts.get(scope).is_none_or(|s| {
+                s.sign_in.is_none() && !s.sign_in_loading && s.sign_in_error.is_none()
+            });
+        (need_quota, need_sessions, need_sign_in)
     };
-    if need_quota || need_sessions {
+    if need_quota || need_sessions || need_sign_in {
         let s = scope.clone();
         shell.update(app, |view, cx| {
-            view.fetch_account_security(s, need_quota, need_sessions, cx)
+            view.fetch_account_security(s, need_quota, need_sessions, need_sign_in, cx)
         });
     }
 }
 
-fn retry_button(
+pub(super) fn retry_button(
     retry_id: &'static str,
+    label: &'static str,
     palette: DesktopPalette,
     stops: &mut FocusStops,
     window: &mut Window,
@@ -158,7 +163,7 @@ fn retry_button(
     let action = Rc::new(action);
     let click_action = Rc::clone(&action);
     let key_stop = stop.clone();
-    let mut button = action_button(retry_id, "Retry", palette, false, false)
+    let mut button = action_button(retry_id, label, palette, false, false)
         .track_focus(&stop.handle)
         .snapshot_focused(focused)
         .relative()
@@ -193,6 +198,9 @@ impl SettingsModal {
         app: &mut App,
     ) -> Div {
         let palette = self.palette;
+        let retry_label = super::i18n::strings_for(&self.shell.read(app).state().display_language)
+            .cloud
+            .retry;
         let loading = sec.is_some_and(|s| s.quota_loading);
         let error = sec.and_then(|s| s.quota_error.as_deref());
         let quota = sec.and_then(|s| s.quota.as_ref());
@@ -222,6 +230,7 @@ impl SettingsModal {
                 )
                 .child(retry_button(
                     "desktop.settings.account.quota.retry",
+                    retry_label,
                     palette,
                     stops,
                     window,
@@ -308,6 +317,9 @@ impl SettingsModal {
         app: &mut App,
     ) -> Div {
         let palette = self.palette;
+        let retry_label = super::i18n::strings_for(&self.shell.read(app).state().display_language)
+            .cloud
+            .retry;
         let loading = sec.is_some_and(|s| s.sessions_loading);
         let error = sec.and_then(|s| s.sessions_error.as_deref());
         let sessions = sec.map(|s| s.sessions.as_slice()).unwrap_or(&[]);
@@ -343,6 +355,7 @@ impl SettingsModal {
                     )
                     .child(retry_button(
                         "desktop.settings.account.devices.retry",
+                        retry_label,
                         palette,
                         stops,
                         window,

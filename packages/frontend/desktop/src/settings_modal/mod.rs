@@ -1,7 +1,10 @@
 //! Desktop settings navigation and its responsive modal.
 
 mod about_page;
+mod account_avatar;
+mod account_delete;
 mod account_page;
+mod account_profile;
 mod account_security;
 mod controls;
 mod editor_page;
@@ -13,6 +16,7 @@ mod language;
 mod members;
 mod members_rows;
 mod navigation;
+mod notifications_page;
 mod pages;
 mod properties_page;
 mod property_row;
@@ -22,7 +26,10 @@ mod template_picker;
 mod text_input;
 mod workspace_pages;
 mod workspace_profile;
+mod workspace_sharing;
 
+#[cfg(test)]
+mod settings_cloud_ui_tests;
 #[cfg(test)]
 mod settings_controls_tests;
 
@@ -105,6 +112,7 @@ impl RenderOnce for SettingsModal {
         let account_card = account_page::AccountCard::of(self.shell.read(app));
         let page = match *selection.read(app) {
             Page::Account if !account_card.opens_account() => Page::Appearance,
+            Page::Notifications if !account_card.shows_notifications() => Page::Appearance,
             Page::Members if !is_cloud => Page::Preference,
             other => other,
         };
@@ -154,6 +162,10 @@ impl RenderOnce for SettingsModal {
         let close_key_shell = shell.clone();
         let delete_prompt = workspace_pages::DeleteWorkspacePrompt::keyed(window, app);
         let revoke_prompt = account_security::RevokeSessionPrompt::keyed(window, app);
+        let account_prompt = account_delete::DeleteAccountPrompt::keyed(window, app);
+        let tab_account_prompt = account_prompt.clone();
+        let key_account_prompt = account_prompt.clone();
+        let key_account_shell = self.shell.downgrade();
         let lang_menu = language::menu_state(window, app);
         let tpl_menu = template_picker::menu_state(window, app);
         let date_menu = editor_page::date_format_menu_state(window, app);
@@ -182,6 +194,14 @@ impl RenderOnce for SettingsModal {
             window,
             app,
         );
+        let account_overlay = account_delete::render_delete_account_overlay(
+            &account_prompt,
+            &self.shell,
+            palette,
+            mode,
+            window,
+            app,
+        );
         let modal = div()
             .id(MODAL_ID)
             .snapshot(MODAL_ID, Some("desktop.shell.root"))
@@ -197,6 +217,7 @@ impl RenderOnce for SettingsModal {
                     && !m.platform
                     && !tab_delete_prompt.read(app).open
                     && tab_revoke_prompt.read(app).target.is_none()
+                    && !account_delete::DeleteAccountPrompt::is_open(&tab_account_prompt, app)
                     && stops.step(m.shift, window, app)
                 {
                     window.prevent_default();
@@ -208,6 +229,14 @@ impl RenderOnce for SettingsModal {
                     if key_delete_prompt.read(app).open {
                         workspace_pages::DeleteWorkspacePrompt::close(
                             &key_delete_prompt,
+                            window,
+                            app,
+                        );
+                    } else if account_delete::DeleteAccountPrompt::is_open(&key_account_prompt, app)
+                    {
+                        account_delete::DeleteAccountPrompt::close(
+                            &key_account_prompt,
+                            &key_account_shell,
                             window,
                             app,
                         );
@@ -264,6 +293,7 @@ impl RenderOnce for SettingsModal {
                 .child(pane)
                 .children(delete_overlay)
                 .children(revoke_overlay)
+                .children(account_overlay)
                 .child(
                     button("desktop.settings.close")
                         .track_focus(&close_focus)

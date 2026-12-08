@@ -1,6 +1,7 @@
 use super::SettingsStrings;
 
 pub(super) const FR: SettingsStrings = SettingsStrings {
+    cloud: &super::cloud::european::FR,
     account: [
         "Compte",
         "Gérez votre compte AFFiNE Cloud.",
@@ -169,6 +170,7 @@ pub(super) const FR: SettingsStrings = SettingsStrings {
 };
 
 pub(super) const DE: SettingsStrings = SettingsStrings {
+    cloud: &super::cloud::european::DE,
     account: [
         "Konto",
         "Verwalte dein AFFiNE Cloud-Konto.",
@@ -337,6 +339,7 @@ pub(super) const DE: SettingsStrings = SettingsStrings {
 };
 
 pub(super) const ES: SettingsStrings = SettingsStrings {
+    cloud: &super::cloud::european::ES,
     account: [
         "Cuenta",
         "Administra tu cuenta de AFFiNE Cloud.",
@@ -505,6 +508,7 @@ pub(super) const ES: SettingsStrings = SettingsStrings {
 };
 
 pub(super) const PT_BR: SettingsStrings = SettingsStrings {
+    cloud: &super::cloud::european::PT_BR,
     account: [
         "Conta",
         "Gerencie sua conta do AFFiNE Cloud.",
