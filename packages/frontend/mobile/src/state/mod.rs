@@ -10,6 +10,7 @@ mod collab;
 mod derived;
 mod discussion;
 mod home;
+mod page_chrome;
 mod page_session;
 mod settings;
 mod text_field;
@@ -60,16 +61,21 @@ pub use discussion::{
 };
 use home::HomeState;
 pub(crate) use home::{NEW_PAGE_ID, TAB_BAR_HEIGHT, home_copy};
+pub use page_chrome::{
+    IMMERSIVE_CHROME_HIDE_MS, IMMERSIVE_TAP_SLOP, ImmersiveTap, JournalActivity,
+    PAGE_TITLE_SCROLL_Y,
+};
 pub use page_session::{DocAction, PageSession, TocEntry, VIEW_MODE_SWITCH};
 pub use settings::{
     ExperimentalFlag, SettingRowInteraction, SettingsGroupId, SettingsState, ThemePreference,
 };
 pub use text_field::FieldScroll;
 pub(crate) use text_field::{CaretMove, SEARCH_TEXT_SIZE, TextFieldMut, utf16_to_byte};
-pub(crate) use workspace::stored_doc_time;
 pub use workspace::{
-    DocRole, MobileCollection, MobileDocBlock, MobileDocRecord, WorkspaceData, WorkspaceSummary,
+    DocRole, MobileCollection, MobileDocBlock, MobileDocProperty, MobileDocRecord, WorkspaceData,
+    WorkspaceSummary,
 };
+pub(crate) use workspace::{NavigationTargets, stored_doc_time};
 
 use crate::strings::{MobileLocale, MobileStrings};
 pub(crate) use block_search::BlockRow;
@@ -158,6 +164,7 @@ pub enum MobileSheet {
     Export,
     Comments,
     Notifications,
+    JournalActivity,
 }
 
 impl MobileSheet {
@@ -185,6 +192,7 @@ impl MobileSheet {
             Self::Export => strings.export_title,
             Self::Comments => strings.discussion.comments_title,
             Self::Notifications => strings.discussion.notifications_title,
+            Self::JournalActivity => strings.today_activity,
             Self::None => "",
         }
     }
@@ -479,6 +487,9 @@ impl MobileAppState {
                     doc_id,
                     breadcrumb,
                     backlinks,
+                    backlinks_collapsed: false,
+                    outgoing_collapsed: false,
+                    properties_expanded: false,
                 }
             })
         } else {
@@ -518,6 +529,9 @@ impl MobileAppState {
             self.closing_sheet = None;
             if self.active_sheet != MobileSheet::DocInfo {
                 self.page_session.doc_info = None;
+            }
+            if self.active_sheet != MobileSheet::JournalActivity {
+                self.page_session.journal_activity = None;
             }
         }
     }

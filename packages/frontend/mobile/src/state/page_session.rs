@@ -46,6 +46,8 @@ impl PageReveal {
 /// One row of the `DocActions` sheet, in the order of the `0.27.5` mobile page menu.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DocAction {
+    /// `Today's activity` of a journal.
+    JournalActivity,
     /// `Default to Edgeless mode` / `Default to Page mode`, carrying the mode it sets.
     DefaultMode(DocMode),
     Favorite {
@@ -72,6 +74,7 @@ pub enum DocAction {
 impl DocAction {
     pub const fn a11y_id(self) -> &'static str {
         match self {
+            Self::JournalActivity => "mobile.sheet.doc_action.journal_activity",
             Self::DefaultMode(_) => "mobile.sheet.doc_action.default_mode",
             Self::Favorite { .. } => "mobile.sheet.doc_action.favorite",
             Self::ViewInfo => "mobile.sheet.doc_action.view_info",
@@ -88,6 +91,7 @@ impl DocAction {
 
     pub const fn label(self, strings: &MobileStrings) -> &'static str {
         match self {
+            Self::JournalActivity => strings.today_activity,
             Self::DefaultMode(DocMode::Edgeless) => strings.default_to_edgeless,
             Self::DefaultMode(DocMode::Page) => strings.default_to_page,
             Self::Favorite { favorited: true } => strings.remove_from_favorites,
@@ -144,6 +148,9 @@ pub struct PageSession {
     journal_week: Option<(String, String)>,
     pub(crate) journal_month_expanded: bool,
     pub(crate) journal_month_scroll_y: f32,
+    pub(crate) immersive: Option<super::page_chrome::ImmersiveChrome>,
+    /// What the open `Today's activity` lists.
+    pub(crate) journal_activity: Option<super::JournalActivity>,
 }
 
 #[derive(Clone, Debug)]
@@ -151,6 +158,10 @@ pub(crate) struct DocInfoContext {
     pub(crate) doc_id: String,
     pub(crate) breadcrumb: affine_client::BreadcrumbDerivation,
     pub(crate) backlinks: affine_client::BacklinksResult,
+    /// `Backlinks` and `Outgoing links` start expanded, as `PropertyCollapsibleSection` does.
+    pub(crate) backlinks_collapsed: bool,
+    pub(crate) outgoing_collapsed: bool,
+    pub(crate) properties_expanded: bool,
 }
 
 impl PageSession {
@@ -332,6 +343,9 @@ impl MobileAppState {
         };
         let writable = self.can_write_doc(self.active_workspace_id(), doc_id) && !doc.trashed;
         let mut rows = Vec::new();
+        if doc.journal_date.is_some() {
+            rows.push(DocAction::JournalActivity);
+        }
         if writable {
             rows.extend([
                 DocAction::DefaultMode(match doc.primary_mode {
@@ -586,22 +600,6 @@ impl MobileAppState {
     /// Whether an untrashed journal of the active workspace has the journal date `date`.
     pub fn has_journal_on(&self, date: &str) -> bool {
         self.journals_on(date).next().is_some()
-    }
-
-    /// Distinct untrashed documents that `doc_id` links to.
-    pub fn outgoing_link_count(&self, doc_id: &str) -> usize {
-        let Some(doc) = self.doc_by_id(doc_id) else {
-            return 0;
-        };
-        let mut targets: Vec<&str> = doc
-            .outgoing_edges
-            .iter()
-            .map(|e| e.target_doc_id.as_str())
-            .filter(|id| *id != doc_id && self.doc_by_id(id).is_some_and(|d| !d.trashed))
-            .collect();
-        targets.sort_unstable();
-        targets.dedup();
-        targets.len()
     }
 
     /// Set the tag IDs of an untrashed document of the active workspace.

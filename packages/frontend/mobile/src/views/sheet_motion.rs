@@ -120,9 +120,10 @@ pub(super) fn render_sheet_frame(
                 .update(cx, |this, _| {
                     let state = &mut this.state;
                     let offset = state.sheet_scroll_y.clamp(0.0, extent.max_scroll());
-                    let viewport_changed =
-                        matches!(sheet_kind, MobileSheet::Toc | MobileSheet::DocInfo)
-                            && state.sheet_extent.viewport != extent.viewport;
+                    let viewport_changed = matches!(
+                        sheet_kind,
+                        MobileSheet::Toc | MobileSheet::DocInfo | MobileSheet::JournalActivity
+                    ) && state.sheet_extent.viewport != extent.viewport;
                     let changed = offset != state.sheet_scroll_y || viewport_changed;
                     state.sheet_extent = extent;
                     state.sheet_scroll_y = offset;

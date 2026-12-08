@@ -7,6 +7,7 @@ mod cloud_sheets;
 mod collab_widgets;
 mod comments_sheet;
 mod doc_card;
+pub(crate) mod doc_info_properties;
 mod doc_info_sheet;
 mod experimental_sheet;
 mod explorer;
@@ -16,6 +17,7 @@ mod field_text;
 mod history_sheet;
 mod home_header;
 mod home_tree;
+pub(crate) mod journal_activity_sheet;
 mod journal_conflicts;
 mod journal_date_strip;
 mod journals;
@@ -27,6 +29,7 @@ mod notifications_sheet;
 mod page;
 mod page_directory;
 mod page_editor;
+pub(crate) mod page_immersive;
 mod palette;
 mod public_doc_reader;
 mod recent_cards;
@@ -41,7 +44,10 @@ mod sign_in_sheet;
 mod toc_sheet;
 mod workspace_selector;
 
-pub(crate) use doc_info_sheet::{doc_info_crumb_label, doc_info_rows, doc_info_tag_id};
+pub(crate) use doc_info_sheet::{
+    DOC_INFO_BACKLINKS_ID, OUTGOING_LINKS_ID, doc_info_crumb_label, doc_info_outgoing_id,
+    doc_info_tag_id, doc_info_times,
+};
 pub(crate) use journals::{
     JOURNAL_MONTH_VIEWPORT, format_utc_ms, journal_day_start_ms, journal_month_viewport_height,
     month_weeks, shift_iso_date, shift_iso_month, week_days_for_date,
@@ -75,10 +81,9 @@ pub(super) use crate::state::utf16_to_byte;
 use crate::{
     a11y::{
         InMemoryPlatformAccessibility, MobileA11yAction, SafeAreaMetrics, apply_measured_bounds,
-        build_accessibility_tree_with_layout, measure_page_content,
-        perform_a11y_action_with_layout,
+        build_accessibility_tree_with_layout, perform_a11y_action_with_layout,
     },
-    state::{CaretMove, DocMode, MobileAppState, MobileRoute, MobileSheet, MobileTab},
+    state::{CaretMove, DocMode, MobileAppState, MobileRoute, MobileSheet},
 };
 
 pub(super) trait MobileFlexExt: Styled {
@@ -212,31 +217,6 @@ impl MobileShellView {
         }
     }
 
-    pub fn page_editor(&self) -> Option<&ui::Entity<playground::PlaygroundView>> {
-        self.page_editor.entity()
-    }
-
-    /// Let the native host draw the selection UI of the embedded editor (see
-    /// [`NativeSelectionUi`]).
-    pub fn set_native_selection_ui(&mut self, selection_ui: NativeSelectionUi) {
-        self.page_editor.set_selection_ui(selection_ui);
-    }
-
-    pub fn ingest_media_into_active_page(
-        &mut self,
-        input: &affine_client::PickedMediaInput,
-        block_id: &str,
-        now_ms: i64,
-        cx: &mut Context<Self>,
-    ) -> Option<affine_client::InsertedMediaBlock> {
-        let inserted =
-            self.page_editor
-                .ingest_media(&mut self.state, input, block_id, now_ms, cx)?;
-        #[cfg(not(target_family = "wasm"))]
-        self.store_imported_media(cx);
-        Some(inserted)
-    }
-
     pub(crate) fn play_haptic(&mut self, pattern: u8) {
         self.haptic = pattern;
     }
@@ -258,22 +238,6 @@ impl MobileShellView {
         &self.published_a11y_tree
     }
 
-    pub(super) fn open_today_journal(&mut self, now_ms: f64) -> bool {
-        self.state.switch_tab(MobileTab::Journals, now_ms);
-        let today = self.state.today_date.clone();
-        self.state.select_journal_date(&today);
-        self.state.page_session.reset_journal_calendar();
-        self.open_or_create_journal_action(&today, now_ms);
-        true
-    }
-
-    pub(super) fn pick_journal_day(&mut self, date: &str, now_ms: f64) -> bool {
-        if self.state.has_journal_on(date) {
-            return self.state.open_journal_date(date, now_ms);
-        }
-        !self.open_or_create_journal_action(date, now_ms).is_empty()
-    }
-
     pub fn perform_a11y_action(
         &mut self,
         node_id: &str,
@@ -283,6 +247,7 @@ impl MobileShellView {
         let now_ms = self.now_ms(cx);
         if action == MobileA11yAction::Activate
             && (self.perform_export_a11y_action(node_id, cx)
+                || self.perform_page_chrome_a11y_action(node_id, cx)
                 || self.perform_collab_a11y_action(node_id, cx)
                 || self.perform_context_a11y_action(node_id, cx)
                 || self.perform_async_cloud_a11y_action(node_id, cx))
@@ -538,6 +503,7 @@ impl Render for MobileShellView {
         let a11y_bounds: A11yBoundsMap = Rc::new(RefCell::new(HashMap::new()));
         let search_focused = self.search_focus.is_focused(window);
 
+        let chrome = self.resolve_page_chrome(viewport_w, viewport_h);
         let show_tabbar = self
             .state
             .shows_tabbar(viewport_w, viewport_h, keyboard > 0.0);
@@ -618,8 +584,8 @@ impl Render for MobileShellView {
                 page::render_page(
                     &mut self.state,
                     &doc_id,
-                    content_w,
-                    avail_h,
+                    (content_w, avail_h),
+                    chrome,
                     editor_entity,
                     palette,
                     dir,
@@ -757,31 +723,7 @@ impl Render for MobileShellView {
                 move |_, (), window, cx| {
                     let measured = sync_bounds.borrow();
                     let _ = view_entity.update(cx, |this, cx| {
-                        if let MobileRoute::Page(doc_id) = &this.state.route
-                            && let Some(editor) = this.page_editor.entity()
-                        {
-                            let editor = editor.read(cx);
-                            if editor.active_page_id() == Some(doc_id.as_str()) {
-                                let viewport = window.visual_viewport_bounds();
-                                let origin = editor.canvas_origin();
-                                let top = origin.y.max(viewport.origin.y);
-                                let bottom = measured
-                                    .get("mobile.tab.home")
-                                    .map_or(viewport.bottom(), |tab| {
-                                        px(tab.y).min(viewport.bottom())
-                                    });
-                                let clip = ui::Bounds::new(
-                                    ui::point(viewport.origin.x, top),
-                                    ui::size(viewport.size.width, (bottom - top).max(px(0.0))),
-                                );
-                                measure_page_content(
-                                    &mut this.published_a11y_tree,
-                                    editor,
-                                    window,
-                                    clip,
-                                );
-                            }
-                        }
+                        this.measure_page_semantics(&sync_bounds, window, cx);
                         apply_measured_bounds(&mut this.published_a11y_tree, &measured);
                         if let Ok(mut sink) = this.a11y_sink.lock() {
                             sink.publish_tree(&this.published_a11y_tree);

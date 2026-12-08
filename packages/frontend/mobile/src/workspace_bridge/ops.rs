@@ -248,6 +248,30 @@ impl MobileWorkspaceBridge {
         Ok(state.set_doc_tags_scoped(ws_id, doc_id, tags))
     }
 
+    /// Persist the value of a workspace property of a document in `db$docProperties` and
+    /// mirror it into `MobileAppState`.
+    pub fn set_doc_property(
+        &mut self,
+        state: &mut MobileAppState,
+        ws_id: &str,
+        doc_id: &str,
+        property_id: &str,
+        value: &str,
+        now_ms: i64,
+    ) -> ClientResult<bool> {
+        if ws_id != self.session.space_id() || !state.doc_by_id(doc_id).is_some_and(|d| !d.trashed)
+        {
+            return Ok(false);
+        }
+        if !self
+            .session
+            .set_custom_property_value(doc_id, property_id, value, now_ms)?
+        {
+            return Ok(false);
+        }
+        Ok(state.set_doc_property_scoped(ws_id, doc_id, property_id, value))
+    }
+
     /// Persist a primary mode in `db$docProperties` and mirror into `MobileAppState`.
     pub fn set_doc_primary_mode(
         &mut self,

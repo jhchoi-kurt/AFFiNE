@@ -2,13 +2,35 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use affine_client::domain::{
-    CivilDate, CollectionRule, FilterParams, FilterRule, FilterScope, PropertySource,
-    read_property_columns,
+use affine_client::{
+    WorkspaceSession,
+    domain::{
+        CivilDate, CollectionRule, FilterParams, FilterRule, FilterScope, PropertyKind,
+        PropertySource, read_property_columns,
+    },
 };
 use affine_store::workspace_db::WorkspaceDb;
 
-use crate::state::MobileCollection;
+use crate::state::{MobileCollection, MobileDocProperty};
+
+/// The properties of the workspace that the shell shows, in the order of their `index`, with
+/// the value of each document.
+pub(super) fn doc_properties(db: &WorkspaceDb) -> Vec<MobileDocProperty> {
+    let mut columns = read_property_columns(db);
+    WorkspaceSession::custom_property_definitions(db)
+        .into_iter()
+        .filter_map(|row| {
+            let column = columns.remove(&row.id)?;
+            (column.kind != PropertyKind::Other).then(|| MobileDocProperty {
+                id: row.id,
+                name: row.name.unwrap_or_default(),
+                kind: column.kind,
+                show: row.show.unwrap_or_else(|| "always-show".to_string()),
+                values: column.values,
+            })
+        })
+        .collect()
+}
 
 pub(super) fn project(
     db: &WorkspaceDb,

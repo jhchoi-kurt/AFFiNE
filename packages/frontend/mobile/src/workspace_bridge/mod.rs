@@ -19,7 +19,7 @@ use affine_store::workspace_db::{
 };
 use blocksuite_playground_doc::read::{BlockContent, PageSnapshot};
 
-use crate::state::{DocMode, MobileAppState, MobileDocBlock, MobileDocRecord};
+use crate::state::{DocMode, MobileAppState, MobileDocBlock, MobileDocRecord, NavigationTargets};
 
 fn body_preview_from_blocks(blocks: &[MobileDocBlock]) -> String {
     blocks
@@ -404,16 +404,7 @@ impl MobileWorkspaceBridge {
         {
             return;
         }
-        let (
-            persisted_pages,
-            journals,
-            favorite_records,
-            edgeless,
-            tags,
-            collections,
-            collection_rules,
-            page_widths,
-        ) = {
+        let (persisted_pages, journals, favorite_records, edgeless, targets) = {
             let dir = self.session.directory().lock_directory();
             let db = dir.db();
             let pages = db.root().list_pages().unwrap_or_default();
@@ -447,16 +438,14 @@ impl MobileWorkspaceBridge {
                     page_widths.insert(row.id, width.to_string());
                 }
             }
-            (
-                pages,
-                journals,
-                favorite_records,
-                edgeless,
+            let targets = NavigationTargets {
                 tags,
                 collections,
                 collection_rules,
                 page_widths,
-            )
+                doc_properties: collections::doc_properties(db),
+            };
+            (pages, journals, favorite_records, edgeless, targets)
         };
         let persisted_ids: HashSet<String> = persisted_pages.iter().map(|p| p.id.clone()).collect();
         let ws_id = state.active_workspace_id().to_string();
@@ -492,7 +481,7 @@ impl MobileWorkspaceBridge {
             }
         }
         let ws = state.active_workspace_mut();
-        ws.set_navigation_targets(tags, collections, collection_rules, page_widths);
+        ws.set_navigation_targets(targets);
         let favorites: HashSet<_> = favorite_records
             .iter()
             .filter(|record| record.target.kind == FavoriteKind::Doc)

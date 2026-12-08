@@ -426,6 +426,29 @@ impl MobileShellView {
         self.state.set_doc_tags_scoped(ws_id, doc_id, tags)
     }
 
+    /// Single authoritative UI entry point for setting a workspace property of a document.
+    pub fn set_doc_property_action(
+        &mut self,
+        ws_id: &str,
+        doc_id: &str,
+        property_id: &str,
+        value: &str,
+        now_ms: f64,
+    ) -> bool {
+        if !self.state.can_write_doc(ws_id, doc_id) {
+            return false;
+        }
+        if let Some(shared) = &self.workspace_bridge {
+            let mut bridge = shared.lock().unwrap_or_else(|e| e.into_inner());
+            let now_ms = now_ms.max(1.0) as i64;
+            return bridge
+                .set_doc_property(&mut self.state, ws_id, doc_id, property_id, value, now_ms)
+                .unwrap_or_default();
+        }
+        self.state
+            .set_doc_property_scoped(ws_id, doc_id, property_id, value)
+    }
+
     /// Single authoritative UI entry point for removing a document's journal date.
     pub fn remove_journal_date_action(&mut self, ws_id: &str, doc_id: &str, now_ms: f64) -> bool {
         if !self.state.can_write_doc(ws_id, doc_id) {
@@ -528,6 +551,17 @@ impl MobileShellView {
                 let ws_id = self.state.active_workspace_id().to_string();
                 let doc_id = self.state.page_doc_id()?.to_string();
                 Some(self.toggle_doc_tag_action(&ws_id, &doc_id, tag_id, now_ms))
+            }
+            _ if node_id
+                .starts_with(crate::views::doc_info_properties::DOC_INFO_PROPERTY_PREFIX)
+                && self.state.active_sheet == crate::state::MobileSheet::DocInfo =>
+            {
+                let property_id = node_id
+                    .strip_prefix(crate::views::doc_info_properties::DOC_INFO_PROPERTY_PREFIX)?;
+                let ws_id = self.state.active_workspace_id().to_string();
+                let doc_id = self.state.page_doc_id()?.to_string();
+                let value = self.state.toggled_doc_property(&doc_id, property_id)?;
+                Some(self.set_doc_property_action(&ws_id, &doc_id, property_id, &value, now_ms))
             }
             _ if node_id.starts_with("app.sheet.trash_confirm.")
                 && self.state.active_sheet == crate::state::MobileSheet::ConfirmTrashDoc =>

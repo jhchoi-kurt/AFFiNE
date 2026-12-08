@@ -94,6 +94,7 @@ pub(super) fn render_doc_actions_content(
     for (idx, action) in state.doc_actions(&doc_id).into_iter().enumerate() {
         let id = action.a11y_id();
         let icon = match action {
+            DocAction::JournalActivity => icons::HISTORY,
             DocAction::DefaultMode(DocMode::Edgeless) => icons::EDGELESS,
             DocAction::DefaultMode(DocMode::Page) => icons::PAGE,
             DocAction::Favorite { favorited: true } => icons::FAVORITED,
@@ -161,6 +162,9 @@ pub(super) fn render_doc_actions_content(
                         Some("mobile.page.more_btn"),
                         t,
                     ),
+                    DocAction::JournalActivity => {
+                        this.state.open_journal_activity(t);
+                    }
                     DocAction::Trash => {
                         this.move_doc_to_trash_action(&ws_id, &doc_id, t);
                     }

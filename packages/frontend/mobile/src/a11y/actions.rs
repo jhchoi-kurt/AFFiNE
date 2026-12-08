@@ -427,6 +427,7 @@ pub(crate) fn perform_a11y_action_with_layout(
             true
         }
         "mobile.page.readonly_toggle" => state.toggle_page_readonly(),
+        "mobile.page.show_chrome" => state.toggle_immersive_chrome().is_some(),
         "mobile.journals.conflicts_btn" => {
             state.open_sheet_from(
                 MobileSheet::JournalConflicts,

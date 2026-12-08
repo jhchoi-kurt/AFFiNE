@@ -6,7 +6,7 @@ use affine_client::{DirectKind, NavTarget, Origin};
 
 use crate::home_model::HomeSection;
 
-use super::{DocMode, MobileAppState, MobileRoute};
+use super::MobileAppState;
 
 pub(crate) const TAB_BAR_HEIGHT: f32 = if cfg!(target_os = "android") {
     62.0
@@ -44,9 +44,7 @@ impl MobileAppState {
     }
 
     pub(crate) fn shows_tabbar(&self, width: f32, height: f32, keyboard: bool) -> bool {
-        self.route.shows_tabbar(keyboard)
-            && !matches!(&self.route, MobileRoute::Page(id)
-                if width > height && self.page_view_mode(id) == DocMode::Edgeless)
+        self.route.shows_tabbar(keyboard) && !self.page_chrome_hidden(width, height)
     }
 }
 

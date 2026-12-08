@@ -201,6 +201,7 @@ pub(super) fn perform_sheet_a11y_action(
                     state.open_sheet_from(sheet, Some("mobile.page.more_btn"), now_ms);
                     true
                 }
+                DocAction::JournalActivity => state.open_journal_activity(now_ms),
                 DocAction::Trash => state.move_doc_to_trash_scoped(&ws_id, &doc_id, now_ms),
                 // The shell runs it in `perform_context_a11y_action`.
                 DocAction::Contributed { .. } => false,
@@ -244,10 +245,33 @@ pub(super) fn perform_sheet_a11y_action(
             {
                 return state.activate_doc_info_backlink(index, now_ms);
             }
+            match node_id {
+                "mobile.sheet.doc_info.outgoing_links" => return state.toggle_doc_info_outgoing(),
+                "mobile.sheet.doc_info.backlinks" => return state.toggle_doc_info_backlinks(),
+                "mobile.sheet.doc_info.properties_toggle" => {
+                    return state.toggle_doc_info_properties();
+                }
+                _ => {}
+            }
+            if let Some(index) = node_id
+                .strip_prefix("mobile.sheet.doc_info.outgoing.")
+                .and_then(|id| id.parse().ok())
+            {
+                return state.activate_doc_info_outgoing(index, now_ms);
+            }
             let ws_id = state.active_workspace_id().to_string();
             let Some(doc_id) = state.page_doc_id().map(str::to_string) else {
                 return false;
             };
+            if let Some(property_id) =
+                node_id.strip_prefix(crate::views::doc_info_properties::DOC_INFO_PROPERTY_PREFIX)
+            {
+                return state
+                    .toggled_doc_property(&doc_id, property_id)
+                    .is_some_and(|value| {
+                        state.set_doc_property_scoped(&ws_id, &doc_id, property_id, &value)
+                    });
+            }
             let Some(tags) = node_id
                 .strip_prefix("mobile.sheet.doc_info.tag.")
                 .filter(|tag| {
@@ -263,6 +287,13 @@ pub(super) fn perform_sheet_a11y_action(
             };
             state.set_doc_tags_scoped(&ws_id, &doc_id, tags)
         }
+        MobileSheet::JournalActivity => node_id
+            .strip_prefix("mobile.sheet.journal_activity.")
+            .and_then(|rest| rest.split_once('.'))
+            .is_some_and(|(_, doc_id)| {
+                let doc_id = doc_id.to_string();
+                state.activate_journal_activity(&doc_id, now_ms)
+            }),
         MobileSheet::Toc => {
             let Some(entry) = node_id
                 .strip_prefix("mobile.sheet.toc.")

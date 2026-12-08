@@ -161,6 +161,7 @@ pub fn build_accessibility_tree_with_layout(
     }
 
     let show_tabbar = state.shows_tabbar(viewport_width, viewport_height, safe.keyboard > 0.0);
+    let chrome_hidden = state.page_chrome_hidden(viewport_width, viewport_height);
     let tabbar_h = if show_tabbar {
         crate::state::TAB_BAR_HEIGHT
     } else {
@@ -256,8 +257,8 @@ pub fn build_accessibility_tree_with_layout(
         insert_page_a11y_nodes(
             state,
             &doc_id,
-            content_left,
-            content_w,
+            (content_left, content_w),
+            chrome_hidden,
             viewport_height,
             safe,
             is_rtl,
@@ -278,7 +279,7 @@ pub fn build_accessibility_tree_with_layout(
             .unwrap_or_else(|| strings.untitled_doc.to_string()),
     };
 
-    if matches!(state.route, MobileRoute::Page(_) | MobileRoute::Settings) {
+    if matches!(state.route, MobileRoute::Page(_) | MobileRoute::Settings) && !chrome_hidden {
         let back_id = match state.route {
             MobileRoute::Page(_) => "mobile.page.back_btn".to_string(),
             _ => "mobile.settings.back_btn".to_string(),

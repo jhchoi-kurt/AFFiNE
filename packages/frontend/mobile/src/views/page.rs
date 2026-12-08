@@ -14,7 +14,10 @@ use crate::{
 
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
-    a11y_bounds_probe_border, journal_date_strip::render_journal_date_strip, row_dir,
+    a11y_bounds_probe_border,
+    journal_date_strip::render_journal_date_strip,
+    page_immersive::{PAGE_SHARE_ID, PageChrome},
+    row_dir,
 };
 
 fn collaborator_color(hex: &str, client_id: u64, idx: usize, fallback: Hsla) -> Hsla {
@@ -56,8 +59,8 @@ fn collaborator_color(hex: &str, client_id: u64, idx: usize, fallback: Hsla) -> 
 pub(super) fn render_page(
     state: &mut MobileAppState,
     doc_id: &str,
-    viewport_w: f32,
-    viewport_h: f32,
+    (viewport_w, viewport_h): (f32, f32),
+    chrome: PageChrome,
     editor_entity: Option<ui::Entity<playground::PlaygroundView>>,
     palette: MobilePalette,
     dir: Direction,
@@ -71,6 +74,13 @@ pub(super) fn render_page(
     let ws_id = state.active_workspace_id().to_string();
     let writable = state.can_write_doc(&ws_id, doc_id);
     let in_trash = doc_opt.as_ref().is_some_and(|doc| doc.trashed);
+    let scroll_y = editor_entity
+        .as_ref()
+        .map_or(0.0, |editor| editor.read(cx).scroll_offset());
+    let title = doc_opt
+        .as_ref()
+        .filter(|_| state.page_header_shows_title(doc_id, scroll_y))
+        .map(|doc| doc.display_title(state.locale()));
 
     let header = row_dir(dir)
         .id("mobile.page.header")
@@ -117,6 +127,24 @@ pub(super) fn render_page(
                         .text_color(palette.accent)
                         .child(strings.back_label),
                 ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .px(px(4.0))
+                .text_align(ui::TextAlign::Center)
+                .text_size(px(15.0 * font_scale))
+                .font_weight(ui::FontWeight::SEMIBOLD)
+                .text_color(palette.text_primary)
+                .truncate()
+                .children(title.map(|title| {
+                    div()
+                        .id("mobile.page.header_title")
+                        .snapshot("mobile.page.header_title", Some("mobile.shell.root"))
+                        .truncate()
+                        .child(title)
+                })),
         )
         .child({
             let mut trailing = row_dir(dir).flex_shrink(0.0).gap(px(4.0));
@@ -168,7 +196,7 @@ pub(super) fn render_page(
             if !in_trash && state.page_toggles_readonly(doc_id) {
                 // `readonly-toggle-button`: shows the mode the page is in, a tap flips it.
                 let icon = if state.page_readonly(doc_id) {
-                    icons::LOCK
+                    icons::VIEW
                 } else {
                     icons::EDIT
                 };
@@ -217,6 +245,34 @@ pub(super) fn render_page(
                         .child(strings.readonly_toggle_read_only),
                 );
             }
+            if state.page_shows_share(doc_id) {
+                let share_doc = doc_id.to_string();
+                trailing = trailing.child(
+                    div()
+                        .id(PAGE_SHARE_ID)
+                        .snapshot(PAGE_SHARE_ID, Some("mobile.shell.root"))
+                        .relative()
+                        .w(px(44.0))
+                        .h(px(44.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.state.page_shows_share(&share_doc) {
+                                this.open_share_action(&share_doc, cx);
+                            }
+                            cx.notify();
+                        }))
+                        .child(a11y_bounds_probe(PAGE_SHARE_ID, a11y_bounds.clone()))
+                        .child(
+                            svg()
+                                .data(icons::SHARE.svg.as_bytes())
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .text_color(palette.text_secondary),
+                        ),
+                );
+            }
             if !in_trash {
                 trailing = trailing.child(
                     div()
@@ -258,8 +314,9 @@ pub(super) fn render_page(
         .flex()
         .flex_col()
         .overflow_hidden()
-        .child(header);
+        .children((!chrome.hidden).then_some(header));
     if !in_trash
+        && !chrome.hidden
         && let Some(strip) = render_journal_date_strip(
             state,
             doc_id,
@@ -452,6 +509,9 @@ pub(super) fn render_page(
         .flex()
         .flex_col()
         .overflow_hidden();
+    if chrome.immersive {
+        editor_host = super::page_immersive::immersive_canvas_taps(editor_host, cx);
+    }
     if let Some(editor) = editor_entity {
         // Lay out the editor after the shell has measured the header and banner.
         editor_host = editor_host.child(

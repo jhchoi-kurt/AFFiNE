@@ -9,18 +9,23 @@ use ui::{
 use ui_kit::{LogicalStyled, VirtualList, VirtualWindow};
 use ui_tokens::{IconDef, icons};
 
-use crate::{a11y::a11y_bounds_probe_clipped, state::MobileAppState, strings::MobileStrings};
+use crate::{
+    a11y::a11y_bounds_probe_clipped,
+    state::{MobileAppState, stored_doc_time},
+    strings::MobileStrings,
+};
 
 use super::{A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, format_utc_ms, row_dir};
 
-const GAP: f32 = 10.0;
-const HEADING_H: f32 = 18.0;
-const BORDER: f32 = 1.0;
+pub(super) const GAP: f32 = 10.0;
+pub(super) const HEADING_H: f32 = 18.0;
+pub(super) const BORDER: f32 = 1.0;
 
 impl MobileAppState {
     pub(crate) const BACKLINK_ROW_HEIGHT: f32 = 44.0;
 
-    fn doc_info_viewport(&self, viewport_h: f32) -> f32 {
+    /// Height of the scroll viewport of the open sheet, or an estimate before it is measured.
+    pub(super) fn sheet_list_viewport(&self, viewport_h: f32) -> f32 {
         if self.sheet_extent.viewport > 0.0 {
             self.sheet_extent.viewport
         } else {
@@ -29,6 +34,24 @@ impl MobileAppState {
         }
     }
 
+    /// Content offset of the first backlink row: the sections above it, in the order and the
+    /// sizes in which [`render_doc_info_content`] lays them out, and the `Backlinks` row.
+    fn doc_info_backlinks_top(&self, doc_id: &str, trail_rows: usize) -> f32 {
+        let group = |rows: usize| BORDER + rows as f32 * Self::BACKLINK_ROW_HEIGHT + BORDER + GAP;
+        let mut top = HEADING_H + GAP + group(trail_rows);
+        let times = doc_info_times(self, doc_id).len();
+        if times > 0 {
+            top += group(times);
+        }
+        top += HEADING_H + GAP + group(self.active_workspace().tags.len().max(1));
+        let (properties, hidden) = self.doc_info_properties(doc_id);
+        if !properties.is_empty() || hidden > 0 {
+            top += HEADING_H + GAP + group(properties.len() + usize::from(hidden > 0));
+        }
+        top + BORDER + Self::BACKLINK_ROW_HEIGHT
+    }
+
+    /// The content offset of the backlink rows, the viewport, and the rows inside it.
     pub(crate) fn doc_info_backlink_window(
         &self,
         viewport_h: f32,
@@ -36,12 +59,14 @@ impl MobileAppState {
         let info = self.page_session.doc_info.as_ref()?;
         let crumbs = &info.breadcrumb.crumbs;
         let trail_rows = crumbs.len() + usize::from(!crumbs.iter().any(|crumb| crumb.is_switcher));
-        let top = 2.0 * HEADING_H
-            + 3.0 * GAP
-            + 3.0 * BORDER
-            + trail_rows as f32 * Self::BACKLINK_ROW_HEIGHT;
-        let viewport = self.doc_info_viewport(viewport_h);
-        let list = VirtualList::fixed(info.backlinks.items.len(), Self::BACKLINK_ROW_HEIGHT);
+        let top = self.doc_info_backlinks_top(&info.doc_id, trail_rows);
+        let viewport = self.sheet_list_viewport(viewport_h);
+        let rows = if info.backlinks_collapsed {
+            0
+        } else {
+            info.backlinks.items.len()
+        };
+        let list = VirtualList::fixed(rows, Self::BACKLINK_ROW_HEIGHT);
         // Intersect the sheet viewport with the list before the list clamps its scroll offset.
         let start = (self.sheet_scroll_y - top).clamp(0.0, list.total_height());
         let end = (self.sheet_scroll_y + viewport - top).clamp(0.0, list.total_height());
@@ -52,48 +77,75 @@ impl MobileAppState {
 /// One read-only `(id, icon, label, value)` row of the sheet.
 pub(crate) type InfoRow = (&'static str, IconDef, &'static str, String);
 
-/// Time and link rows of the document info of `doc_id`, in display order.
-pub(crate) fn doc_info_rows(state: &MobileAppState, doc_id: &str) -> (Vec<InfoRow>, Vec<InfoRow>) {
+/// Time rows of the document info of `doc_id`, in display order.
+pub(crate) fn doc_info_times(state: &MobileAppState, doc_id: &str) -> Vec<InfoRow> {
     let strings = state.locale().strings();
     let mut times = Vec::new();
-    if let Some(created) = state.active_workspace().doc_created_ms.get(doc_id) {
+    // Early workspaces stored Unix seconds in these millisecond fields.
+    let created = state.active_workspace().doc_created_ms.get(doc_id).copied();
+    if let Some(created) = created.and_then(stored_doc_time) {
         times.push((
             "mobile.sheet.doc_info.created",
             icons::DATE_TIME,
             strings.doc_info_created,
-            format_utc_ms(*created),
+            format_utc_ms(created),
         ));
     }
-    if let Some(doc) = state.doc_by_id(doc_id) {
+    if let Some(updated) = state
+        .doc_by_id(doc_id)
+        .and_then(|doc| stored_doc_time(doc.updated_at_ms))
+    {
         times.push((
             "mobile.sheet.doc_info.updated",
             icons::EDIT,
             strings.doc_info_updated,
-            format_utc_ms(doc.updated_at_ms),
+            format_utc_ms(updated),
         ));
     }
-    let links = vec![
-        (
-            "mobile.sheet.doc_info.backlinks",
-            icons::LINKED_PAGE,
-            strings.backlinks_label,
-            state
-                .page_session
-                .doc_info
-                .as_ref()
-                .map_or_else(String::new, |info| info.backlinks.items.len().to_string()),
-        ),
-        (
-            "mobile.sheet.doc_info.outgoing_links",
-            icons::LINK,
-            strings.outgoing_links,
-            state.outgoing_link_count(doc_id).to_string(),
-        ),
-    ];
-    (times, links)
+    times
 }
 
-fn group_box(palette: MobilePalette) -> ui::Div {
+/// The `Backlinks` or `Outgoing links` row with its count, and a chevron when it has links to
+/// expand or collapse (`expanded`).
+#[allow(clippy::too_many_arguments)]
+fn links_header(
+    id: &str,
+    (icon, label): (IconDef, &'static str),
+    count: usize,
+    expanded: Option<bool>,
+    published: bool,
+    palette: MobilePalette,
+    dir: Direction,
+    a11y_bounds: &A11yBoundsMap,
+) -> ui::Stateful<ui::Div> {
+    let row = info_row(
+        id.to_string(),
+        (icon, label, count.to_string()),
+        false,
+        palette,
+        dir,
+        published,
+        Some(a11y_bounds),
+    );
+    let Some(expanded) = expanded else {
+        return row;
+    };
+    let chevron = if expanded {
+        icons::ARROW_UP_SMALL
+    } else {
+        icons::ARROW_DOWN_SMALL
+    };
+    row.child(
+        svg()
+            .data(chevron.svg.as_bytes())
+            .w(px(16.0))
+            .h(px(16.0))
+            .flex_shrink(0.0)
+            .text_color(palette.text_secondary),
+    )
+}
+
+pub(super) fn group_box(palette: MobilePalette) -> ui::Div {
     div()
         .w_full()
         .rounded(px(22.0))
@@ -105,7 +157,20 @@ fn group_box(palette: MobilePalette) -> ui::Div {
         .overflow_hidden()
 }
 
-fn info_row(
+/// Section heading above a group of rows.
+pub(super) fn heading(text: &'static str, palette: MobilePalette, dir: Direction) -> ui::Div {
+    div()
+        .w_full()
+        .h(px(HEADING_H))
+        .flex_shrink(0.0)
+        .ps(px(4.0), dir)
+        .text_size(px(12.0))
+        .text_color(palette.text_secondary)
+        .align_start_for(dir)
+        .child(text)
+}
+
+pub(super) fn info_row(
     id: String,
     (icon, label, value): (IconDef, &str, String),
     trailing_accent: bool,
@@ -172,7 +237,7 @@ pub(super) fn render_doc_info_content(
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
     const ROW_H: f32 = MobileAppState::BACKLINK_ROW_HEIGHT;
-    let viewport = state.doc_info_viewport(viewport_h);
+    let viewport = state.sheet_list_viewport(viewport_h);
     let scroll = state.sheet_scroll_y;
     let visible = |top: f32| top >= scroll - 0.5 && top + ROW_H <= scroll + viewport + 0.5;
     let ws_id = state.active_workspace_id().to_string();
@@ -182,24 +247,12 @@ pub(super) fn render_doc_info_content(
         .doc_by_id(&doc_id)
         .map(|doc| doc.tags.as_slice())
         .unwrap_or_default();
-    let heading = |text: &'static str| {
-        div()
-            .w_full()
-            .h(px(HEADING_H))
-            .flex_shrink(0.0)
-            .ps(px(4.0), dir)
-            .text_size(px(12.0))
-            .text_color(palette.text_secondary)
-            .align_start_for(dir)
-            .child(text)
-    };
+    let info = state.page_session.doc_info.as_ref();
 
     let mut content = div().w_full().flex().flex_col().gap(px(GAP));
     let mut top = 0.0;
-    if let Some(info) = state.page_session.doc_info.as_ref()
-        && let Some((_, _, window)) = state.doc_info_backlink_window(viewport_h)
-    {
-        content = content.child(heading(strings.current_trail_heading));
+    if let Some(info) = info {
+        content = content.child(heading(strings.current_trail_heading, palette, dir));
         top += HEADING_H + GAP + BORDER;
         let mut crumbs = group_box(palette);
         for (index, crumb) in info.breadcrumb.crumbs.iter().enumerate() {
@@ -251,88 +304,11 @@ pub(super) fn render_doc_info_content(
             crumbs = crumbs.child(row);
             top += ROW_H;
         }
-        content = content
-            .child(crumbs)
-            .child(heading(strings.backlinks_label));
-        top += BORDER + GAP + HEADING_H + GAP + BORDER;
-
-        let mut backlinks = group_box(palette);
-        if window.leading_spacer > 0.0 {
-            backlinks = backlinks.child(div().h(px(window.leading_spacer)).flex_shrink(0.0));
-        }
-        top += window.leading_spacer;
-        for index in window.visible_range {
-            let backlink = &info.backlinks.items[index];
-            let title = state.doc_by_id(&backlink.source_doc_id).map_or_else(
-                || backlink.source_doc_id.clone(),
-                |doc| doc.display_title(state.locale()),
-            );
-            let id = format!("mobile.sheet.backlink.{index}");
-            let mut row = info_row(
-                id.clone(),
-                (icons::LINKED_PAGE, &title, String::new()),
-                false,
-                palette,
-                dir,
-                false,
-                None,
-            );
-            if index > 0 {
-                row = row.border_t(px(BORDER)).border_color(palette.border);
-            }
-            if accepts_input {
-                row = row.on_click(cx.listener(move |this, _, _, cx| {
-                    let t = this.now_ms(cx);
-                    this.state.activate_doc_info_backlink(index, t);
-                    cx.notify();
-                }));
-            }
-            // The separator is inside the row. Measure the full hit area, including its border.
-            backlinks = backlinks.child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(ROW_H))
-                    .flex_shrink(0.0)
-                    .when(visible(top), |row| {
-                        row.snapshot(id.clone(), Some("mobile.sheet.panel"))
-                    })
-                    .child(row)
-                    .child(a11y_bounds_probe_clipped(id, a11y_bounds.clone())),
-            );
-            top += ROW_H;
-        }
-        if window.trailing_spacer > 0.0 {
-            backlinks = backlinks.child(div().h(px(window.trailing_spacer)).flex_shrink(0.0));
-        }
-        top += window.trailing_spacer;
-        if info.backlinks.items.is_empty()
-            || info.backlinks.completeness != BacklinkCompleteness::Ready
-        {
-            let label = strings.backlinks_pill_label(
-                state.locale(),
-                info.backlinks.items.len(),
-                info.backlinks.completeness == BacklinkCompleteness::Ready,
-            );
-            backlinks = backlinks.child(
-                div()
-                    .w_full()
-                    .h(px(ROW_H))
-                    .flex()
-                    .items_center()
-                    .px(px(14.0))
-                    .text_size(px(13.0))
-                    .text_color(palette.text_secondary)
-                    .align_start_for(dir)
-                    .child(label),
-            );
-            top += ROW_H;
-        }
-        content = content.child(backlinks);
+        content = content.child(crumbs);
         top += BORDER + GAP;
     }
 
-    let (times, links) = doc_info_rows(state, &doc_id);
+    let times = doc_info_times(state, &doc_id);
     if !times.is_empty() {
         let mut group = group_box(palette);
         top += BORDER;
@@ -355,7 +331,7 @@ pub(super) fn render_doc_info_content(
         content = content.child(group);
         top += BORDER + GAP;
     }
-    content = content.child(heading(strings.tags));
+    content = content.child(heading(strings.tags, palette, dir));
     top += HEADING_H + GAP + BORDER;
     let mut tags = group_box(palette);
     for (index, (tag_id, name)) in state.active_workspace().tags.iter().enumerate() {
@@ -404,25 +380,177 @@ pub(super) fn render_doc_info_content(
         top += ROW_H;
     }
     content = content.child(tags);
-    top += 2.0 * BORDER + GAP;
-    let mut link_counts = group_box(palette);
-    for (index, (id, icon, label, value)) in links.into_iter().enumerate() {
+    top += BORDER + GAP;
+    if let Some(section) = super::doc_info_properties::render_doc_properties(
+        state,
+        &doc_id,
+        (writable, accepts_input),
+        &visible,
+        &mut top,
+        palette,
+        dir,
+        strings,
+        a11y_bounds,
+        cx,
+    ) {
+        content = content.children(section);
+    }
+
+    // `Backlinks` and `Outgoing links`, as the two `LinksRow`s of `0.27.5` `DocInfoSheet`.
+    if let Some(info) = info
+        && let Some((_, _, window)) = state.doc_info_backlink_window(viewport_h)
+    {
+        let count = info.backlinks.items.len();
+        top += BORDER;
+        let mut header = links_header(
+            DOC_INFO_BACKLINKS_ID,
+            (icons::LINKED_PAGE, strings.backlinks_label),
+            count,
+            (count > 0).then_some(!info.backlinks_collapsed),
+            visible(top),
+            palette,
+            dir,
+            a11y_bounds,
+        );
+        if accepts_input && count > 0 {
+            header = header.on_click(cx.listener(|this, _, _, cx| {
+                this.state.toggle_doc_info_backlinks();
+                cx.notify();
+            }));
+        }
+        let mut backlinks = group_box(palette).child(header);
+        top += ROW_H;
+        if window.leading_spacer > 0.0 {
+            backlinks = backlinks.child(div().h(px(window.leading_spacer)).flex_shrink(0.0));
+        }
+        top += window.leading_spacer;
+        for index in window.visible_range {
+            let backlink = &info.backlinks.items[index];
+            let title = state.doc_by_id(&backlink.source_doc_id).map_or_else(
+                || backlink.source_doc_id.clone(),
+                |doc| doc.display_title(state.locale()),
+            );
+            let id = format!("mobile.sheet.backlink.{index}");
+            let mut row = info_row(
+                id.clone(),
+                (icons::LINKED_PAGE, &title, String::new()),
+                false,
+                palette,
+                dir,
+                false,
+                None,
+            )
+            .ps(px(28.0), dir)
+            .border_t(px(BORDER))
+            .border_color(palette.border);
+            if accepts_input {
+                row = row.on_click(cx.listener(move |this, _, _, cx| {
+                    let t = this.now_ms(cx);
+                    this.state.activate_doc_info_backlink(index, t);
+                    cx.notify();
+                }));
+            }
+            // The separator is inside the row. Measure the full hit area, including its border.
+            backlinks = backlinks.child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(ROW_H))
+                    .flex_shrink(0.0)
+                    .when(visible(top), |row| {
+                        row.snapshot(id.clone(), Some("mobile.sheet.panel"))
+                    })
+                    .child(row)
+                    .child(a11y_bounds_probe_clipped(id, a11y_bounds.clone())),
+            );
+            top += ROW_H;
+        }
+        if window.trailing_spacer > 0.0 {
+            backlinks = backlinks.child(div().h(px(window.trailing_spacer)).flex_shrink(0.0));
+        }
+        top += window.trailing_spacer;
+        if info.backlinks.completeness != BacklinkCompleteness::Ready {
+            let label = strings.backlinks_pill_label(state.locale(), count, false);
+            backlinks = backlinks.child(
+                div()
+                    .w_full()
+                    .h(px(ROW_H))
+                    .flex()
+                    .items_center()
+                    .px(px(14.0))
+                    .border_t(px(BORDER))
+                    .border_color(palette.border)
+                    .text_size(px(13.0))
+                    .text_color(palette.text_secondary)
+                    .align_start_for(dir)
+                    .child(label),
+            );
+            top += ROW_H;
+        }
+        content = content.child(backlinks);
+        top += BORDER + GAP;
+    }
+
+    let targets = state.outgoing_link_targets(&doc_id);
+    let collapsed = info.is_none_or(|info| info.outgoing_collapsed);
+    top += BORDER;
+    let mut header = links_header(
+        OUTGOING_LINKS_ID,
+        (icons::LINK, strings.outgoing_links),
+        targets.len(),
+        (!targets.is_empty()).then_some(!collapsed),
+        visible(top),
+        palette,
+        dir,
+        a11y_bounds,
+    );
+    if accepts_input && !targets.is_empty() {
+        header = header.on_click(cx.listener(|this, _, _, cx| {
+            this.state.toggle_doc_info_outgoing();
+            cx.notify();
+        }));
+    }
+    let mut outgoing = group_box(palette).child(header);
+    top += ROW_H;
+    for (index, target) in targets.into_iter().enumerate().filter(|_| !collapsed) {
+        let icon = match target.primary_mode {
+            crate::state::DocMode::Edgeless => icons::LINKED_EDGELESS,
+            crate::state::DocMode::Page => icons::LINKED_PAGE,
+        };
         let mut row = info_row(
-            id.to_string(),
-            (icon, label, value),
+            doc_info_outgoing_id(index),
+            (icon, &target.display_title(state.locale()), String::new()),
             false,
             palette,
             dir,
             visible(top),
             Some(a11y_bounds),
-        );
-        if index > 0 {
-            row = row.border_t(px(BORDER)).border_color(palette.border);
+        )
+        .ps(px(28.0), dir)
+        .border_t(px(BORDER))
+        .border_color(palette.border);
+        if accepts_input {
+            row = row.on_click(cx.listener(move |this, _, _, cx| {
+                let t = this.now_ms(cx);
+                this.state.activate_doc_info_outgoing(index, t);
+                cx.notify();
+            }));
         }
-        link_counts = link_counts.child(row);
+        outgoing = outgoing.child(row);
         top += ROW_H;
     }
-    content.child(link_counts).into_any_element()
+    content.child(outgoing).into_any_element()
+}
+
+/// Accessibility ID of the `Backlinks` row, which expands and collapses the backlinks.
+pub(crate) const DOC_INFO_BACKLINKS_ID: &str = "mobile.sheet.doc_info.backlinks";
+
+/// Accessibility ID of the `Outgoing links` row, which expands and collapses the links.
+pub(crate) const OUTGOING_LINKS_ID: &str = "mobile.sheet.doc_info.outgoing_links";
+
+/// Accessibility ID of outgoing link `index` of the expanded `Outgoing links`.
+pub(crate) fn doc_info_outgoing_id(index: usize) -> String {
+    format!("mobile.sheet.doc_info.outgoing.{index}")
 }
 
 pub(crate) fn doc_info_crumb_label(state: &MobileAppState, crumb: &BreadcrumbCrumb) -> String {
@@ -445,4 +573,47 @@ pub(crate) fn doc_info_crumb_label(state: &MobileAppState, crumb: &BreadcrumbCru
 /// Accessibility ID of the tag row of `tag_id` in the `Doc Info` sheet.
 pub(crate) fn doc_info_tag_id(tag_id: &str) -> String {
     format!("mobile.sheet.doc_info.tag.{tag_id}")
+}
+
+#[cfg(test)]
+mod tests {
+    use ui_tokens::ThemeMode;
+
+    use super::doc_info_times;
+    use crate::{MobileLocale, showcase::seed_showcase_state};
+
+    #[test]
+    fn doc_info_times_read_unix_seconds_and_milliseconds_as_the_same_dates() {
+        let mut state = seed_showcase_state(MobileLocale::En, ThemeMode::Light, "2026-11-25");
+        // (stored created time, stored updated time, shown created, shown updated)
+        for (created, updated, shown_created, shown_updated) in [
+            (
+                1_763_712_000,
+                1_764_000_900,
+                "2025-11-21 08:00",
+                "2025-11-24 16:15",
+            ),
+            (
+                1_763_712_000_000,
+                1_764_000_900_000,
+                "2025-11-21 08:00",
+                "2025-11-24 16:15",
+            ),
+        ] {
+            let ws = state.active_workspace_mut();
+            ws.doc_created_ms.insert("doc-arch".into(), created);
+            if let Some(doc) = ws.doc_mut("doc-arch") {
+                doc.updated_at_ms = updated;
+            }
+            let shown: Vec<String> = doc_info_times(&state, "doc-arch")
+                .into_iter()
+                .map(|(_, _, _, value)| value)
+                .collect();
+            assert_eq!(
+                shown,
+                [shown_created, shown_updated],
+                "{created} / {updated}"
+            );
+        }
+    }
 }

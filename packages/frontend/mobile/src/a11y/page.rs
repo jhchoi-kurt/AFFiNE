@@ -13,8 +13,8 @@ use super::SafeAreaMetrics;
 pub(super) fn insert_page_a11y_nodes(
     state: &mut MobileAppState,
     doc_id: &str,
-    content_left: f32,
-    content_w: f32,
+    (content_left, content_w): (f32, f32),
+    chrome_hidden: bool,
     viewport_height: f32,
     safe: SafeAreaMetrics,
     is_rtl: bool,
@@ -25,7 +25,41 @@ pub(super) fn insert_page_a11y_nodes(
     let strings = locale.strings();
     let safe_top = safe.top;
     let in_trash = state.doc_by_id(doc_id).is_some_and(|doc| doc.trashed);
-    let toggles_readonly = !in_trash && state.page_toggles_readonly(doc_id);
+    let header = !chrome_hidden;
+    if chrome_hidden {
+        // The hidden chrome of an immersive page: one action shows `Back` and the tab bar.
+        let id = crate::views::page_immersive::PAGE_SHOW_CHROME_ID.to_string();
+        nodes.insert(
+            id.clone(),
+            AccessibilityNode {
+                id: id.clone(),
+                role: AccessibilityRole::Button,
+                name: strings.show_page_chrome.to_string(),
+                value: None,
+                state: AccessibilityState::default(),
+                focused: false,
+                bounds: AccessibilityBounds {
+                    x: content_left,
+                    y: safe_top,
+                    width: content_w,
+                    height: 44.0,
+                },
+                children: Vec::new(),
+            },
+        );
+        main_children.push(id);
+    }
+    let toggles_readonly = header && !in_trash && state.page_toggles_readonly(doc_id);
+    let shows_share = header && state.page_shows_share(doc_id);
+    // Header buttons from the end edge: `More`, then `Share`, then the `Read-only` toggle.
+    let end_slot = |slot: f32| {
+        let inset = 8.0 + slot * 48.0;
+        if is_rtl {
+            content_left + inset
+        } else {
+            content_left + (content_w - inset - 44.0).max(0.0)
+        }
+    };
 
     if toggles_readonly {
         let toggle_id = "mobile.page.readonly_toggle".to_string();
@@ -48,11 +82,7 @@ pub(super) fn insert_page_a11y_nodes(
                 },
                 focused: false,
                 bounds: AccessibilityBounds {
-                    x: if is_rtl {
-                        content_left + 56.0
-                    } else {
-                        content_left + (content_w - 100.0).max(0.0)
-                    },
+                    x: end_slot(if shows_share { 2.0 } else { 1.0 }),
                     y: safe_top + 4.0,
                     width: 44.0,
                     height: 44.0,
@@ -63,7 +93,33 @@ pub(super) fn insert_page_a11y_nodes(
         main_children.push(toggle_id);
     }
 
-    if !in_trash {
+    if shows_share {
+        let share_id = crate::views::page_immersive::PAGE_SHARE_ID.to_string();
+        nodes.insert(
+            share_id.clone(),
+            AccessibilityNode {
+                id: share_id.clone(),
+                role: AccessibilityRole::Button,
+                name: strings.collab.share_title.to_string(),
+                value: None,
+                state: AccessibilityState {
+                    expanded: Some(state.active_sheet == MobileSheet::Share),
+                    ..AccessibilityState::default()
+                },
+                focused: false,
+                bounds: AccessibilityBounds {
+                    x: end_slot(1.0),
+                    y: safe_top + 4.0,
+                    width: 44.0,
+                    height: 44.0,
+                },
+                children: Vec::new(),
+            },
+        );
+        main_children.push(share_id);
+    }
+
+    if header && !in_trash {
         let more_id = "mobile.page.more_btn".to_string();
         nodes.insert(
             more_id.clone(),
@@ -78,11 +134,7 @@ pub(super) fn insert_page_a11y_nodes(
                 },
                 focused: false,
                 bounds: AccessibilityBounds {
-                    x: if is_rtl {
-                        content_left + 8.0
-                    } else {
-                        content_left + (content_w - 52.0).max(0.0)
-                    },
+                    x: end_slot(0.0),
                     y: safe_top + 4.0,
                     width: 44.0,
                     height: 44.0,
@@ -93,7 +145,7 @@ pub(super) fn insert_page_a11y_nodes(
         main_children.push(more_id);
     }
 
-    if !in_trash {
+    if header && !in_trash {
         main_children.extend(insert_journal_strip_nodes(
             state,
             viewport_height - safe.top - safe.bottom,
@@ -133,7 +185,7 @@ pub(super) fn insert_page_a11y_nodes(
     };
 
     let writable = state.can_write_doc(&ws_id, doc_id);
-    if !writable && !in_trash {
+    if header && !writable && !in_trash {
         let id = "mobile.page.readonly_status".to_string();
         nodes.insert(
             id.clone(),

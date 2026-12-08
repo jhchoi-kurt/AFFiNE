@@ -179,6 +179,18 @@ pub struct MobileStrings {
     pub doc_info_created: &'static str,
     pub doc_info_updated: &'static str,
     pub outgoing_links: &'static str,
+    pub today_activity: &'static str,
+    pub journal_created_today: &'static str,
+    pub journal_updated_today: &'static str,
+    pub journal_created_empty: &'static str,
+    pub journal_updated_empty: &'static str,
+    pub workspace_properties: &'static str,
+    pub property_empty: &'static str,
+    pub property_text: &'static str,
+    pub property_number: &'static str,
+    pub property_checkbox: &'static str,
+    pub property_date: &'static str,
+    pub show_page_chrome: &'static str,
     pub storage_local: &'static str,
     pub storage_cloud: &'static str,
     pub clear_label: &'static str,
@@ -343,6 +355,31 @@ impl MobileStrings {
             MobileLocale::En | MobileLocale::RtlFallback => format!("{short} · {count} places"),
             MobileLocale::ZhHans => format!("{short} · {count} 处"),
             MobileLocale::Ar => format!("{short} · {count} مواقع"),
+        }
+    }
+
+    /// Label of the button that shows the `count` hidden properties of `Doc Info`, or hides
+    /// them again once shown.
+    pub fn property_toggle_label(&self, locale: MobileLocale, count: usize, shown: bool) -> String {
+        match (locale, shown) {
+            (MobileLocale::En | MobileLocale::RtlFallback, false) if count == 1 => {
+                "1 more property".to_string()
+            }
+            (MobileLocale::En | MobileLocale::RtlFallback, false) => {
+                format!("{count} more properties")
+            }
+            (MobileLocale::En | MobileLocale::RtlFallback, true) if count == 1 => {
+                "hide 1 property".to_string()
+            }
+            (MobileLocale::En | MobileLocale::RtlFallback, true) => {
+                format!("hide {count} properties")
+            }
+            (MobileLocale::ZhHans, false) => format!("还有 {count} 个属性"),
+            (MobileLocale::ZhHans, true) => format!("隐藏了 {count} 个属性"),
+            (MobileLocale::Ar, false) if count == 1 => format!("{count} خاصية أخرى"),
+            (MobileLocale::Ar, false) => format!("{count} المزيد من الخصائص"),
+            (MobileLocale::Ar, true) if count == 1 => format!("إخفاء {count} خاصية"),
+            (MobileLocale::Ar, true) => format!("إخفاء {count} خصائص"),
         }
     }
 

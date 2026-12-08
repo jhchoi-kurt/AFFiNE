@@ -505,6 +505,20 @@ pub(super) fn render_active_sheet(
                 cx,
             ));
         }
+        MobileSheet::JournalActivity => {
+            content = content.child(
+                super::journal_activity_sheet::render_journal_activity_content(
+                    state,
+                    viewport_h,
+                    accepts_input,
+                    palette,
+                    dir,
+                    strings,
+                    a11y_bounds,
+                    cx,
+                ),
+            );
+        }
         MobileSheet::SignIn => {
             content = content.child(super::sign_in_sheet::render_sign_in_content(
                 state,

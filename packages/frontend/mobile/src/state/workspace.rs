@@ -10,6 +10,7 @@ use std::{
 
 use affine_client::{
     BlobUploadState, FolderForestCache, LinkGraph, NavHistory, Scope, WorkspaceSyncStatus,
+    domain::{CollectionRule, PropertyKind},
 };
 use affine_store::{
     directory::DocMode,
@@ -73,6 +74,28 @@ pub struct MobileCollection {
     pub doc_ids: Vec<String>,
 }
 
+/// A workspace property of a type that the shell shows (`text`, `number`, `checkbox`, or
+/// `date`), with the value of each document that has one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MobileDocProperty {
+    pub id: String,
+    /// The stored name, empty when the property has none.
+    pub name: String,
+    pub kind: PropertyKind,
+    /// `always-show`, `always-hide`, or `hide-when-empty`.
+    pub show: String,
+    pub values: BTreeMap<String, String>,
+}
+
+/// The tags, collections, page widths, and properties that a store projects into a workspace.
+pub(crate) struct NavigationTargets {
+    pub(crate) tags: Vec<(String, String)>,
+    pub(crate) collections: Vec<MobileCollection>,
+    pub(crate) collection_rules: BTreeMap<String, Vec<CollectionRule>>,
+    pub(crate) page_widths: BTreeMap<String, String>,
+    pub(crate) doc_properties: Vec<MobileDocProperty>,
+}
+
 /// Revision bookkeeping of the documents and CRDT caches of one [`WorkspaceData`].
 #[derive(Clone, Debug)]
 pub(crate) struct DocRevisions {
@@ -120,8 +143,10 @@ pub struct WorkspaceData {
     pub(crate) docs: Vec<MobileDocRecord>,
     pub collections: Vec<MobileCollection>,
     pub(crate) doc_page_widths: BTreeMap<String, String>,
-    pub(crate) collection_rules: BTreeMap<String, Vec<affine_client::domain::CollectionRule>>,
+    pub(crate) collection_rules: BTreeMap<String, Vec<CollectionRule>>,
     pub tags: Vec<(String, String)>,
+    /// Properties in the order of their `index`, shown in `Doc Info`.
+    pub doc_properties: Vec<MobileDocProperty>,
     pub(crate) favorite_records: Option<Vec<FavoriteRecord>>,
     pub(crate) navigation_revision: u64,
     pub link_graph: LinkGraph,
@@ -168,6 +193,7 @@ impl WorkspaceData {
             collection_rules: BTreeMap::new(),
             doc_page_widths: BTreeMap::new(),
             tags: Vec::new(),
+            doc_properties: Vec::new(),
             favorite_records: None,
             navigation_revision: 0,
             link_graph: LinkGraph::default(),
@@ -195,32 +221,24 @@ impl WorkspaceData {
         }
     }
 
-    pub(crate) fn set_navigation_targets(
-        &mut self,
-        tags: Vec<(String, String)>,
-        collections: Vec<MobileCollection>,
-        rules: BTreeMap<String, Vec<affine_client::domain::CollectionRule>>,
-        page_widths: BTreeMap<String, String>,
-    ) {
-        if self.tags != tags
-            || self.collections != collections
-            || self.collection_rules != rules
-            || self.doc_page_widths != page_widths
+    pub(crate) fn set_navigation_targets(&mut self, targets: NavigationTargets) {
+        if self.tags != targets.tags
+            || self.collections != targets.collections
+            || self.collection_rules != targets.collection_rules
+            || self.doc_page_widths != targets.page_widths
+            || self.doc_properties != targets.doc_properties
         {
-            self.tags = tags;
-            self.collections = collections;
-            self.collection_rules = rules;
-            self.doc_page_widths = page_widths;
+            self.tags = targets.tags;
+            self.collections = targets.collections;
+            self.collection_rules = targets.collection_rules;
+            self.doc_page_widths = targets.page_widths;
+            self.doc_properties = targets.doc_properties;
             self.navigation_revision = next_revision();
         }
     }
 
     /// Set the saved filter rules of a workspace collection.
-    pub fn set_collection_rules(
-        &mut self,
-        id: &str,
-        rules: Vec<affine_client::domain::CollectionRule>,
-    ) {
+    pub fn set_collection_rules(&mut self, id: &str, rules: Vec<CollectionRule>) {
         self.collection_rules.insert(id.to_string(), rules);
         self.navigation_revision = next_revision();
     }
