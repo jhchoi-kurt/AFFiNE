@@ -801,6 +801,16 @@ await test('classifyWebHostOnly flags Apple jobs for full runs and Apple paths',
     'packages/ui/ui/src/platform/apple/metal_renderer.rs',
     'packages/ui/ui/src/platform/macos/window.rs',
     'packages/ui/ui/src/platform/ios/window.rs',
+    'packages/frontend/hosts/desktop/src/cloud/macos_objc.rs',
+    'packages/frontend/hosts/desktop/src/cloud/macos_keychain.rs',
+    'packages/frontend/hosts/desktop/src/cloud/macos_http.rs',
+    'packages/frontend/hosts/desktop/src/cloud/macos_ws.rs',
+    'foo_macos.rs',
+    'packages/frontend/hosts/desktop/src/cloud/foo_macos.rs',
+    'foo_ios.rs',
+    'apple_auth.rs',
+    'auth_apple.rs',
+    'Cargo.toml',
     'packages/frontend/hosts/ios/Sources/AppDelegate.swift',
     'packages/frontend/apps/ios/App/App/AppDelegate.swift',
     '.cargo/config.toml',
@@ -820,6 +830,14 @@ await test('classifyWebHostOnly flags Apple jobs for full runs and Apple paths',
     'scripts/ci/classify-web-host-only.mjs',
   ]) {
     cases.push([path, { ref: slice, nameStatusLines: [`M\t${path}`] }, true]);
+  }
+  for (const path of [
+    'packages/frontend/hosts/desktop/src/cloud/plain.rs',
+    'packages/frontend/hosts/desktop/src/local_host/mod.rs',
+    'packages/frontend/apps/web/public/apple-touch-icon.png',
+    'scripts/ci/scenarios/demo.json',
+  ]) {
+    cases.push([path, { ref: slice, nameStatusLines: [`M\t${path}`] }, false]);
   }
   cases.push([
     'rename out of an Apple path',

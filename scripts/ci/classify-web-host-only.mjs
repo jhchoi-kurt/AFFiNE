@@ -36,9 +36,9 @@ const APPLE_PATHS = new Set([
   'scripts/ci/classify-web-host-only.test.mjs',
 ]);
 
-// An Apple directory, or an Apple source file such as `platform/macos.rs`.
+// An Apple directory or Apple source file, such as `platform/macos.rs` or `cloud/macos_http.rs`.
 const APPLE_SEGMENT_OR_MANIFEST_RE =
-  /(?:^|\/)(?:macos|ios|apple)(?:\/|\.[^/]+$)|\.(?:swift|metal|m|mm)$|(?:^|\/)(?:Cargo\.toml|Cargo\.lock|build\.rs|rust-toolchain\.toml)$/;
+  /(?:^|\/)(?:(?:macos|ios)(?:[_-][^/]+)?|[a-z0-9_-]*[_-](?:macos|ios)|apple(?:_[^/]+)?|[a-z0-9_-]*_apple)(?=\/|\.[^/]+$)|\.(?:swift|metal|m|mm)$|(?:^|\/)(?:Cargo\.toml|Cargo\.lock|build\.rs|rust-toolchain\.toml)$/;
 
 // Source text that compiles only for Apple targets.
 export const APPLE_TARGET_CFG_RE =
