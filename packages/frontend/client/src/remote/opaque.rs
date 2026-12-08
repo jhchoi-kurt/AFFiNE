@@ -26,6 +26,12 @@ use super::{RemoteError, RemoteResult};
 /// The most events that wait in one subscription. A newer event drops the oldest one.
 pub const MAX_QUEUED_EVENTS: usize = 256;
 
+/// The most sent events that wait in one link for the peer. A send above it fails at once.
+pub const MAX_QUEUED_OUTBOUND_EMITS: usize = 256;
+
+/// The most answers that wait in one link for the peer. Sent events never take their place.
+pub const MAX_QUEUED_OUTBOUND_ACKS: usize = 512;
+
 /// Tells if the document protocol keeps an event name. The protocol adapter supplies it.
 pub type ReservedEvent = fn(&str) -> bool;
 
@@ -33,16 +39,6 @@ type Key = (AccountScope, String);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
-}
-
-fn wake_all(wakers: Vec<Waker>) {
-    wakers.into_iter().for_each(Waker::wake);
-}
-
-fn add_waker(wakers: &mut Vec<Waker>, waker: &Waker) {
-    if !wakers.iter().any(|known| known.will_wake(waker)) {
-        wakers.push(waker.clone());
-    }
 }
 
 /// One custom event that the server sent.
@@ -63,13 +59,17 @@ pub struct OpaqueEventAck {
 
 impl OpaqueEventAck {
     /// Queue the answer on the connection that received the event. Returns `false` when a
-    /// subscriber answered before or that connection is not ready any more.
+    /// subscriber answered before, that connection is not ready any more, or
+    /// [`MAX_QUEUED_OUTBOUND_ACKS`] answers wait already.
     pub fn reply(self, payload: Value) -> bool {
         let Some(link) = self.link.upgrade() else {
             return false;
         };
         let mut state = lock(&link.state);
-        if state.ready() != self.connection || self.sent.swap(true, Ordering::AcqRel) {
+        if state.ready() != self.connection
+            || state.queued(OutboundKind::Ack) == MAX_QUEUED_OUTBOUND_ACKS
+            || self.sent.swap(true, Ordering::AcqRel)
+        {
             return false;
         }
         state.outbox.push(OpaqueOutbound::Ack {
@@ -99,8 +99,9 @@ struct HubState {
     next_id: u64,
     subscribers: Vec<Subscriber>,
     links: BTreeMap<Key, Weak<LinkShared>>,
-    /// The tasks that wait for a connection to become ready.
-    ready_waiters: Vec<Waker>,
+    /// The tasks that wait for a connection of each workspace to become ready, by the ID of
+    /// their [`OpaqueReady`].
+    ready_waiters: BTreeMap<Key, BTreeMap<u64, Waker>>,
 }
 
 struct HubShared {
@@ -166,8 +167,9 @@ impl OpaqueEventHub {
     }
 
     /// Send `event` on the connection of the workspace and wait for the answer of the server.
-    /// It fails at once when that connection is not ready, and later when the connection drops
-    /// or no answer comes before the ACK timeout.
+    /// It fails at once when that connection is not ready or [`MAX_QUEUED_OUTBOUND_EMITS`]
+    /// sends wait already, and later when the connection drops or no answer comes before the
+    /// ACK timeout.
     pub fn emit(
         &self,
         scope: &AccountScope,
@@ -185,7 +187,9 @@ impl OpaqueEventHub {
         let refused = match self.shared.link(&(scope.clone(), workspace_id.to_owned())) {
             Some(link) => {
                 let mut state = lock(&link.state);
-                if state.ready() == 0 {
+                if state.ready() == 0
+                    || state.queued(OutboundKind::Emit) == MAX_QUEUED_OUTBOUND_EMITS
+                {
                     Some(reply)
                 } else {
                     state.outbox.push(OpaqueOutbound::Emit {
@@ -222,8 +226,11 @@ impl OpaqueEventHub {
         workspace_id: &str,
         after: Option<u64>,
     ) -> OpaqueReady {
+        let mut state = lock(&self.shared.state);
+        state.next_id += 1;
         OpaqueReady {
             hub: self.clone(),
+            id: state.next_id,
             key: (scope.clone(), workspace_id.to_owned()),
             after,
         }
@@ -312,6 +319,12 @@ pub enum OpaqueOutbound {
     },
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum OutboundKind {
+    Ack,
+    Emit,
+}
+
 struct LinkState {
     /// The ready connection that the peer reports, or `0`.
     peer_ready: u64,
@@ -323,6 +336,18 @@ struct LinkState {
 }
 
 impl LinkState {
+    fn queued(&self, kind: OutboundKind) -> usize {
+        self.outbox
+            .iter()
+            .filter(|command| {
+                kind == match command {
+                    OpaqueOutbound::Ack { .. } => OutboundKind::Ack,
+                    OpaqueOutbound::Emit { .. } => OutboundKind::Emit,
+                }
+            })
+            .count()
+    }
+
     fn ready(&self) -> u64 {
         if self.enabled && !self.closed {
             self.peer_ready
@@ -340,7 +365,8 @@ struct LinkShared {
 
 impl LinkShared {
     /// Change the state. When the link is not ready after the change, the waiting commands
-    /// drop, so their sends fail. A change of the ready connection wakes the waiting tasks.
+    /// drop, so their sends fail. A change of the ready connection wakes the tasks that wait
+    /// for this workspace.
     fn update(self: &Arc<Self>, change: impl FnOnce(&mut LinkState)) {
         let (changed, closed, dropped) = {
             let mut state = lock(&self.state);
@@ -369,12 +395,12 @@ impl LinkShared {
                 state.links.remove(&self.key);
             }
             if changed {
-                std::mem::take(&mut state.ready_waiters)
+                state.ready_waiters.remove(&self.key).unwrap_or_default()
             } else {
-                Vec::new()
+                BTreeMap::new()
             }
         };
-        wake_all(wakers);
+        wakers.into_values().for_each(Waker::wake);
     }
 }
 
@@ -481,9 +507,11 @@ impl Drop for OpaqueLinkGuard {
     }
 }
 
-/// A ready connection of one workspace (see [`OpaqueEventHub::wait_ready`]).
+/// A ready connection of one workspace (see [`OpaqueEventHub::wait_ready`]). Dropping it
+/// removes its waker from the hub.
 pub struct OpaqueReady {
     hub: OpaqueEventHub,
+    id: u64,
     key: Key,
     after: Option<u64>,
 }
@@ -501,8 +529,31 @@ impl Future for OpaqueReady {
         if ready != 0 && Some(ready) != self.after {
             return Poll::Ready(ready);
         }
-        add_waker(&mut hub.ready_waiters, cx.waker());
+        let waiters = hub.ready_waiters.entry(self.key.clone()).or_default();
+        match waiters.get_mut(&self.id) {
+            Some(waker) => waker.clone_from(cx.waker()),
+            None => {
+                waiters.insert(self.id, cx.waker().clone());
+            }
+        }
         Poll::Pending
+    }
+}
+
+impl Drop for OpaqueReady {
+    fn drop(&mut self) {
+        let removed = {
+            let mut hub = lock(&self.hub.shared.state);
+            let Some(waiters) = hub.ready_waiters.get_mut(&self.key) else {
+                return;
+            };
+            let removed = waiters.remove(&self.id);
+            if waiters.is_empty() {
+                hub.ready_waiters.remove(&self.key);
+            }
+            removed
+        };
+        drop(removed);
     }
 }
 
@@ -771,6 +822,76 @@ mod tests {
         link.set_ready(0);
         assert_eq!(noop(&mut waiting), failed);
         assert!(link.take_outbound().is_empty());
+    }
+
+    #[test]
+    fn full_outbound_emits_fail_at_once_and_leave_room_for_acks_up_to_their_own_limit() {
+        let hub = hub();
+        let alice = scope("alice");
+        let link = ready_link(&hub, "alice", "ws", 1);
+        let sub = hub.subscribe(&alice, "ws", "custom").unwrap();
+        let mut queued: Vec<_> = (0..MAX_QUEUED_OUTBOUND_EMITS)
+            .map(|n| hub.emit(&alice, "ws", "custom", json!(n)))
+            .collect();
+        assert!(queued.iter_mut().all(|emit| noop(emit).is_pending()));
+        assert_eq!(
+            noop(&mut hub.emit(&alice, "ws", "custom", json!("over"))),
+            Poll::Ready(Err(RemoteError::TransientNetwork))
+        );
+        // The full emits take no room from the answers, which have a limit of their own.
+        let replies: Vec<_> = (0..=MAX_QUEUED_OUTBOUND_ACKS as u64)
+            .map(|ack_id| {
+                assert!(link.deliver(1, "custom", json!(ack_id), Some(ack_id)));
+                sub.try_next().unwrap().ack.unwrap().reply(json!(ack_id))
+            })
+            .collect();
+        assert!(replies[..MAX_QUEUED_OUTBOUND_ACKS].iter().all(|sent| *sent));
+        assert!(!replies[MAX_QUEUED_OUTBOUND_ACKS]);
+        let (acks, emits) = link
+            .take_outbound()
+            .into_iter()
+            .partition::<Vec<_>, _>(|command| matches!(command, OpaqueOutbound::Ack { .. }));
+        assert_eq!(
+            (acks.len(), emits.len()),
+            (MAX_QUEUED_OUTBOUND_ACKS, MAX_QUEUED_OUTBOUND_EMITS)
+        );
+        // The peer took the commands, so a new send waits again.
+        assert!(noop(&mut hub.emit(&alice, "ws", "custom", json!("next"))).is_pending());
+    }
+
+    #[test]
+    fn ready_waiters_wake_only_their_workspace_and_leave_the_hub_when_dropped() {
+        let hub = hub();
+        let alice = scope("alice");
+        let waiters = |hub: &OpaqueEventHub| -> Vec<(String, usize)> {
+            lock(&hub.shared.state)
+                .ready_waiters
+                .iter()
+                .map(|((_, workspace), wakers)| (workspace.clone(), wakers.len()))
+                .collect()
+        };
+        let woken: [Arc<CountWake>; 2] = Default::default();
+        let wakers = woken.clone().map(Waker::from);
+        let mut first = hub.wait_ready(&alice, "first", None);
+        let mut second = hub.wait_ready(&alice, "second", None);
+        let mut abandoned = hub.wait_ready(&alice, "first", None);
+        for _ in 0..2 {
+            assert!(poll(&mut first, &wakers[0]).is_pending());
+        }
+        assert!(poll(&mut second, &wakers[1]).is_pending());
+        assert!(poll(&mut abandoned, &wakers[0]).is_pending());
+        assert_eq!(waiters(&hub), [("first".into(), 2), ("second".into(), 1)]);
+        drop(abandoned);
+        assert_eq!(waiters(&hub), [("first".into(), 1), ("second".into(), 1)]);
+
+        let _link = ready_link(&hub, "alice", "first", 1);
+        let counts = woken.each_ref().map(|count| count.0.load(Ordering::SeqCst));
+        assert_eq!(counts, [1, 0]);
+        assert_eq!(waiters(&hub), [("second".into(), 1)]);
+        assert_eq!(poll(&mut first, &wakers[0]), Poll::Ready(1));
+        drop(first);
+        drop(second);
+        assert!(waiters(&hub).is_empty());
     }
 
     #[test]

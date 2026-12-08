@@ -26,6 +26,10 @@ use crate::{
     },
 };
 
+/// The most sent custom events that wait for an answer on one connection. A send above it
+/// fails at once.
+pub const MAX_OPAQUE_EMITS_IN_FLIGHT: usize = 256;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyncProtocol {
     V1,
@@ -334,12 +338,17 @@ impl LegacyDocumentPeer {
         }
     }
 
-    /// Send the answers and events that wait in the link, and fail the sent events whose
-    /// answers are late. An answer to an event of another connection goes nowhere.
+    /// Send the answers and events that wait in the link. Fail the sent events whose answers
+    /// are late, forget those that nothing waits for, and fail a send above
+    /// [`MAX_OPAQUE_EMITS_IN_FLIGHT`]. An answer to an event of another connection goes nowhere.
     fn flush_opaque(&mut self, now_ms: i64) {
         let Some(commands) = self.opaque.as_ref().map(OpaqueEventLink::take_outbound) else {
             return;
         };
+        let timeout = self.engine.ack_timeout_ms();
+        self.opaque_emits.retain(|_, (reply, sent_at_ms)| {
+            !reply.is_cancelled() && now_ms.saturating_sub(*sent_at_ms) < timeout
+        });
         for command in commands {
             match command {
                 OpaqueOutbound::Ack {
@@ -352,6 +361,11 @@ impl LegacyDocumentPeer {
                     }
                 }
                 OpaqueOutbound::Emit { reply, .. } if reply.is_cancelled() => {}
+                OpaqueOutbound::Emit { reply, .. }
+                    if self.opaque_emits.len() >= MAX_OPAQUE_EMITS_IN_FLIGHT =>
+                {
+                    reply.resolve(Err(RemoteError::TransientNetwork));
+                }
                 OpaqueOutbound::Emit {
                     event,
                     payload,
@@ -364,9 +378,6 @@ impl LegacyDocumentPeer {
                 },
             }
         }
-        let timeout = self.engine.ack_timeout_ms();
-        self.opaque_emits
-            .retain(|_, (_, sent_at_ms)| now_ms.saturating_sub(*sent_at_ms) < timeout);
     }
 }
 
@@ -952,6 +963,62 @@ mod tests {
         joined(&mut peer, rejoin, t + 60_004);
         peer.drain_events();
         assert_eq!(ready_poll(&mut reconnected), Poll::Ready(2));
+    }
+
+    #[test]
+    fn opaque_emits_in_flight_stay_in_their_limit_and_cancelled_sends_free_their_slots() {
+        use std::{
+            pin::Pin,
+            task::{Context, Poll, Waker},
+        };
+
+        use affine_client::remote::{OpaqueEmit, OpaqueEventHub};
+
+        use crate::sync::is_reserved_event;
+
+        fn emit_poll(emit: &mut OpaqueEmit) -> Poll<RemoteResult<Value>> {
+            Pin::new(emit).poll(&mut Context::from_waker(Waker::noop()))
+        }
+        let hub = OpaqueEventHub::new(is_reserved_event);
+        let mut peer = LegacyDocumentPeer::new(
+            scope(),
+            SpaceKind::Workspace("ws".into()),
+            IdConverter::new("ws"),
+        )
+        .with_opaque_events(hub.link(&scope(), "ws"));
+        start(&mut peer, 100);
+        let (initial, _) = next_request(&mut peer, SPACE_JOIN_BATCH);
+        joined(&mut peer, initial, 110);
+        peer.drain_events();
+
+        let mut in_flight: Vec<_> = (0..MAX_OPAQUE_EMITS_IN_FLIGHT)
+            .map(|n| hub.emit(&scope(), "ws", "custom", json!(n)))
+            .collect();
+        peer.on_input(PeerInput::Tick, 120).unwrap();
+        assert_eq!(text_frames(&mut peer).len(), MAX_OPAQUE_EMITS_IN_FLIGHT);
+        assert_eq!(peer.opaque_emits.len(), MAX_OPAQUE_EMITS_IN_FLIGHT);
+
+        // A send above the limit fails at once and does not go out.
+        let mut over = hub.emit(&scope(), "ws", "custom", json!("over"));
+        peer.on_input(PeerInput::Tick, 121).unwrap();
+        assert_eq!(
+            emit_poll(&mut over),
+            Poll::Ready(Err(RemoteError::TransientNetwork))
+        );
+        assert!(text_frames(&mut peer).is_empty());
+
+        // A dropped send frees its slot before the next send takes one.
+        drop(in_flight.pop());
+        let mut next = hub.emit(&scope(), "ws", "custom", json!("next"));
+        peer.on_input(PeerInput::Tick, 122).unwrap();
+        assert_eq!(text_frames(&mut peer).len(), 1);
+        assert!(emit_poll(&mut next).is_pending());
+        assert_eq!(peer.opaque_emits.len(), MAX_OPAQUE_EMITS_IN_FLIGHT);
+        assert!(
+            in_flight
+                .iter_mut()
+                .all(|emit| emit_poll(emit).is_pending())
+        );
     }
 
     #[test]
